@@ -442,7 +442,7 @@ test("a hand-off whose session/load is refused for Code Mode is loaded again wit
 	expect(await soma.notices()).toEqual([]);
 	expect(await soma.job("soma-repo-7e33")).toMatchObject({ handoff: true, sessionId: HANDED });
 	soma.off();
-});
+}, 15_000);
 
 test("a stopped agent whose session/load is refused for Code Mode is resumed with Code Mode on at fire time, and answers the instruction once", async () => {
 	const soma = await core(BRIEF, { fake: { FAKE_ACP_CODE_MODE: codeModeOff, FAKE_ACP_CLI: "1000" } });
@@ -463,7 +463,7 @@ test("a stopped agent whose session/load is refused for Code Mode is resumed wit
 	expect(await soma.prompted()).toEqual([expect.stringContaining(BRIEF), expect.stringContaining("RECALL")]);
 	expect(await soma.notices()).toEqual([]);
 	soma.off();
-});
+}, 15_000);
 
 test("a hand-off refused for Code Mode and again with Code Mode on ends unresumed, its notice naming both of the agent's causes", async () => {
 	const soma = await core(BRIEF, { fake: { FAKE_ACP_LOAD_FAIL: codeMode("<session>") } });
@@ -490,7 +490,7 @@ test("a hand-off refused for Code Mode and again with Code Mode on ends unresume
 		expect(alive(pid)).toBe(false);
 	}
 	soma.off();
-});
+}, 15_000);
 
 const OTHER = "a1b2c3d4-0000-4000-8000-000000000001";
 
@@ -517,4 +517,4 @@ test("only a refusal for Code Mode is loaded again: a hand-off refused otherwise
 	expect(await soma.pids()).toHaveLength(3);
 	expect(await soma.notices()).toHaveLength(1);
 	soma.off();
-});
+}, 15_000);

@@ -1,4 +1,4 @@
-import { copyFile, mkdir, readFile, rm, rmdir, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, readFile, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -23,8 +23,8 @@ import { reclaimer } from "../../../src/core/extensions/dispatch/reclaim.ts";
 import { openHarness } from "../../../src/core/harness.ts";
 import { NOTICE } from "../../../src/core/notice.ts";
 import type { AgentState } from "../../../src/ports/agent.ts";
-import type { AgentHandover, HandoverSettling, Settled } from "../../../src/ports/handover.ts";
-import { cleanUp } from "../acp/fake.ts";
+import { type AgentHandover, type HandoverSettling, type Settled, TakeRefused } from "../../../src/ports/handover.ts";
+import { cleanUp, codeMode } from "../acp/fake.ts";
 import { type Block, fixture, HANGAR } from "../rex/fake.ts";
 import { AT_IDLE, alive, fakeClock, sides, sleep } from "./fake.ts";
 
@@ -158,6 +158,17 @@ async function core(
 			if (!reply.accepted) throw new Error(reply.reason);
 			return reply.id;
 		},
+		/** A Claude Code session's own `soma defer`, as the drop directory hands it to `defer`. */
+		handoff: async (session: string, cwd: string, at: string, instruction: string) => {
+			const reply = await defers.defer(root, { session, cwd, at, instruction }, context);
+			if (!reply.accepted) throw new Error(reply.reason);
+			return reply.id;
+		},
+		/** When the deferral falls due, as its notices name it. */
+		due: async (id: string) =>
+			new Date(
+				((await harness.getTask(Number(id) as TaskId, context))?.input as { at: number } | undefined)?.at ?? 0,
+			).toISOString(),
 		outcome: async (id: string) => (await harness.waitForTask(Number(id) as TaskId, context)).state.outcome,
 		deferrals: async () => (await harness.snapshot(Deferrals, root.id, context))?.items ?? {},
 		/** The job's reclaim is in this phase, as a deferral's task or a failed stop would have left it. */
@@ -3144,5 +3155,166 @@ test("a job never handed over reaches rex in no way at startup, through the real
 	expect(await soma.agents.list()).toEqual([{ name: "card-a", sessionId: (await soma.job())?.sessionId }]);
 	expect(counted(await soma.notices(), onRex)).toBe(0);
 	expect((await soma.job())?.sessionId).not.toBe(acpSessionId);
+	soma.off();
+});
+
+const HANDED = "7e33597b-e33d-4c6d-a700-e21b2f54223e";
+const HANDED_JOB = "soma-repo-7e33";
+
+/**
+ * The transcript a Claude Code session left in the soma's repo, which the human closed after its `soma defer`: one turn,
+ * its reply naming its model. Returns the directory it ran in.
+ */
+async function leftBy(soma: Soma, session: string) {
+	const cwd = await realpath(soma.acp.cwd);
+	const directory = join(soma.acp.cwd, "..", "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+	await mkdir(directory, { recursive: true });
+	const base = { parentUuid: null, sessionId: session, cwd };
+	const user = { ...base, type: "user", uuid: "u-1", message: { role: "user", content: "the word is FIG" } };
+	const reply = { role: "assistant", id: "m-1", model: "claude-fake-1", content: [{ type: "text", text: "noted" }] };
+	const assistant = { ...base, type: "assistant", uuid: "a-1", message: reply };
+	await writeFile(join(directory, `${session}.jsonl`), `${JSON.stringify(user)}\n${JSON.stringify(assistant)}\n`);
+	return cwd;
+}
+
+/** The hand-off's window runs a turn as real claude does: working, then done, its reply written a little later. */
+async function windowTurn(soma: Soma, cwd: string, reply: string) {
+	const window = soma.blocks.find((block) => block.label === HANDED) as Block;
+	const working = stamped("working");
+	window.records = [working];
+	soma.hangar.emit(soma.hangar.status(window.block, working));
+	await sleep(5);
+	const done = stamped("done");
+	window.records = [done];
+	soma.hangar.emit(soma.hangar.status(window.block, done));
+	await sleep(30);
+	soma.wrote({ acpSessionId: HANDED, cwd }, reply);
+}
+
+test("a hand-off ACP refuses to load for Code Mode goes on in a rex window with Code Mode on, typed into once, and ends sent", async () => {
+	// Whether each process ACP ran for the session was gone as the window was asked for.
+	const goneAtTake: boolean[] = [];
+	const soma: Soma = await core({
+		fake: { FAKE_ACP_LOAD_FAIL: codeMode("<session>") },
+		to: (port) => ({
+			...port,
+			take: async (...args) => {
+				for (const pid of await soma.pids()) goneAtTake.push(!alive(pid));
+				return port.take(...args);
+			},
+		}),
+	});
+	const cwd = await leftBy(soma, HANDED);
+
+	const id = await soma.handoff(HANDED, cwd, "PT1S", "tell me the word");
+
+	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "sent" });
+	const [window, ...more] = soma.windowsOpened();
+	expect(more).toEqual([]);
+	expect(window?.payload).toMatchObject({
+		window_label: HANDED_JOB,
+		layout: {
+			block: {
+				label: HANDED,
+				options: {
+					cwd,
+					initial_input:
+						`SOMA_SOCKET='/run/soma.sock' CLAUDE_CODE_EXPERIMENTAL_CODE_MODE='1' SOMA_AGENT='${HANDED_JOB}' ` +
+						`PATH='/opt/soma/bin':"$PATH" claude --resume ${HANDED} --model 'claude-fake-1'\n`,
+				},
+			},
+		},
+	});
+	// The one load ACP tried, refused, had ended with its children before the window was asked for.
+	expect(goneAtTake).toEqual([true]);
+	const [typed, ...again] = soma.typed();
+	expect(again).toEqual([]);
+	expect(typed).toContain("tell me the word");
+	expect(await soma.notices()).toEqual([]);
+	expect(await soma.job(HANDED_JOB)).toMatchObject({ handoff: true, sessionId: HANDED });
+	expect(await soma.entry(HANDED_JOB)).toMatchObject({ acpSessionId: HANDED, cwd, handedOver: true, codeMode: true });
+
+	// A rex job from now on: its window's turn is recorded, and the listing is the window's.
+	await windowTurn(soma, cwd, "結果：完成\nFIG");
+	await soma.until(async () => (await soma.turns()).length === 1, "the window's turn");
+	expect(await soma.job(HANDED_JOB)).toMatchObject({ outcome: "完成", status: { state: "done" } });
+	expect(await soma.agents.list()).toMatchObject([{ name: HANDED_JOB, sessionId: HANDED, status: { state: "done" } }]);
+	expect(await soma.pids()).toHaveLength(1);
+	soma.off();
+});
+
+test("a Code Mode hand-off resumed in a window stays there across a restart: a reply goes into the window, and ACP wakes nothing", async () => {
+	const first = await core({ fake: { FAKE_ACP_LOAD_FAIL: codeMode("<session>") } });
+	const cwd = await leftBy(first, HANDED);
+	const id = await first.handoff(HANDED, cwd, "PT1S", "tell me the word");
+	expect(await first.outcome(id)).toEqual({ status: "completed", result: "sent" });
+	await windowTurn(first, cwd, "結果：完成\nFIG");
+	await first.until(async () => (await first.turns()).length === 1, "the window's turn");
+	const notices = await first.notices();
+
+	const soma = await again(first, { fake: { FAKE_ACP_LOAD_FAIL: codeMode("<session>") } });
+	expect(await soma.agents.list()).toMatchObject([{ name: HANDED_JOB, sessionId: HANDED, status: { state: "done" } }]);
+	await soma.say(`回覆 ${HANDED_JOB} and the colour`);
+
+	expect(soma.typed()).toEqual(["and the colour"]);
+	expect(soma.windowsOpened()).toEqual([]);
+	// This soma's ACP side ran no process: nothing loaded the session beside the window's claude.
+	expect(await soma.pids()).toEqual([]);
+	expect(await soma.notices()).toEqual(notices);
+	soma.off();
+});
+
+const OTHER = "a1b2c3d4-5e6f-4a7b-8c9d-0e1f2a3b4c5d";
+
+test("only a refusal for Code Mode goes to rex: a hand-off whose load fails otherwise ends unresumed as before, and opens no window", async () => {
+	const soma = await core({
+		fake: { FAKE_ACP_LOAD_FAIL: codeMode("<session>"), FAKE_ACP_LOAD_AUTH: "soma-repo-a1b2" },
+	});
+	const cwd = await leftBy(soma, OTHER);
+	await leftBy(soma, HANDED);
+
+	const other = await soma.handoff(OTHER, cwd, "PT1S", "tell me the word");
+	expect(await soma.outcome(other)).toEqual({ status: "completed", result: "unresumed" });
+	expect(await soma.notices()).toEqual([
+		`Deferred instruction ${other} for agent soma-repo-a1b2 (Claude Code session ${OTHER} in ${cwd}) was not sent: ` +
+			`the agent was gone when it fell due at ${await soma.due(other)}, and soma could not start it again: session/load ` +
+			`of ACP session ${OTHER} in ${cwd} failed: -32000 Authentication required. The instruction was: tell me the word`,
+	]);
+	expect(soma.windowsOpened()).toEqual([]);
+	expect(await soma.job("soma-repo-a1b2")).toBeUndefined();
+
+	// The same soma takes a Code Mode one to rex, so what kept the other off it was its reason.
+	const handed = await soma.handoff(HANDED, cwd, "PT1S", "tell me the word");
+	expect(await soma.outcome(handed)).toEqual({ status: "completed", result: "sent" });
+	expect(soma.windowsOpened()).toHaveLength(1);
+	expect(await soma.agents.list()).toMatchObject([{ name: HANDED_JOB }]);
+	soma.off();
+});
+
+test("a Code Mode hand-off whose window rex refuses ends unresumed naming both refusals, and ACP keeps it stopped", async () => {
+	const soma = await core({
+		fake: { FAKE_ACP_LOAD_FAIL: codeMode("<session>") },
+		to: (port) => ({ ...port, take: () => Promise.reject(new TakeRefused("rex refused the window")) }),
+	});
+	const cwd = await leftBy(soma, HANDED);
+
+	const id = await soma.handoff(HANDED, cwd, "PT1S", "tell me the word");
+
+	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "unresumed" });
+	expect(await soma.notices()).toEqual([
+		`Deferred instruction ${id} for agent ${HANDED_JOB} (Claude Code session ${HANDED} in ${cwd}) was not sent: ` +
+			`the agent was gone when it fell due at ${await soma.due(id)}, and soma could not start it again: session/load ` +
+			`of ACP session ${HANDED} in ${cwd} failed: -32603 Internal error: ${codeMode(HANDED)}; it was started in Code ` +
+			"Mode, which claude goes on with only in an interactive terminal, and soma could not resume it in a window of " +
+			`rex hangar ${HANGAR}: rex refused the window. The instruction was: tell me the word`,
+	]);
+	expect(await soma.job(HANDED_JOB)).toBeUndefined();
+	// Neither listed nor marked: no restart wakes it over ACP, and a resume tries again.
+	expect(await soma.agents.list()).toEqual([]);
+	const entry = await soma.entry(HANDED_JOB);
+	expect(entry).toMatchObject({ codeMode: true, stopped: true });
+	expect(entry.handingOver).toBeUndefined();
+	expect(entry.handedOver).toBeUndefined();
+	expect(await soma.acp.port.dormant()).toEqual([]);
 	soma.off();
 });

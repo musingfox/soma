@@ -148,6 +148,8 @@ export async function sides(
 				windowAskedAt?: number;
 				givenBack?: number;
 				model?: string;
+				codeMode?: true;
+				stopped?: true;
 			},
 		/** Lets go of what `FAKE_ACP_HELD` holds. */
 		release: async (what: "new" | "load" | "stop") => {

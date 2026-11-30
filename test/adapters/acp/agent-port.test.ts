@@ -3,6 +3,7 @@ import { mkdir, readFile, realpath, rm, rmdir, writeFile } from "node:fs/promise
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { type AgentStatusEvent, NotImplemented, PromptRefused } from "../../../src/ports/agent.ts";
+import { CodeModeOnly } from "../../../src/ports/handover.ts";
 import { cleanUp, codeMode, git, harness, repo, SESSION, sleep } from "./fake.ts";
 
 afterEach(cleanUp);
@@ -1406,9 +1407,22 @@ test("a session/load answered with an internal error names the cause the agent s
 	const failure = await acp.port.resume({ ...handoff, cwd: acp.cwd }).catch((error: Error) => error);
 
 	expect(failure).not.toBeInstanceOf(NotImplemented);
-	expect((failure as Error).message).toBe(
-		`session/load of ACP session ${HANDED} in ${real} failed: -32603 Internal error: ${codeMode(HANDED)}`,
+	const refusal = `session/load of ACP session ${HANDED} in ${real} failed: -32603 Internal error: ${codeMode(HANDED)}`;
+	// Refused for Code Mode: what a rex window opens the session with, and that a soma without one needs rex.
+	expect(failure).toBeInstanceOf(CodeModeOnly);
+	expect((failure as CodeModeOnly).refusal).toBe(refusal);
+	expect((failure as CodeModeOnly).message).toBe(
+		`${refusal}; soma resumes a session started in Code Mode only in a window of its rex hangar, and this soma has ` +
+			"no rex hangar: rex is needed to resume it",
 	);
+	expect((failure as CodeModeOnly).session).toEqual({
+		name: handoff.name,
+		card: handoff.card,
+		sessionId: HANDED,
+		claudeSession: HANDED,
+		cwd: real,
+		codeMode: true,
+	});
 	await expect(readFile(acp.sessionsFile, "utf8")).rejects.toThrow(/ENOENT/);
 	expect(await acp.port.list()).toEqual([]);
 });

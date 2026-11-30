@@ -101,6 +101,25 @@ export interface HeldSession {
 	readonly cwd: string;
 	// What the session reported as its model when it was created: all there is before a reply names one.
 	readonly model?: string;
+	// The session was started in Code Mode (experimental), which claude goes on with only in an interactive terminal, and
+	// only with CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 in its environment.
+	readonly codeMode?: true;
+}
+
+/**
+ * What a giver's `resume` throws when its agent side refused to go on with the session because it was started in Code
+ * Mode, which claude resumes only in an interactive terminal, once every process the resume started has ended: `session`
+ * is what a taker opens it with, and `refusal` the agent side's own words. The message says that too, and that a rex
+ * hangar is needed, for a soma that has none.
+ */
+export class CodeModeOnly extends Error {
+	readonly session: HeldSession & { readonly codeMode: true };
+	readonly refusal: string;
+	constructor(message: string, session: HeldSession & { readonly codeMode: true }, refusal = message) {
+		super(message);
+		this.session = session;
+		this.refusal = refusal;
+	}
 }
 
 /**
@@ -126,6 +145,10 @@ export interface SessionGiver {
 	// Records that a handover of the agent is in progress, then ends its process: from then on this side, and the next
 	// soma's, takes the agent up only when `reinstate` says so. Refuses an agent in a turn.
 	release(agent: string, mark: HandoverMark): Promise<HeldSession | Refused>;
+	// As `release`, for a session this side holds no process of and lists no agent for, as one its `resume` threw
+	// CodeModeOnly for: records the handover in progress, from then on as after `release`. Throws, with nothing recorded,
+	// when the mark does not reach the file or the name is listed or given up already.
+	handOff(session: HeldSession, mark: HandoverMark): Promise<void>;
 	// The mark now counts from `at`. A write that fails is logged, and leaves the time it had for the next soma.
 	markedAt(agent: string, at: number): Promise<void>;
 	// The window of the agent's handover in progress is about to be asked for, at `at`: recorded with the mark, for a
@@ -134,8 +157,9 @@ export interface SessionGiver {
 	// The other side holds the session: the handover is over, for good. A write that fails is logged, and leaves it in
 	// progress for the next soma to look at.
 	confirm(agent: string): Promise<void>;
-	// The other side does not hold the session: the agent is this side's again, with no process. A write that fails is
-	// logged, and leaves it in progress for the next soma to look at.
+	// The other side does not hold the session: the agent is this side's again, with no process, and listed dormant unless
+	// its session is in Code Mode, which this side cannot go on with: that one is stopped, for a resume to start. A write
+	// that fails is logged, and leaves it in progress for the next soma to look at.
 	reinstate(agent: string): Promise<void>;
 	// Every session this side gave up for good, a soma before this one's too.
 	released(): Promise<readonly HeldSession[]>;

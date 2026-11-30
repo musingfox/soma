@@ -395,7 +395,7 @@ test("a deferral whose agent's session/load fails ends unresumed, naming why, wi
 
 const HANDED = "7e33597b-e33d-4c6d-a700-e21b2f54223e";
 
-test("a hand-off whose session/load fails when it falls due ends unresumed, its notice naming the cause the agent gave", async () => {
+test("a Code Mode hand-off in a soma with no rex hangar ends unresumed, its notice naming the agent's cause and that rex is needed", async () => {
 	const soma = await core(BRIEF, { fake: { FAKE_ACP_LOAD_FAIL: codeMode("<session>") } });
 	const cwd = await realpath(soma.acp.cwd);
 	// The transcript the Claude Code session left, which the human closed after its `soma defer`.
@@ -413,15 +413,15 @@ test("a hand-off whose session/load fails when it falls due ends unresumed, its 
 	expect(await soma.notices()).toEqual([
 		`Deferred instruction ${id} for agent soma-repo-7e33 (Claude Code session ${HANDED} in ${cwd}) was not sent: ` +
 			`the agent was gone when it fell due at ${await soma.due(id)}, and soma could not start it again: session/load ` +
-			`of ACP session ${HANDED} in ${cwd} failed: -32603 Internal error: ${codeMode(HANDED)}. ` +
-			"The instruction was: tell me the word",
+			`of ACP session ${HANDED} in ${cwd} failed: -32603 Internal error: ${codeMode(HANDED)}; soma resumes a ` +
+			"session started in Code Mode only in a window of its rex hangar, and this soma has no rex hangar: rex is " +
+			"needed to resume it. The instruction was: tell me the word",
 	]);
 	expect(await soma.job("soma-repo-7e33")).toBeUndefined();
 	expect(await soma.acp.port.list()).toEqual([]);
-	// Ended by the failed load, which does not wait for the exit.
-	for (const pid of await soma.pids()) {
-		for (const deadline = Date.now() + 5_000; alive(pid) && Date.now() < deadline; ) await sleep(10);
-		expect(alive(pid)).toBe(false);
-	}
+	// Ended by the failed load, which waits for the exit of a load refused for Code Mode.
+	const pids = await soma.pids();
+	expect(pids).toHaveLength(1);
+	for (const pid of pids) expect(alive(pid)).toBe(false);
 	soma.off();
 });

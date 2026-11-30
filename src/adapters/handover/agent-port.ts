@@ -3,6 +3,7 @@ import { type AgentListing, type AgentPort, type AgentStatusEvent, PromptRefused
 import {
 	type AgentHandover,
 	type AnswerHeld,
+	CodeModeOnly,
 	type Cut,
 	type HandingOver,
 	type HandoverOutcome,
@@ -473,6 +474,70 @@ export function createHandoverAgentPort({
 		}
 	}
 
+	/**
+	 * Takes a session ACP refused for Code Mode to a window of the hangar, as a handover does once its ACP side is
+	 * released: the mark first, the window's asking on disk before it is asked for, and the session rex's for good once
+	 * the window is there. A take rex plainly refused, with no window, leaves the session stopped on ACP; one that may
+	 * still open a window leaves it undecided, as a handover cut short is. Either throws, naming ACP's refusal and why the
+	 * window did not open.
+	 */
+	async function inWindow({ session, refusal }: CodeModeOnly): Promise<void> {
+		const { name } = session;
+		const failed = (why: string) =>
+			new Error(
+				`${refusal}; it was started in Code Mode, which claude goes on with only in an interactive terminal, and ` +
+					`soma could not resume it in a window of rex hangar ${to.hangar}: ${why}`,
+			);
+		const unfit = await to.takeable(session).catch((error: Error) => error.message);
+		if (unfit !== undefined) throw failed(unfit);
+		moving.set(name, session);
+		try {
+			const mark = { hangar: to.hangar, at: now() };
+			await from.handOff(session, mark).catch((error: Error) => {
+				throw failed(`its handover could not be recorded: ${error.message}`);
+			});
+			let asked: { asked?: number } = {};
+			const asking = async () => {
+				const at = now();
+				await from.windowAsked(name, at);
+				asked = { asked: at };
+			};
+			const taken = await to.take(session, mark.hangar, asking).catch((error: Error) => error);
+			if (!(taken instanceof Error)) {
+				moved.set(name, session);
+				await from.confirm(name);
+				return;
+			}
+			const job: HandingOver = { ...session, ...mark, ...asked };
+			const there = await to.holds(job, to.hangar).catch((failure: Error) => failure);
+			if (there === "window") {
+				await to.adopt(job);
+				moved.set(name, session);
+				await from.confirm(name);
+				return;
+			}
+			const plain = taken instanceof TakeRefused;
+			if (there === "none" && plain) {
+				await from.reinstate(name);
+				throw failed(taken.message);
+			}
+			let held = job;
+			if (!plain) {
+				held = { ...job, at: now() };
+				await from.markedAt(name, held.at as number);
+			}
+			if (there instanceof Error) hold(held, "rex", `: ${there.message}`);
+			else hold(held, there === "loose" ? "loose" : "grace");
+			throw failed(
+				`${taken.message}, and whether its window opened is not known yet: ${stillMoving(name)}. It takes no prompt ` +
+					"until it is known, then goes on in its window if one opened",
+			);
+		} finally {
+			moving.delete(name);
+			if (undecided.has(name)) lookLater();
+		}
+	}
+
 	let queue: Promise<unknown> = Promise.resolve();
 	let flushed: Promise<unknown> = Promise.resolve();
 
@@ -504,13 +569,27 @@ export function createHandoverAgentPort({
 			return from.start(request);
 		},
 
-		/** Goes on in a window as a rex job does, with the model the session last ran on and in the worktree it holds. */
+		/**
+		 * Goes on in a window as a rex job does, with the model the session last ran on and in the worktree it holds. One
+		 * not handed over goes on over ACP, unless ACP refuses it for Code Mode: then in a window, which it is from then on.
+		 */
 		async resume(request) {
 			await loading;
 			const session = moved.get(request.name);
 			if (inHand(request.name)) throw new Error(stillMoving(request.name));
-			if (session === undefined) return from.resume(request);
-			await to.take(session);
+			if (session !== undefined) {
+				await to.take(session);
+				return;
+			}
+			const refused = await from.resume(request).then(
+				() => undefined,
+				(error: Error) => error,
+			);
+			if (refused === undefined) return;
+			if (!(refused instanceof CodeModeOnly)) throw refused;
+			const run = queue.then(() => inWindow(refused));
+			queue = run.catch(() => {});
+			return run;
 		},
 
 		async list(): Promise<readonly AgentListing[]> {

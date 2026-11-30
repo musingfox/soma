@@ -40,7 +40,15 @@ import {
 	type ResumeRequest,
 	type StartRequest,
 } from "../../ports/agent.ts";
-import type { Cut, HandingOver, HandoverMark, HeldSession, Refused, SessionGiver } from "../../ports/handover.ts";
+import {
+	CodeModeOnly,
+	type Cut,
+	type HandingOver,
+	type HandoverMark,
+	type HeldSession,
+	type Refused,
+	type SessionGiver,
+} from "../../ports/handover.ts";
 import { drawTranscript } from "./screen.ts";
 
 export interface AcpAgentPortOptions {
@@ -156,6 +164,8 @@ type Session = {
 	readonly windowAskedAt?: number;
 	/** The time of the mark `reinstate` took off, written with its removal: what the human is owed a notice of, durably. */
 	readonly givenBack?: number;
+	/** The session was started in Code Mode, which claude goes on with only in a terminal: never over ACP. */
+	readonly codeMode?: true;
 };
 
 const givenUp = (session?: Session) => session?.handedOver === true || session?.handingOver === true;
@@ -195,6 +205,16 @@ export type AcpAgentPort = AgentPort & SessionGiver;
  */
 export const TURN_STOP_MS = 35_000;
 const AUTH_REQUIRED = RequestError.authRequired().code;
+/**
+ * What the Claude CLI's refusal to resume a Code Mode session says, in 2.1.318 ("This session was started in Code Mode
+ * (experimental), which isn't available because for now it only works in the interactive terminal") and in 2.1.332
+ * ("..., which is off in this run").
+ */
+const CODE_MODE = /\bstarted in Code Mode\b/;
+/** Why a soma resumes a Code Mode session only with a rex hangar: told where it has none. */
+const NEEDS_REX =
+	"soma resumes a session started in Code Mode only in a window of its rex hangar, and this soma has no rex hangar: " +
+	"rex is needed to resume it";
 const STDERR_BYTES = 4096;
 // As many lines as the screen tool shows at most, and the tail window that is read for them, which grows until it
 // holds them or the whole transcript, up to its cap.
@@ -608,6 +628,16 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 		});
 	}
 
+	/** Waits up to closeMs for the process to exit, SIGKILLs it if it is still alive, and waits up to closeMs more. */
+	async function ended(agent: Agent): Promise<void> {
+		const exit = () => Promise.race([once(agent.child, "exit"), sleep(closeMs)]);
+		if (!agent.exited) await exit();
+		if (!agent.exited) {
+			agent.child.kill("SIGKILL");
+			await exit();
+		}
+	}
+
 	/** Waits up to closeMs for the processes to exit, SIGKILLs those still alive, and waits up to closeMs more. */
 	async function outlived(pids: readonly number[]): Promise<void> {
 		const exited = async () => {
@@ -636,6 +666,7 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 		claudeSession: session.acpSessionId,
 		cwd: session.cwd,
 		...(session.model === undefined ? {} : { model: session.model }),
+		...(session.codeMode ? { codeMode: true as const } : {}),
 	});
 
 	/** What a cut and a release of the agent would give up now; a refusal, with why, unless it has a session open. */
@@ -698,21 +729,28 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 			);
 		} catch (error) {
 			agent.stopped = true;
+			const cause = causeOf(error);
+			const codeMode = cause !== undefined && CODE_MODE.test(cause);
+			// Taken while they are its children, the Claude CLI that refused among them.
+			const under = codeMode ? await childrenNow(agent) : [];
 			// A process that died closed the connection first: its exit names how it died.
 			if (agent.connection.signal.aborted && !agent.exited)
 				await Promise.race([once(agent.child, "exit"), sleep(1000)]);
-			agent.child.kill();
 			const code = error instanceof RequestError ? `${error.code} ` : "";
-			const cause = causeOf(error);
 			const exit = agent.exited
 				? `; the process exited with ${agent.child.signalCode ?? `code ${agent.child.exitCode}`}`
 				: "";
 			// The agent's own answer says why; its last stderr line is only whatever it logged last.
-			throw new Error(
+			const message =
 				`session/load of ACP session ${session.acpSessionId} in ${session.cwd} failed: ` +
-					`${code}${(error as Error).message}${cause === undefined ? "" : `: ${cause}`}${exit}` +
-					`${cause === undefined ? lastStderr(agent) : ""}`,
-			);
+				`${code}${(error as Error).message}${cause === undefined ? "" : `: ${cause}`}${exit}` +
+				`${cause === undefined ? lastStderr(agent) : ""}`;
+			agent.child.kill();
+			if (!codeMode) throw new Error(message);
+			// The session goes on in a terminal next, so nothing of this load may still write its transcript then.
+			await ended(agent);
+			await outlived(under);
+			throw new CodeModeOnly(message, { ...heldOf(name, session), codeMode: true });
 		}
 		agent.session = session.acpSessionId;
 		return agent;
@@ -864,7 +902,9 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 		 * such a session, so NotImplemented ends the deferral `gone`. One whose worktree is gone or whose session does not
 		 * load throws what happened, and stays stopped. Given a `cwd` and holding no entry of the name, it adopts the
 		 * session, one a Claude Code session handed over with `soma defer`: claude-agent-acp loads a session the CLI made as
-		 * one of its own, so its id is the ACP session id, and the entry is written once it has loaded.
+		 * one of its own, so its id is the ACP session id, and the entry is written once it has loaded. A session the CLI
+		 * refuses to resume because it was started in Code Mode throws CodeModeOnly once the process and its children have
+		 * ended, saying rex is needed: the two-sided port resumes it in a rex window instead.
 		 */
 		async resume(request: ResumeRequest): Promise<void> {
 			await loading;
@@ -894,7 +934,12 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 					);
 				}
 				if (await worktreeGone(session)) throw new Error(`the worktree ${session.cwd} of agent ${name} is gone`);
-				const agent = await load(name, session);
+				const agent = await load(name, session).catch((error: Error) => {
+					// Caught by the two-sided port, which takes the session to a rex window; this soma's reason when it has none.
+					if (error instanceof CodeModeOnly)
+						throw new CodeModeOnly(`${error.message}; ${NEEDS_REX}`, error.session, error.message);
+					throw error;
+				});
 				// Between the load's answer and here, an exit would have reported to no one.
 				if (agent.exited) throw new Error(`agent ${name} exited once its session was loaded${lastStderr(agent)}`);
 				agent.seen = { status: { state: "idle" }, seq: nextSeq() };
@@ -1158,14 +1203,37 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 			// Taken while they are its children, the Claude CLI among them: claude-agent-acp exits without waiting for it.
 			const under = await childrenNow(target);
 			await close(target);
-			const exit = () => Promise.race([once(target.child, "exit"), sleep(closeMs)]);
-			if (!target.exited) await exit();
-			if (!target.exited) {
-				target.child.kill("SIGKILL");
-				await exit();
-			}
+			await ended(target);
 			await outlived(under);
 			return held;
+		},
+
+		/**
+		 * The entry a release would leave, written for a session whose resume threw CodeModeOnly, which holds no process,
+		 * marked Code Mode so that nothing here takes it up again: not a restart, nor a `reinstate`.
+		 */
+		async handOff(held: HeldSession, { hangar, at }: HandoverMark): Promise<void> {
+			await loading;
+			const { name } = held;
+			if (agents.has(name) || dormant.has(name) || resuming.has(name)) {
+				throw new Error(`acp lists an agent named ${name}, so its session is not handed off`);
+			}
+			const before = sessions.get(name);
+			if (givenUp(before)) throw new Error(`acp handed over the agent named ${name} already`);
+			const session: Session = {
+				card: held.card,
+				sessionId: held.sessionId,
+				acpSessionId: held.claudeSession,
+				cwd: held.cwd,
+				...(held.model === undefined ? {} : { model: held.model }),
+				...(held.codeMode ? { codeMode: true as const } : {}),
+				handingOver: true,
+				hangar,
+				handingOverAt: at,
+			};
+			const file = options.sessionsFile;
+			if (file !== undefined) await write(file, name, session);
+			sessions.set(name, session);
 		},
 
 		async markedAt(agent: string, at: number): Promise<void> {
@@ -1199,15 +1267,18 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 			await record(agent, session);
 		},
 
-		/** The agent is listed dormant again, and goes on with its session at its next prompt, as after a restart. */
+		/**
+		 * The agent is listed dormant again, and goes on with its session at its next prompt, as after a restart; one in Code
+		 * Mode, which no prompt here can wake, is stopped instead, for a resume to take to a window again.
+		 */
 		async reinstate(agent: string): Promise<void> {
 			await loading;
 			const found = sessions.get(agent);
 			if (!found?.handingOver) return;
 			const { handingOver: _reinstated, hangar: _hangar, handingOverAt: at, windowAskedAt: _asked, ...rest } = found;
-			const session = { ...rest, givenBack: at ?? 0 };
+			const session: Session = { ...rest, givenBack: at ?? 0, ...(rest.codeMode ? { stopped: true as const } : {}) };
 			sessions.set(agent, session);
-			dormant.set(agent, { name: agent, session });
+			if (!session.codeMode) dormant.set(agent, { name: agent, session });
 			await record(agent, session);
 		},
 

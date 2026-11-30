@@ -201,14 +201,14 @@ export type AcpAgentPort = AgentPort & SessionGiver;
 
 /**
  * How long a cut waits for a turn to stop. An interrupt takes milliseconds; claude-agent-acp forces a wedged one over
- * after 30 s (DEFAULT_FORCE_CANCEL_GRACE_MS in its dist/acp-agent.js), so this gives that its chance first.
+ * after 30 s (DEFAULT_FORCE_CANCEL_GRACE_MS in its dist/v1/acp-agent.js), so this gives that its chance first.
  */
 export const TURN_STOP_MS = 35_000;
 const AUTH_REQUIRED = RequestError.authRequired().code;
 /**
  * What the Claude CLI's refusal to resume a Code Mode session says, in 2.1.318 ("This session was started in Code Mode
- * (experimental), which isn't available because for now it only works in the interactive terminal") and in 2.1.332
- * ("..., which is off in this run").
+ * (experimental), which isn't available because for now it only works in the interactive terminal"), and in 2.1.331,
+ * which claude-agent-acp 0.113.0 bundles, and 2.1.332 ("..., which is off in this run").
  */
 const CODE_MODE = /\bstarted in Code Mode\b/;
 /** Why a soma resumes a Code Mode session only with a rex hangar: told where it has none. */

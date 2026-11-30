@@ -6,7 +6,7 @@ import { afterEach, expect, test } from "vitest";
 import { defaultAcpCommand } from "../../../src/adapters/acp/agent-port.ts";
 import { type AgentStatusEvent, NotImplemented, PromptRefused } from "../../../src/ports/agent.ts";
 import { CodeModeOnly } from "../../../src/ports/handover.ts";
-import { cleanUp, codeMode, git, harness, repo, SESSION, sleep } from "./fake.ts";
+import { cleanUp, codeMode, codeModeOff, git, harness, repo, SESSION, sleep } from "./fake.ts";
 
 afterEach(cleanUp);
 
@@ -1463,6 +1463,20 @@ test("a session/load refused for Code Mode throws CodeModeOnly, holding the sess
 		codeMode: true,
 	});
 	await expect(readFile(acp.sessionsFile, "utf8")).rejects.toThrow(/ENOENT/);
+	expect(await acp.port.list()).toEqual([]);
+});
+
+test("the refusal of the CLI claude-agent-acp 0.113.0 bundles is read as Code Mode as well", async () => {
+	const acp = await harness({ fake: { FAKE_ACP_LOAD_FAIL: codeModeOff } });
+	const real = await realpath(acp.cwd);
+	await handedOver(acp, real);
+
+	const failure = await acp.port.resume({ ...handoff, cwd: acp.cwd }).catch((error: Error) => error);
+
+	expect(failure).toBeInstanceOf(CodeModeOnly);
+	expect((failure as CodeModeOnly).refusal).toBe(
+		`session/load of ACP session ${HANDED} in ${real} failed: -32603 Internal error: ${codeModeOff}`,
+	);
 	expect(await acp.port.list()).toEqual([]);
 });
 

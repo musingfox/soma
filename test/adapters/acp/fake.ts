@@ -10,13 +10,19 @@ const FAKE = join(import.meta.dirname, "fake-agent.ts");
 export const SESSION = "0e9d6c1f-4a3b-4a52-9c85-2f6d3f6f2f10";
 export const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /**
- * What claude-agent-acp 0.101.0 threw, from the Claude CLI 2.1.318 it bundles, at session/load of each of the human's
+ * What claude-agent-acp 0.101.0 threw, from the Claude CLI 2.1.318 it bundled, at session/load of each of the human's
  * sessions soma could not resume: they were started in Code Mode, which the CLI resumes only in a terminal.
  */
 export const codeMode = (session: string) =>
 	"Claude Code returned an error result: Failed to resume session: This session was started in Code Mode " +
 	"(experimental), which isn't available because for now it only works in the interactive terminal, so it can't be " +
 	`resumed here. Resume it in the terminal: CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 claude --resume ${session}`;
+
+/** What claude-agent-acp 0.113.0 throws for such a session, from its Claude CLI 2.1.331, given no settings. */
+export const codeModeOff =
+	"Claude Code returned an error result: Failed to resume session: This session was started in Code Mode " +
+	"(experimental), which is off in this run, so it can't be resumed. To resume it, set " +
+	"CLAUDE_CODE_EXPERIMENTAL_CODE_MODE to 1 in the env block of --settings (the Agent SDK's settings option).";
 
 /**
  * Real git, run without the GIT_* variables of the process: a git hook exports GIT_INDEX_FILE and the like, which would

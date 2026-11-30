@@ -165,9 +165,15 @@ export function createHandoverAgentPort({
 		}
 		await from.reinstate(name);
 		undecided.delete(name);
-		onError(new Error(`${name} was left mid-handover and no window of it is open: it is dormant on ACP`));
-		if (started) tell({ agent: name, onto: "acp", at: await returnOf(name), startup: false });
-		else back.push(name);
+		// ACP gives a Code Mode session back stopped: no prompt there wakes it, so it is not dormant.
+		const { codeMode } = session;
+		const where = codeMode
+			? "it is stopped on ACP, since its session was started in Code Mode, which ACP cannot go on with"
+			: "it is dormant on ACP";
+		onError(new Error(`${name} was left mid-handover and no window of it is open: ${where}`));
+		if (started)
+			tell({ agent: name, onto: "acp", at: await returnOf(name), startup: false, ...(codeMode && { codeMode }) });
+		else if (!codeMode) back.push(name);
 	}
 
 	/**
@@ -336,7 +342,9 @@ export function createHandoverAgentPort({
 			undecided.set(session.name, { ...session, ...at, ...asked, why: "rex" });
 		}
 		await look();
-		for (const { name, at } of await from.givenBack()) tell({ agent: name, onto: "acp", at, startup: true });
+		for (const { name, at, codeMode } of await from.givenBack()) {
+			tell({ agent: name, onto: "acp", at, startup: true, ...(codeMode && { codeMode }) });
+		}
 		started = true;
 	})();
 	const side = async (agent: string) => {

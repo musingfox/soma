@@ -67,7 +67,15 @@ export type Settled =
 			// A `handOver` answered for it, whole, and only its record failed: its handover was not cut short.
 			readonly answered?: true;
 	  }
-	| { readonly agent: string; readonly onto: "acp"; readonly at: number; readonly startup: boolean }
+	| {
+			readonly agent: string;
+			readonly onto: "acp";
+			readonly at: number;
+			readonly startup: boolean;
+			// Its session was started in Code Mode, which ACP cannot go on with: it is back stopped, not dormant, and goes
+			// on only when a resume takes it to a window.
+			readonly codeMode?: true;
+	  }
 	| { readonly agent: string; readonly onto: "gone"; readonly sessionId: string }
 	| {
 			readonly agent: string;
@@ -165,7 +173,7 @@ export interface SessionGiver {
 	released(): Promise<readonly HeldSession[]>;
 	// Every session `reinstate` gave back and no handover took since, a soma before this one's too, with the time of the
 	// mark it came off: what the human may still be owed a notice of.
-	givenBack(): Promise<readonly { readonly name: string; readonly at: number }[]>;
+	givenBack(): Promise<readonly { readonly name: string; readonly at: number; readonly codeMode?: true }[]>;
 	// Every session whose handover neither `confirm` nor `reinstate` ended, a soma before this one's too.
 	handingOver(): Promise<readonly HandingOver[]>;
 	// The names of the agents this side listed with no process as it was made, from the soma before it.

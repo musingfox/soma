@@ -1289,7 +1289,9 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 
 		async givenBack() {
 			await loading;
-			return [...sessions].flatMap(([name, { givenBack: at }]) => (at === undefined ? [] : [{ name, at }]));
+			return [...sessions].flatMap(([name, { givenBack: at, codeMode }]) =>
+				at === undefined ? [] : [{ name, at, ...(codeMode ? { codeMode } : {}) }],
+			);
 		},
 
 		async handingOver(): Promise<readonly HandingOver[]> {

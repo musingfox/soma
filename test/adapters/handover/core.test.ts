@@ -3165,7 +3165,7 @@ const HANDED_JOB = "soma-repo-7e33";
  * The transcript a Claude Code session left in the soma's repo, which the human closed after its `soma defer`: one turn,
  * its reply naming its model. Returns the directory it ran in.
  */
-async function leftBy(soma: Soma, session: string) {
+async function leftBy(soma: Pick<Soma, "acp">, session: string) {
 	const cwd = await realpath(soma.acp.cwd);
 	const directory = join(soma.acp.cwd, "..", "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
 	await mkdir(directory, { recursive: true });
@@ -3317,4 +3317,61 @@ test("a Code Mode hand-off whose window rex refuses ends unresumed naming both r
 	expect(entry.handedOver).toBeUndefined();
 	expect(await soma.acp.port.dormant()).toEqual([]);
 	soma.off();
+});
+
+test("a restart that finds a Code Mode session's take cut short with no window tells it stopped, not back on ACP, and lists it nowhere", async () => {
+	const { cwd, blocks } = await leftMidHandover(false, { handingOver: true, codeMode: true });
+
+	const soma = await core({ restartOf: cwd, blocks });
+
+	const [told, ...more] = await soma.notices();
+	expect(more).toEqual([]);
+	expect(told).toBe(
+		"agent card-a (card card-a) is stopped: its handover to a window was cut short and no window of it opened, and " +
+			"its session was started in Code Mode, which claude goes on with only in an interactive terminal, so it does " +
+			"not go on over ACP. A reply does not reach it: it goes on only when soma resumes it in a window, as a deferred " +
+			"instruction of it does.",
+	);
+	// Stopped as a reclaim leaves it: not vanished, and no restart wakes it over ACP.
+	expect(await soma.job()).toMatchObject({ status: { state: "idle" }, reclaim: { phase: "stopped" } });
+	expect(await soma.agents.dormant()).toEqual([]);
+	expect(await soma.agents.list()).toEqual([]);
+	expect(await soma.entry()).toMatchObject({ codeMode: true, stopped: true });
+	expect(await soma.pids()).toEqual([]);
+	expect(soma.windowsOpened()).toEqual([]);
+
+	// Told once: the next soma says nothing more of it.
+	const notices = await soma.notices();
+	const next = await again(soma);
+	expect(await next.notices()).toEqual(notices);
+	expect(await next.agents.dormant()).toEqual([]);
+	next.off();
+});
+
+test("a Code Mode take whose window may still open, and none does, is given back stopped: told as Code Mode, and not dormant", async () => {
+	const both = await sides({
+		fake: { FAKE_ACP_LOAD_FAIL: codeMode("<session>") },
+		to: (port) => ({ ...port, take: () => Promise.reject(new Error("rex's reply was lost")) }),
+	});
+	const cwd = await leftBy(both, HANDED);
+	const settled: Settled[] = [];
+	both.agents.onSettled((each) => {
+		settled.push(each);
+	});
+	await both.agents.heard();
+
+	const failure = await both.agents
+		.resume({ name: HANDED_JOB, card: HANDED_JOB, sessionId: HANDED, cwd })
+		.catch((error: Error) => error);
+
+	expect((failure as Error).message).toContain("rex's reply was lost, and whether its window opened is not known yet");
+	for (const deadline = Date.now() + 5_000; settled.length === 0 && Date.now() < deadline; ) await sleep(10);
+	expect(settled).toEqual([{ agent: HANDED_JOB, onto: "acp", at: expect.any(Number), startup: false, codeMode: true }]);
+	expect(both.said).toContain(
+		`${HANDED_JOB} was left mid-handover and no window of it is open: it is stopped on ACP, since its session was ` +
+			"started in Code Mode, which ACP cannot go on with",
+	);
+	expect(await both.agents.dormant()).toEqual([]);
+	expect(await both.agents.list()).toEqual([]);
+	expect(await both.entry(HANDED_JOB)).toMatchObject({ codeMode: true, stopped: true });
 });

@@ -1,9 +1,9 @@
 import { type ChildProcess, execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { once } from "node:events";
-import { constants } from "node:fs";
+import { constants, readFileSync } from "node:fs";
 import { access, copyFile, readFile, realpath, rename, writeFile } from "node:fs/promises";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { Readable, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
@@ -222,10 +222,15 @@ const SCREEN_LINES = 400;
 const SCREEN_BYTES = 256 * 1024;
 const SCREEN_MAX_BYTES = 16 * 1024 * 1024;
 
-export const defaultAcpCommand = () => ({
-	command: process.execPath,
-	args: [fileURLToPath(import.meta.resolve("@agentclientprotocol/claude-agent-acp/dist/index.js"))],
-});
+/**
+ * claude-agent-acp's executable, run on the node soma runs on. Its package exports only `.` and `./package.json` since
+ * 0.113.0 (0.101.0 exported `./*`), so the path is its `bin` read off the package.json.
+ */
+export const defaultAcpCommand = () => {
+	const manifest = fileURLToPath(import.meta.resolve("@agentclientprotocol/claude-agent-acp/package.json"));
+	const { bin } = JSON.parse(readFileSync(manifest, "utf8")) as { bin: Record<string, string> };
+	return { command: process.execPath, args: [join(dirname(manifest), bin["claude-agent-acp"] as string)] };
+};
 
 /**
  * What the human reads for a call the agent refused for want of a login, `session/prompt` or `session/new`. It names

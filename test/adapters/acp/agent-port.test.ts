@@ -1,7 +1,9 @@
+import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { mkdir, readFile, realpath, rm, rmdir, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
+import { defaultAcpCommand } from "../../../src/adapters/acp/agent-port.ts";
 import { type AgentStatusEvent, NotImplemented, PromptRefused } from "../../../src/ports/agent.ts";
 import { CodeModeOnly } from "../../../src/ports/handover.ts";
 import { cleanUp, codeMode, git, harness, repo, SESSION, sleep } from "./fake.ts";
@@ -11,6 +13,14 @@ afterEach(cleanUp);
 const MARK = { hangar: "session:hangar", at: 1_000 };
 
 const states = (events: AgentStatusEvent[], from = 0) => events.slice(from).map((event) => event.status.state);
+
+test("the default command runs the installed claude-agent-acp's bin on the node soma runs on", () => {
+	const { command, args } = defaultAcpCommand();
+	expect(command).toBe(process.execPath);
+	expect(args).toHaveLength(1);
+	const { version } = JSON.parse(readFileSync(join(args[0] as string, "..", "..", "package.json"), "utf8"));
+	expect(execFileSync(command, [...args, "--version"], { encoding: "utf8" }).trim()).toBe(version);
+});
 
 test("start runs the agent as soma's child in the card's worktree, with SOMA_AGENT set, and reports idle once its session is open", async () => {
 	const acp = await harness();

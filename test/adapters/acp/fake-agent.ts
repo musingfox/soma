@@ -30,7 +30,9 @@
 // $FAKE_ACP_MODEL has it report that model, as claude-agent-acp's configOptions do.
 // $FAKE_ACP_LOAD_AUTH and $FAKE_ACP_LOAD_EXIT, comma-separated agent names, have the agent whose SOMA_AGENT is named
 // refuse session/load with -32000 or exit with code 4 during it. Each agent appends "<SOMA_AGENT> <pid>" to $FAKE_ACP_PIDS.
-// $FAKE_ACP_LOAD_MS delays session/load. $FAKE_ACP_IGNORE_TERM has the agent live through SIGTERM.
+// $FAKE_ACP_LOAD_FAIL has every session/load fail as claude-agent-acp's does when the Claude CLI will not resume the
+// session: the replay's last log line on stderr, then a plain Error with that text, "<session>" in it the session's id,
+// which the SDK answers with -32603 Internal error and the text in data.details. $FAKE_ACP_LOAD_MS delays session/load. $FAKE_ACP_IGNORE_TERM has the agent live through SIGTERM.
 // $FAKE_ACP_HELD, comma-separated among new, load and stop, holds session/new, session/load or a cancelled SPIN's end until
 // the file $FAKE_ACP_PROJECTS/release-<that> exists, so a test holds one as long as it needs, whatever the machine's load.
 // $FAKE_ACP_CLI has the agent spawn fake-cli.ts as its one child, as claude-agent-acp spawns the Claude CLI.
@@ -135,6 +137,11 @@ const app = agent({ name: "fake-acp" })
 		if (named(process.env.FAKE_ACP_LOAD_EXIT)) process.exit(4);
 		if (named(process.env.FAKE_ACP_LOAD_AUTH)) throw RequestError.authRequired();
 		const { sessionId, cwd } = params;
+		const refusal = process.env.FAKE_ACP_LOAD_FAIL;
+		if (refusal !== undefined) {
+			console.error(`[session/replay] sessionId=${sessionId} phase=publish durationMs=1 totalMs=1 messages=2`);
+			throw new Error(refusal.replaceAll("<session>", sessionId));
+		}
 		const path = transcriptOf(sessionId, cwd);
 		if (!existsSync(path)) throw RequestError.resourceNotFound();
 		const records = readFileSync(path, "utf8")

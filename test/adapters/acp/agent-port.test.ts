@@ -3,7 +3,7 @@ import { mkdir, readFile, realpath, rm, rmdir, writeFile } from "node:fs/promise
 import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { type AgentStatusEvent, NotImplemented, PromptRefused } from "../../../src/ports/agent.ts";
-import { cleanUp, git, harness, repo, SESSION, sleep } from "./fake.ts";
+import { cleanUp, codeMode, git, harness, repo, SESSION, sleep } from "./fake.ts";
 
 afterEach(cleanUp);
 
@@ -1396,6 +1396,21 @@ test("resume with a cwd adopts a session it never started: session/load in the r
 	await acp.until("done", from, "soma-repo-7e33");
 	expect((await acp.port.readResult("soma-repo-7e33"))?.text).toBe("recall: the word is FIG");
 	expect((await spawned(acp)).map(([name]) => name)).toEqual(["soma-repo-7e33"]);
+});
+
+test("a session/load answered with an internal error names the cause the agent sent in its data, not the stderr tail", async () => {
+	const acp = await harness({ fake: { FAKE_ACP_LOAD_FAIL: codeMode("<session>") } });
+	const real = await realpath(acp.cwd);
+	await handedOver(acp, real);
+
+	const failure = await acp.port.resume({ ...handoff, cwd: acp.cwd }).catch((error: Error) => error);
+
+	expect(failure).not.toBeInstanceOf(NotImplemented);
+	expect((failure as Error).message).toBe(
+		`session/load of ACP session ${HANDED} in ${real} failed: -32603 Internal error: ${codeMode(HANDED)}`,
+	);
+	await expect(readFile(acp.sessionsFile, "utf8")).rejects.toThrow(/ENOENT/);
+	expect(await acp.port.list()).toEqual([]);
 });
 
 test("resume with a cwd and no transcript there throws NotImplemented, recording and starting nothing; without a cwd as today", async () => {

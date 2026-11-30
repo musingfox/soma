@@ -1,4 +1,4 @@
-import { readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -11,7 +11,7 @@ import { Dispatches, dispatchExtension } from "../../../src/core/extensions/disp
 import { reclaimer } from "../../../src/core/extensions/dispatch/reclaim.ts";
 import { openHarness } from "../../../src/core/harness.ts";
 import { NOTICE } from "../../../src/core/notice.ts";
-import { harness as acpHarness, cleanUp, sleep } from "./fake.ts";
+import { harness as acpHarness, cleanUp, codeMode, sleep } from "./fake.ts";
 
 const context = BACKGROUND_CONTEXT;
 const open: Harness[] = [];
@@ -112,7 +112,18 @@ async function core(
 			if (!reply.accepted) throw new Error(reply.reason);
 			return reply.id;
 		},
+		/** A Claude Code session's own `soma defer`, as the drop directory hands it to `defer`. */
+		handoff: async (session: string, cwd: string, at: string, instruction: string) => {
+			const reply = await defers.defer(root, { session, cwd, at, instruction }, context);
+			if (!reply.accepted) throw new Error(reply.reason);
+			return reply.id;
+		},
 		outcome: async (id: string) => (await harness.waitForTask(Number(id) as TaskId, context)).state.outcome,
+		/** When the deferral falls due, as its notices name it. */
+		due: async (id: string) =>
+			new Date(
+				((await harness.getTask(Number(id) as TaskId, context))?.input as { at: number } | undefined)?.at ?? 0,
+			).toISOString(),
 		pending: async () => Object.keys((await harness.snapshot(Deferrals, root.id, context))?.items ?? {}),
 		turns,
 		/** Waits until `count` turns are recorded in all. */
@@ -380,4 +391,37 @@ test("a deferral whose agent's session/load fails ends unresumed, naming why, wi
 	expect((await second.sessions())["card-a"]?.stopped).toBe(true);
 	for (const pid of await second.pids()) expect(alive(pid)).toBe(false);
 	second.off();
+});
+
+const HANDED = "7e33597b-e33d-4c6d-a700-e21b2f54223e";
+
+test("a hand-off whose session/load fails when it falls due ends unresumed, its notice naming the cause the agent gave", async () => {
+	const soma = await core(BRIEF, { fake: { FAKE_ACP_LOAD_FAIL: codeMode("<session>") } });
+	const cwd = await realpath(soma.acp.cwd);
+	// The transcript the Claude Code session left, which the human closed after its `soma defer`.
+	const directory = join(soma.acp.cwd, "..", "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+	await mkdir(directory, { recursive: true });
+	const record = { type: "user", uuid: "u-1", parentUuid: null, sessionId: HANDED, cwd };
+	await writeFile(
+		join(directory, `${HANDED}.jsonl`),
+		`${JSON.stringify({ ...record, message: { role: "user", content: "the word is FIG" } })}\n`,
+	);
+
+	const id = await soma.handoff(HANDED, cwd, "PT1S", "tell me the word");
+
+	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "unresumed" });
+	expect(await soma.notices()).toEqual([
+		`Deferred instruction ${id} for agent soma-repo-7e33 (Claude Code session ${HANDED} in ${cwd}) was not sent: ` +
+			`the agent was gone when it fell due at ${await soma.due(id)}, and soma could not start it again: session/load ` +
+			`of ACP session ${HANDED} in ${cwd} failed: -32603 Internal error: ${codeMode(HANDED)}. ` +
+			"The instruction was: tell me the word",
+	]);
+	expect(await soma.job("soma-repo-7e33")).toBeUndefined();
+	expect(await soma.acp.port.list()).toEqual([]);
+	// Ended by the failed load, which does not wait for the exit.
+	for (const pid of await soma.pids()) {
+		for (const deadline = Date.now() + 5_000; alive(pid) && Date.now() < deadline; ) await sleep(10);
+		expect(alive(pid)).toBe(false);
+	}
+	soma.off();
 });

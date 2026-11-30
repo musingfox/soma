@@ -246,6 +246,21 @@ function askedMsg(toolCall: ToolCallUpdate, options: readonly PermissionOption[]
 	return [`approve ${title}`, ...(detail ? [detail] : []), ...options.map((o, i) => `${i + 1}. ${o.name}`)].join("\n");
 }
 
+/**
+ * Why an agent answered a request with an error, when it said more than the code's message: the SDK answers an error
+ * the agent threw, such as claude-agent-acp's "Claude Code returned an error result: ...", with -32603 Internal error
+ * and that error's message in `data.details`.
+ */
+function causeOf(error: unknown): string | undefined {
+	if (!(error instanceof RequestError) || error.data === undefined || error.data === null) return undefined;
+	const { data } = error;
+	if (typeof data === "string") return data === "" ? undefined : data;
+	const details = (data as { details?: unknown }).details;
+	if (typeof details === "string") return details === "" ? undefined : details;
+	const text = JSON.stringify(data);
+	return text === "{}" ? undefined : text;
+}
+
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
@@ -688,12 +703,15 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 				await Promise.race([once(agent.child, "exit"), sleep(1000)]);
 			agent.child.kill();
 			const code = error instanceof RequestError ? `${error.code} ` : "";
+			const cause = causeOf(error);
 			const exit = agent.exited
 				? `; the process exited with ${agent.child.signalCode ?? `code ${agent.child.exitCode}`}`
 				: "";
+			// The agent's own answer says why; its last stderr line is only whatever it logged last.
 			throw new Error(
 				`session/load of ACP session ${session.acpSessionId} in ${session.cwd} failed: ` +
-					`${code}${(error as Error).message}${exit}${lastStderr(agent)}`,
+					`${code}${(error as Error).message}${cause === undefined ? "" : `: ${cause}`}${exit}` +
+					`${cause === undefined ? lastStderr(agent) : ""}`,
 			);
 		}
 		agent.session = session.acpSessionId;

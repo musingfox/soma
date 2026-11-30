@@ -14,7 +14,13 @@ import {
 	type SubmissionRecord,
 	type Tx,
 } from "@earendil-works/pi-durable";
-import { type DreamRecords, dreamPrompt, renderDreamInput, windowLine } from "../../domain/dream.ts";
+import {
+	type DependencyVersions,
+	type DreamRecords,
+	dreamPrompt,
+	renderDreamInput,
+	windowLine,
+} from "../../domain/dream.ts";
 import type { Fact, StoredLine } from "../../domain/memory.ts";
 import { noticeEntry } from "../../notice.ts";
 import { Curated, Facts } from "../memory/index.ts";
@@ -60,6 +66,8 @@ export interface DreamOptions {
 	timeZone?: string;
 	/** soma's log file; undefined when the config names none. */
 	readLog?: () => Promise<string>;
+	/** The versions of soma's agent dependencies, each value it cannot read told as unknown; undefined, none are read. */
+	readVersions?: () => Promise<DependencyVersions>;
 }
 
 async function scanAll<T>(scan: (cursor?: Cursor) => Promise<{ items: readonly T[]; next?: Cursor }>): Promise<T[]> {
@@ -92,7 +100,7 @@ const reasonOf = (record: Extract<SubmissionRecord, { status: "unanswered" }>) =
  * context. It renders the window from storage, submits it there, and commits the answer as a `notice` to the human on
  * the root together with the next checkpoint. The root's model is never woken and never reads the input or the answer.
  */
-export function dream({ storage, model, periodMs, language, timeZone, readLog }: DreamOptions) {
+export function dream({ storage, model, periodMs, language, timeZone, readLog, readVersions }: DreamOptions) {
 	const zone = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
 
 	/** What the window holds in storage; the log is read outside the commit. */
@@ -157,6 +165,14 @@ export function dream({ storage, model, periodMs, language, timeZone, readLog }:
 		);
 	}
 
+	/** Read once per tick and never retried: a version it cannot read is told as unknown, and the dream goes on. */
+	async function readTheVersions(): Promise<DreamRecords["versions"]> {
+		if (readVersions === undefined) return undefined;
+		return readVersions().catch((error: unknown) => ({
+			error: error instanceof Error ? error.message : String(error),
+		}));
+	}
+
 	const Dream = defineTask<{ since: number; next: number }, Checkpoint, null>({
 		name: "soma.dream",
 		version: 1,
@@ -189,9 +205,15 @@ export function dream({ storage, model, periodMs, language, timeZone, readLog }:
 				let content = "";
 				if (!submitted) {
 					const log = await readTheLog();
+					const versions = await readTheVersions();
 					await runtime.commit(async (tx, current) => {
 						const read = await records(tx, current.conversationId, window, context);
-						content = dreamPrompt(renderDreamInput({ ...read, ...(log !== undefined && { log }) }), language);
+						const input = renderDreamInput({
+							...read,
+							...(log !== undefined && { log }),
+							...(versions !== undefined && { versions }),
+						});
+						content = dreamPrompt(input, language);
 					}, context);
 				}
 				const child = await runtime.conversation(conversationId, context);

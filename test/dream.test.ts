@@ -222,6 +222,54 @@ test("with a log, only its lines stamped in the window are profiled and starts c
 	expect(input).toContain("[email]");
 });
 
+test("the dream's input carries the versions read for it, read once", async () => {
+	const read = { version: "1.0.0", from: "~/x/package.json" };
+	let reads = 0;
+	const soma = await core({
+		dream: {
+			readVersions: async () => {
+				reads += 1;
+				return {
+					acp: { running: read, latest: { version: "1.2.0", from: "https://registry.npmjs.org/a/latest" } },
+					sdk: {
+						running: read,
+						latest: { unknown: "registry 回了 HTTP 503", from: "https://registry.npmjs.org/b/latest" },
+					},
+					cli: { bundled: read, human: { unknown: "PATH 上找不到 claude", from: "PATH=/usr/bin" } },
+				};
+			},
+		},
+	});
+	await say(soma, "你好");
+
+	await dreamOnce(soma);
+
+	const input = contentOf(dreamRequests(soma)[0]);
+	expect(input).toContain("- npm 上最新的 claude-agent-acp：1.2.0（讀自 https://registry.npmjs.org/a/latest）");
+	expect(input).toContain("- 人自己的 claude：不知道，PATH 上找不到 claude（試著讀 PATH=/usr/bin）");
+	expect(reads).toBe(1);
+});
+
+test("versions that cannot be read at all leave the dream to run and report, with no retry", async () => {
+	let reads = 0;
+	const soma = await core({
+		dream: {
+			readVersions: async () => {
+				reads += 1;
+				throw new Error("VERSIONS-BROKEN-MARK");
+			},
+		},
+	});
+	await say(soma, "你好");
+
+	const notice = await dreamOnce(soma);
+
+	expect(notice?.content).toContain(DREAM_ANSWER);
+	expect(contentOf(dreamRequests(soma)[0])).toContain("讀不到依賴的版本：VERSIONS-BROKEN-MARK");
+	await new Promise((resolve) => setTimeout(resolve, 300));
+	expect(reads).toBe(1);
+});
+
 test("dream absent or false installs and starts nothing and asks no model; a wrong value is refused", async () => {
 	for (const file of [undefined, { dream: false }]) {
 		const config = resolveConfig(file, {}, "/home/me");

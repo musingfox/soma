@@ -7,7 +7,8 @@
 //   3. a second prompt keeps the job busy:
 //        working  it runs a long Bash `sleep`, which the repo's settings allow, behind an `echo`, since claude's Bash tool
 //                 refuses a command that begins with a long sleep, and the sleep is seen running;
-//        blocked  it runs a Bash `touch` that asks permission, and the job is recorded blocked, with the model woken;
+//        blocked  it runs a Bash `touch` that asks permission, and the job is recorded blocked, with the model woken,
+//                 which leaves it, so the bridge hands the prompt to the human in one question notice;
 //     or, as first-turn, no second prompt: the brief itself runs that sleep before any reply, so the job has finished no turn;
 //   4. the model's show_job cuts the turn: the cut comes before the mark, nothing is left under this process and no sleep
 //      runs anywhere, one window is open, showing no prompt and running `--resume` on the session, the job is neither
@@ -472,8 +473,22 @@ try {
 	check(!/^(working|blocked)$/.test(handed?.status.state ?? ""), `jobs reads ${handed?.status.state} after the move`);
 	check(jobs[0]?.status.state === handed?.status.state, "the jobs tool reads another state");
 	check(listed?.status?.state === handed?.status.state, "the job does not hold what the window reports");
-	check(notices.length === 1, `${notices.length} notices were written`);
-	const notice = String((notices[0]?.data as { content?: string } | undefined)?.content);
+	// In `blocked` the model leaves its wake, so the bridge hands the prompt to the human before the cut, with one
+	// question notice of its own (LEFT_UNDECIDED, src/core/extensions/dispatch/index.ts).
+	const told = notices.map(
+		(each) => each.data as { kind?: string; content?: string; choices?: { fingerprint?: string } },
+	);
+	const moves = told.filter((each) => each.kind === "report");
+	const questions = told.filter((each) => each.kind === "question");
+	check(moves.length === 1, `${moves.length} notices of the move were written`);
+	check(
+		scenario === "blocked"
+			? questions.length === 1 && questions[0]?.choices?.fingerprint === pending
+			: questions.length === 0,
+		`${questions.length} question notices were written`,
+	);
+	check(told.length === moves.length + questions.length, `${told.length} notices were written`);
+	const notice = String(moves[0]?.content);
 	check(notice.includes(`its window is ${card} in session ${label}`), "the notice names no window");
 	if (scenario !== "blocked") {
 		check(notice.includes("Its running turn was cut"), "the notice does not say the turn was cut");

@@ -252,22 +252,10 @@ export function handoverBridge(conversation: Conversation, settling: HandoverSet
 			if (settled.onto === "acp") {
 				if (job.toldBack === settled.at) return;
 				const cut = cutOf(job.status);
-				// A Code Mode session is back stopped, not dormant, so no restart's notice names it: this one does.
-				const startedUnfinished = settled.startup && unfinished(job.status) && !settled.codeMode;
-				// Stopped as a reclaim leaves it, so no reconcile takes it for vanished; a deferral's hold is left as it is.
-				const reclaim = settled.codeMode && job.reclaim === undefined ? { reclaim: { phase: "stopped" as const } } : {};
-				doc.jobs[index] = { ...job, toldBack: settled.at, ...reclaim };
+				const startedUnfinished = settled.startup && unfinished(job.status);
+				doc.jobs[index] = { ...job, toldBack: settled.at };
 				if (startedUnfinished) return;
 				if (cut !== undefined) await commitCut(tx, conversation.id, { agent, card });
-				if (settled.codeMode) {
-					await report(
-						`agent ${agent} (card ${card}) is stopped: its handover to a window was cut short and no window of it ` +
-							"opened, and its session was started in Code Mode, which claude goes on with only in an interactive " +
-							`terminal, so it does not go on over ACP. ${cut === undefined ? "" : `${cutSentence(cut)} `}A reply ` +
-							"does not reach it: it goes on only when soma resumes it in a window, as a deferred instruction of it does.",
-					);
-					return;
-				}
 				await report(
 					`agent ${agent} (card ${card}) is back on ACP: its handover was cut short and no window of it opened. ` +
 						`${cut === undefined ? "" : `${cutSentence(cut)} `}A reply goes on in the same session.`,

@@ -5,7 +5,6 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "vitest";
 import { defaultAcpCommand } from "../../../src/adapters/acp/agent-port.ts";
 import { type AgentStatusEvent, NotImplemented, PromptRefused } from "../../../src/ports/agent.ts";
-import { CodeModeOnly } from "../../../src/ports/handover.ts";
 import { cleanUp, codeMode, codeModeOff, git, harness, repo, SESSION, sleep } from "./fake.ts";
 
 afterEach(cleanUp);
@@ -1420,16 +1419,14 @@ test("a session/load answered with an internal error names the cause the agent s
 
 	const failure = await acp.port.resume({ ...handoff, cwd: acp.cwd }).catch((error: Error) => error);
 
-	// A plain error, as before Code Mode was told apart: the two-sided port takes it to no window, and adds nothing to it.
 	expect(failure).toBeInstanceOf(Error);
 	expect(failure).not.toBeInstanceOf(NotImplemented);
-	expect(failure).not.toBeInstanceOf(CodeModeOnly);
 	expect((failure as Error).message).toBe(
 		`session/load of ACP session ${HANDED} in ${real} failed: -32603 Internal error: ${lost(HANDED)}`,
 	);
 	await expect(readFile(acp.sessionsFile, "utf8")).rejects.toThrow(/ENOENT/);
 	expect(await acp.port.list()).toEqual([]);
-	// Ended by the failed load, which does not wait for the exit of one that is not for Code Mode.
+	// Not for Code Mode, so not loaded again: one process, ended by the failed load.
 	const pids = await spawned(acp);
 	expect(pids).toHaveLength(1);
 	for (const [, pid] of pids) {
@@ -1438,46 +1435,126 @@ test("a session/load answered with an internal error names the cause the agent s
 	}
 });
 
-test("a session/load refused for Code Mode throws CodeModeOnly, holding the session and naming the agent's cause", async () => {
-	const acp = await harness({ fake: { FAKE_ACP_LOAD_FAIL: codeMode("<session>") } });
-	const real = await realpath(acp.cwd);
-	await handedOver(acp, real);
+/** Each session/load the fake answered under FAKE_ACP_CODE_MODE: Code Mode on or off, and what else was alive then. */
+const codeModeLoads = async (acp: { cwd: string }) =>
+	(await readFile(join(acp.cwd, "..", "projects", "code-mode"), "utf8").catch(() => ""))
+		.trim()
+		.split("\n")
+		.filter(Boolean);
 
-	const failure = await acp.port.resume({ ...handoff, cwd: acp.cwd }).catch((error: Error) => error);
+test.each([
+	["0.113.0's CLI, 2.1.331", codeModeOff],
+	["0.101.0's CLI, 2.1.318", codeMode("<session>")],
+])(
+	"a session/load refused for Code Mode (%s) is loaded once more with Code Mode on, in a new process, once the first and its CLI are gone",
+	async (_cli, refusal) => {
+		// The refusing process takes 1 s to exit at SIGTERM and its CLI 1 s past it: closeMs, 500, is what is waited.
+		const acp = await harness({ fake: { FAKE_ACP_CODE_MODE: refusal, FAKE_ACP_CLI: "1000" } });
+		const real = await realpath(acp.cwd);
+		await handedOver(acp, real);
 
-	expect(failure).not.toBeInstanceOf(NotImplemented);
-	const refusal = `session/load of ACP session ${HANDED} in ${real} failed: -32603 Internal error: ${codeMode(HANDED)}`;
-	// Refused for Code Mode: what a rex window opens the session with, and that a soma without one needs rex.
-	expect(failure).toBeInstanceOf(CodeModeOnly);
-	expect((failure as CodeModeOnly).refusal).toBe(refusal);
-	expect((failure as CodeModeOnly).message).toBe(
-		`${refusal}; soma resumes a session started in Code Mode only in a window of its rex hangar, and this soma has ` +
-			"no rex hangar: rex is needed to resume it",
-	);
-	expect((failure as CodeModeOnly).session).toEqual({
-		name: handoff.name,
-		card: handoff.card,
-		sessionId: HANDED,
-		claudeSession: HANDED,
-		cwd: real,
-		codeMode: true,
-	});
-	await expect(readFile(acp.sessionsFile, "utf8")).rejects.toThrow(/ENOENT/);
-	expect(await acp.port.list()).toEqual([]);
-});
+		await acp.port.resume({ ...handoff, cwd: acp.cwd });
 
-test("the refusal of the CLI claude-agent-acp 0.113.0 bundles is read as Code Mode as well", async () => {
+		// The plain load, then the one with the setting, with nothing of the first alive by then.
+		expect(await codeModeLoads(acp)).toEqual([`${HANDED} off -`, `${HANDED} on -`]);
+		const [first, second, ...more] = await spawned(acp);
+		expect(more).toEqual([]);
+		expect(alive((first as [string, string])[1])).toBe(false);
+		expect(alive((second as [string, string])[1])).toBe(true);
+		expect(await readFile(join(acp.cwd, "..", "projects", "loaded"), "utf8")).toBe(`${HANDED} ${real}\n`);
+		expect((await recorded(acp))["soma-repo-7e33"]).toEqual({
+			card: "soma-repo-7e33",
+			sessionId: HANDED,
+			acpSessionId: HANDED,
+			cwd: real,
+		});
+		expect(await acp.port.list()).toEqual([
+			{ name: "soma-repo-7e33", sessionId: HANDED, status: { state: "idle" }, seq: expect.any(Number) },
+		]);
+		expect(acp.errors.map((error) => error.message)).toEqual([
+			`agent soma-repo-7e33: session/load of ACP session ${HANDED} in ${real} failed: -32603 Internal error: ` +
+				`${refusal.replaceAll("<session>", HANDED)}; loading it again with Code Mode on`,
+		]);
+		// It goes on in the one transcript, the prompt in it once.
+		const from = acp.events.length;
+		await acp.port.prompt("soma-repo-7e33", "RECALL");
+		await acp.until("done", from, "soma-repo-7e33");
+		expect((await acp.port.readResult("soma-repo-7e33"))?.text).toBe("recall: the word is FIG");
+		const directory = join(acp.cwd, "..", "projects", real.replace(/[^a-zA-Z0-9]/g, "-"));
+		const transcript = (await readFile(join(directory, `${HANDED}.jsonl`), "utf8")).trim().split("\n");
+		expect(transcript.filter((line) => line.includes('"RECALL"'))).toHaveLength(1);
+	},
+);
+
+test("a session/load refused for Code Mode, and refused again with Code Mode on, throws both refusals, records nothing, and leaves no process", async () => {
 	const acp = await harness({ fake: { FAKE_ACP_LOAD_FAIL: codeModeOff } });
 	const real = await realpath(acp.cwd);
 	await handedOver(acp, real);
 
 	const failure = await acp.port.resume({ ...handoff, cwd: acp.cwd }).catch((error: Error) => error);
 
-	expect(failure).toBeInstanceOf(CodeModeOnly);
-	expect((failure as CodeModeOnly).refusal).toBe(
-		`session/load of ACP session ${HANDED} in ${real} failed: -32603 Internal error: ${codeModeOff}`,
+	expect(failure).toBeInstanceOf(Error);
+	expect(failure).not.toBeInstanceOf(NotImplemented);
+	expect((failure as Error).message).toBe(
+		`session/load of ACP session ${HANDED} in ${real} failed: -32603 Internal error: ${codeModeOff}; loaded again ` +
+			"in a new process with CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 in its settings, it failed: -32603 Internal " +
+			`error: ${codeModeOff}`,
 	);
+	await expect(readFile(acp.sessionsFile, "utf8")).rejects.toThrow(/ENOENT/);
 	expect(await acp.port.list()).toEqual([]);
+	// Loaded twice, once again only: two processes, each ended.
+	const pids = await spawned(acp);
+	expect(pids).toHaveLength(2);
+	for (const [, pid] of pids) {
+		for (const deadline = Date.now() + 5_000; alive(pid) && Date.now() < deadline; ) await sleep(10);
+		expect(alive(pid)).toBe(false);
+	}
+});
+
+test("a dormant agent whose wake is refused for Code Mode wakes with Code Mode on, and the prompt reaches it once", async () => {
+	const first = await ranThenEnded(["card-a"]);
+	await first.end();
+
+	const second = await harness({ cwd: first.cwd, fake: { FAKE_ACP_CODE_MODE: codeModeOff, FAKE_ACP_CLI: "1000" } });
+	expect(await second.port.dormant()).toEqual(["card-a"]);
+	const from = second.events.length;
+	await second.port.prompt("card-a", "RECALL");
+	await second.until("done", from);
+
+	expect((await second.port.readResult("card-a"))?.text).toBe("recall: hello card-a");
+	const { acpSessionId, cwd } = (await recorded(first))["card-a"] ?? { acpSessionId: "", cwd: "" };
+	expect(await codeModeLoads(second)).toEqual([`${acpSessionId} off -`, `${acpSessionId} on -`]);
+	const pids = await spawned(second);
+	expect(pids.map(([name]) => name)).toEqual(["card-a", "card-a"]);
+	expect(alive((pids[0] as [string, string])[1])).toBe(false);
+	expect(states(second.events, from)).not.toContain("error");
+	const directory = join(first.cwd, "..", "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
+	const transcript = (await readFile(join(directory, `${acpSessionId}.jsonl`), "utf8")).trim().split("\n");
+	expect(transcript.filter((line) => line.includes('"RECALL"'))).toHaveLength(1);
+});
+
+test("a dormant agent whose wake is refused for Code Mode, and again with Code Mode on, refuses the prompt naming both and reports the error", async () => {
+	const first = await ranThenEnded(["card-a"]);
+	await first.end();
+	const { acpSessionId, cwd } = (await recorded(first))["card-a"] ?? { acpSessionId: "", cwd: "" };
+
+	const second = await harness({ cwd: first.cwd, fake: { FAKE_ACP_LOAD_FAIL: codeModeOff } });
+	const refused = await second.port.prompt("card-a", "hi").then(
+		() => undefined,
+		(error: Error) => error,
+	);
+
+	const why =
+		`session/load of ACP session ${acpSessionId} in ${cwd} failed: -32603 Internal error: ${codeModeOff}; loaded ` +
+		"again in a new process with CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 in its settings, it failed: -32603 Internal " +
+		`error: ${codeModeOff}`;
+	expect(refused).toBeInstanceOf(PromptRefused);
+	expect(refused?.message).toBe(`acp agent card-a is not woken: ${why}`);
+	expect((await second.until("error")).status.msg).toBe(why);
+	expect((await second.port.list()).map(({ name, status }) => [name, status?.state])).toEqual([["card-a", "error"]]);
+	expect((await spawned(second)).map(([name]) => name)).toEqual(["card-a", "card-a"]);
+	await sleep(200);
+	expect((await spawned(second)).filter(([, pid]) => alive(pid))).toEqual([]);
 });
 
 test("resume with a cwd and no transcript there throws NotImplemented, recording and starting nothing; without a cwd as today", async () => {

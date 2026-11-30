@@ -18,7 +18,6 @@
 		"smoke:rex-bridge": "node smoke/rex-bridge.ts",
 		"smoke:rex-defer": "node smoke/rex-defer.ts",
 		"smoke:rex-screen": "node smoke/rex-screen.ts",
-		"smoke:rex-code-mode": "node smoke/rex-code-mode.ts",
 		"smoke:acp-dispatch": "node smoke/acp-dispatch.ts",
 		"smoke:acp-restart": "node smoke/acp-restart.ts",
 		"smoke:acp-defer": "node smoke/acp-defer.ts",

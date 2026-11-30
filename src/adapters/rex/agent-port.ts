@@ -1129,11 +1129,10 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 	 * The line that goes on with a session another side ran, or why it cannot go on here: a session with no transcript, or
 	 * one holding no conversation yet, of which `claude --resume` says it finds none, a worktree gone, or a window of the
 	 * name already open. The model is the one the session last ran on, since the CLI's own default may be another, or before
-	 * any reply names one, the one it reported when it was created. A session started in Code Mode goes on with
-	 * CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1, as the CLI asks for one. Reads only.
+	 * any reply names one, the one it reported when it was created. Reads only.
 	 */
 	async function takeLine(session: HeldSession): Promise<{ launch: string } | { refused: string }> {
-		const { name, card, claudeSession, cwd, codeMode } = session;
+		const { name, card, claudeSession, cwd } = session;
 		if (!SESSION_ID.test(claudeSession)) {
 			return { refused: `not a claude session id: ${JSON.stringify(claudeSession)}` };
 		}
@@ -1154,8 +1153,7 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 		}
 		let launch: string;
 		try {
-			const env = codeMode ? { ...options.env, CLAUDE_CODE_EXPERIMENTAL_CODE_MODE: "1" } : options.env;
-			launch = launchCommand({ card, sessionId: claudeSession }, env, options.path, true, model);
+			launch = launchCommand({ card, sessionId: claudeSession }, options.env, options.path, true, model);
 		} catch (error) {
 			return { refused: (error as Error).message };
 		}

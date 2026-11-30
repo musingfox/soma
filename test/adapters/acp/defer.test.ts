@@ -11,7 +11,7 @@ import { Dispatches, dispatchExtension } from "../../../src/core/extensions/disp
 import { reclaimer } from "../../../src/core/extensions/dispatch/reclaim.ts";
 import { openHarness } from "../../../src/core/harness.ts";
 import { NOTICE } from "../../../src/core/notice.ts";
-import { harness as acpHarness, cleanUp, codeMode, sleep } from "./fake.ts";
+import { harness as acpHarness, cleanUp, codeMode, codeModeOff, sleep } from "./fake.ts";
 
 const context = BACKGROUND_CONTEXT;
 const open: Harness[] = [];
@@ -395,17 +395,80 @@ test("a deferral whose agent's session/load fails ends unresumed, naming why, wi
 
 const HANDED = "7e33597b-e33d-4c6d-a700-e21b2f54223e";
 
-test("a Code Mode hand-off in a soma with no rex hangar ends unresumed, its notice naming the agent's cause and that rex is needed", async () => {
-	const soma = await core(BRIEF, { fake: { FAKE_ACP_LOAD_FAIL: codeMode("<session>") } });
-	const cwd = await realpath(soma.acp.cwd);
-	// The transcript the Claude Code session left, which the human closed after its `soma defer`.
+/** The transcript a Claude Code session left of `session` in `cwd`, which the human closed after its `soma defer`. */
+async function leftBy(soma: Soma, session: string, cwd: string) {
 	const directory = join(soma.acp.cwd, "..", "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
 	await mkdir(directory, { recursive: true });
-	const record = { type: "user", uuid: "u-1", parentUuid: null, sessionId: HANDED, cwd };
+	const record = { type: "user", uuid: "u-1", parentUuid: null, sessionId: session, cwd };
 	await writeFile(
-		join(directory, `${HANDED}.jsonl`),
+		join(directory, `${session}.jsonl`),
 		`${JSON.stringify({ ...record, message: { role: "user", content: "the word is FIG" } })}\n`,
 	);
+	return join(directory, `${session}.jsonl`);
+}
+
+/** The user records of a transcript that carry `text`. */
+const promptedWith = async (path: string, text: string) =>
+	(await readFile(path, "utf8"))
+		.trim()
+		.split("\n")
+		.map((line) => JSON.parse(line) as { type: string; message?: { content?: unknown } })
+		.filter((record) => record.type === "user" && JSON.stringify(record.message?.content ?? "").includes(text)).length;
+
+/** Each session/load the fake answered under FAKE_ACP_CODE_MODE: Code Mode on or off, and what else was alive then. */
+const codeModeLoads = async (soma: Soma) =>
+	(await readFile(join(soma.acp.cwd, "..", "projects", "code-mode"), "utf8").catch(() => ""))
+		.trim()
+		.split("\n")
+		.filter(Boolean);
+
+test("a hand-off whose session/load is refused for Code Mode is loaded again with Code Mode on when it falls due, and ends sent, the instruction in its transcript once", async () => {
+	const soma = await core(BRIEF, { fake: { FAKE_ACP_CODE_MODE: codeModeOff, FAKE_ACP_CLI: "1000" } });
+	const cwd = await realpath(soma.acp.cwd);
+	const transcript = await leftBy(soma, HANDED, cwd);
+
+	const id = await soma.handoff(HANDED, cwd, "PT1S", "RECALL");
+
+	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "sent" });
+	await soma.until((found) => found?.status.state === "done", "soma-repo-7e33");
+	expect((await soma.acp.port.readResult("soma-repo-7e33"))?.text).toMatch(/^recall: the word is FIG/);
+	// Refused, then loaded with the setting once nothing of the first load was alive.
+	expect(await codeModeLoads(soma)).toEqual([`${HANDED} off -`, `${HANDED} on -`]);
+	const [refusedBy, loadedBy, ...more] = await soma.pids();
+	expect(more).toEqual([]);
+	expect(alive(refusedBy as number)).toBe(false);
+	expect(alive(loadedBy as number)).toBe(true);
+	expect(await promptedWith(transcript, "RECALL")).toBe(1);
+	expect(await soma.notices()).toEqual([]);
+	expect(await soma.job("soma-repo-7e33")).toMatchObject({ handoff: true, sessionId: HANDED });
+	soma.off();
+});
+
+test("a stopped agent whose session/load is refused for Code Mode is resumed with Code Mode on at fire time, and answers the instruction once", async () => {
+	const soma = await core(BRIEF, { fake: { FAKE_ACP_CODE_MODE: codeModeOff, FAKE_ACP_CLI: "1000" } });
+	const id = await deferredInItsTurn(soma, "PT2S", "RECALL");
+
+	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "sent" });
+	await soma.until((found) => found?.status.state === "done" && found.reclaim === undefined);
+	await soma.recorded(2);
+	expect((await soma.acp.port.readResult("card-a"))?.text).toMatch(/^recall: .*the word is KIWI SLOW$/s);
+	const { acpSessionId, stopped } = (await soma.sessions())["card-a"] ?? { acpSessionId: "" };
+	expect(stopped).toBeUndefined();
+	expect(await codeModeLoads(soma)).toEqual([`${acpSessionId} off -`, `${acpSessionId} on -`]);
+	// The brief's process, the refused load's, and the one that goes on.
+	const [brief, refusedBy, loadedBy, ...more] = await soma.pids();
+	expect(more).toEqual([]);
+	expect([brief, refusedBy].map((pid) => alive(pid as number))).toEqual([false, false]);
+	expect(alive(loadedBy as number)).toBe(true);
+	expect(await soma.prompted()).toEqual([expect.stringContaining(BRIEF), expect.stringContaining("RECALL")]);
+	expect(await soma.notices()).toEqual([]);
+	soma.off();
+});
+
+test("a hand-off refused for Code Mode and again with Code Mode on ends unresumed, its notice naming both of the agent's causes", async () => {
+	const soma = await core(BRIEF, { fake: { FAKE_ACP_LOAD_FAIL: codeMode("<session>") } });
+	const cwd = await realpath(soma.acp.cwd);
+	await leftBy(soma, HANDED, cwd);
 
 	const id = await soma.handoff(HANDED, cwd, "PT1S", "tell me the word");
 
@@ -413,15 +476,45 @@ test("a Code Mode hand-off in a soma with no rex hangar ends unresumed, its noti
 	expect(await soma.notices()).toEqual([
 		`Deferred instruction ${id} for agent soma-repo-7e33 (Claude Code session ${HANDED} in ${cwd}) was not sent: ` +
 			`the agent was gone when it fell due at ${await soma.due(id)}, and soma could not start it again: session/load ` +
-			`of ACP session ${HANDED} in ${cwd} failed: -32603 Internal error: ${codeMode(HANDED)}; soma resumes a ` +
-			"session started in Code Mode only in a window of its rex hangar, and this soma has no rex hangar: rex is " +
-			"needed to resume it. The instruction was: tell me the word",
+			`of ACP session ${HANDED} in ${cwd} failed: -32603 Internal error: ${codeMode(HANDED)}; loaded again in a new ` +
+			"process with CLAUDE_CODE_EXPERIMENTAL_CODE_MODE=1 in its settings, it failed: -32603 Internal error: " +
+			`${codeMode(HANDED)}. The instruction was: tell me the word`,
 	]);
 	expect(await soma.job("soma-repo-7e33")).toBeUndefined();
 	expect(await soma.acp.port.list()).toEqual([]);
-	// Ended by the failed load, which waits for the exit of a load refused for Code Mode.
+	// Loaded twice and no more, each process ended.
 	const pids = await soma.pids();
-	expect(pids).toHaveLength(1);
-	for (const pid of pids) expect(alive(pid)).toBe(false);
+	expect(pids).toHaveLength(2);
+	for (const pid of pids) {
+		for (const deadline = Date.now() + 5_000; alive(pid) && Date.now() < deadline; ) await sleep(10);
+		expect(alive(pid)).toBe(false);
+	}
+	soma.off();
+});
+
+const OTHER = "a1b2c3d4-0000-4000-8000-000000000001";
+
+test("only a refusal for Code Mode is loaded again: a hand-off refused otherwise ends unresumed as before, with its one process", async () => {
+	const soma = await core(BRIEF, { fake: { FAKE_ACP_CODE_MODE: codeModeOff, FAKE_ACP_LOAD_AUTH: "soma-repo-a1b2" } });
+	const cwd = await realpath(soma.acp.cwd);
+	await leftBy(soma, OTHER, cwd);
+	await leftBy(soma, HANDED, cwd);
+
+	const refused = await soma.handoff(OTHER, cwd, "PT1S", "tell me the word");
+	expect(await soma.outcome(refused)).toEqual({ status: "completed", result: "unresumed" });
+	expect(await soma.notices()).toEqual([
+		`Deferred instruction ${refused} for agent soma-repo-a1b2 (Claude Code session ${OTHER} in ${cwd}) was not sent: ` +
+			`the agent was gone when it fell due at ${await soma.due(refused)}, and soma could not start it again: ` +
+			`session/load of ACP session ${OTHER} in ${cwd} failed: -32000 Authentication required. The instruction was: ` +
+			"tell me the word",
+	]);
+	expect(await soma.pids()).toHaveLength(1);
+	expect(await codeModeLoads(soma)).toEqual([]);
+	// The same soma loads a Code Mode one again, so what kept the other from it was its reason.
+	const sent = await soma.handoff(HANDED, cwd, "PT1S", "RECALL");
+	expect(await soma.outcome(sent)).toEqual({ status: "completed", result: "sent" });
+	expect(await codeModeLoads(soma)).toEqual([`${HANDED} off -`, `${HANDED} on -`]);
+	expect(await soma.pids()).toHaveLength(3);
+	expect(await soma.notices()).toHaveLength(1);
 	soma.off();
 });

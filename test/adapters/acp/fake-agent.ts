@@ -36,6 +36,12 @@
 // $FAKE_ACP_HELD, comma-separated among new, load and stop, holds session/new, session/load or a cancelled SPIN's end until
 // the file $FAKE_ACP_PROJECTS/release-<that> exists, so a test holds one as long as it needs, whatever the machine's load.
 // $FAKE_ACP_CLI has the agent spawn fake-cli.ts as its one child, as claude-agent-acp spawns the Claude CLI.
+// $FAKE_ACP_CODE_MODE has session/load refuse every session with that text, "<session>" in it the session's id, as
+// claude-agent-acp 0.113.0 refuses one started in Code Mode, unless the load's _meta sets CLAUDE_CODE_EXPERIMENTAL_CODE_MODE
+// to "1" in the env of claudeCode.options.settings, as 2.1.331's refusal asks: that one loads as any. Each load appends
+// "<session id> <on|off> <pids>" to $FAKE_ACP_PROJECTS/code-mode, <pids> those of every other fake agent in $FAKE_ACP_PIDS
+// and fake CLI in $FAKE_ACP_PROJECTS/cli still alive, a second claude on the transcript, "-" for none. An agent that
+// refused this way exits only 1000 ms after SIGTERM, and its CLI lingers as $FAKE_ACP_CLI says.
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
@@ -63,8 +69,29 @@ const transcriptOf = (sessionId: string, cwd: string) =>
 if (process.env.FAKE_ACP_IGNORE_TERM) process.on("SIGTERM", () => {});
 if (process.env.FAKE_ACP_PIDS) appendFileSync(process.env.FAKE_ACP_PIDS, `${process.env.SOMA_AGENT} ${process.pid}\n`);
 // Not waited for at the agent's exit, as claude-agent-acp's shutdown does not wait for the CLI.
-if (process.env.FAKE_ACP_CLI) {
-	spawn(process.execPath, [join(import.meta.dirname, "fake-cli.ts")], { stdio: ["pipe", "ignore", "ignore"] });
+const cli = process.env.FAKE_ACP_CLI
+	? spawn(process.execPath, [join(import.meta.dirname, "fake-cli.ts")], { stdio: ["pipe", "ignore", "ignore"] })
+	: undefined;
+
+/** The pids of the other fake agents and fake CLIs still alive. */
+function others(): number[] {
+	const read = (path: string | undefined) => (path !== undefined && existsSync(path) ? readFileSync(path, "utf8") : "");
+	const pids = [
+		...read(process.env.FAKE_ACP_PIDS)
+			.split("\n")
+			.filter(Boolean)
+			.map((line) => Number(line.split(" ")[1])),
+		...read(join(projects, "cli")).split("\n").filter(Boolean).map(Number),
+	];
+	return pids.filter((pid) => {
+		if (pid === process.pid || pid === cli?.pid) return false;
+		try {
+			process.kill(pid, 0);
+			return true;
+		} catch {
+			return false;
+		}
+	});
 }
 
 /** Appends one record to the session's transcript, chained to the one before, as claude writes them. */
@@ -137,6 +164,21 @@ const app = agent({ name: "fake-acp" })
 		if (named(process.env.FAKE_ACP_LOAD_EXIT)) process.exit(4);
 		if (named(process.env.FAKE_ACP_LOAD_AUTH)) throw RequestError.authRequired();
 		const { sessionId, cwd } = params;
+		const codeMode = process.env.FAKE_ACP_CODE_MODE;
+		if (codeMode !== undefined) {
+			const meta = params._meta as
+				| { claudeCode?: { options?: { settings?: { env?: Record<string, string> } } } }
+				| null
+				| undefined;
+			const on = meta?.claudeCode?.options?.settings?.env?.CLAUDE_CODE_EXPERIMENTAL_CODE_MODE === "1";
+			mkdirSync(projects, { recursive: true });
+			appendFileSync(join(projects, "code-mode"), `${sessionId} ${on ? "on" : "off"} ${others().join(",") || "-"}\n`);
+			if (!on) {
+				process.removeAllListeners("SIGTERM");
+				process.on("SIGTERM", () => setTimeout(() => process.exit(0), 1_000));
+				throw new Error(codeMode.replaceAll("<session>", sessionId));
+			}
+		}
 		const refusal = process.env.FAKE_ACP_LOAD_FAIL;
 		if (refusal !== undefined) {
 			console.error(`[session/replay] sessionId=${sessionId} phase=publish durationMs=1 totalMs=1 messages=2`);

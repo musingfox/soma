@@ -1399,7 +1399,36 @@ test("resume with a cwd adopts a session it never started: session/load in the r
 	expect((await spawned(acp)).map(([name]) => name)).toEqual(["soma-repo-7e33"]);
 });
 
+/** A refusal of the Claude CLI's that is not for Code Mode, as claude-agent-acp rethrows it. */
+const lost = (session: string) =>
+	`Claude Code returned an error result: No conversation found with session ID: ${session}`;
+
 test("a session/load answered with an internal error names the cause the agent sent in its data, not the stderr tail", async () => {
+	const acp = await harness({ fake: { FAKE_ACP_LOAD_FAIL: lost("<session>") } });
+	const real = await realpath(acp.cwd);
+	await handedOver(acp, real);
+
+	const failure = await acp.port.resume({ ...handoff, cwd: acp.cwd }).catch((error: Error) => error);
+
+	// A plain error, as before Code Mode was told apart: the two-sided port takes it to no window, and adds nothing to it.
+	expect(failure).toBeInstanceOf(Error);
+	expect(failure).not.toBeInstanceOf(NotImplemented);
+	expect(failure).not.toBeInstanceOf(CodeModeOnly);
+	expect((failure as Error).message).toBe(
+		`session/load of ACP session ${HANDED} in ${real} failed: -32603 Internal error: ${lost(HANDED)}`,
+	);
+	await expect(readFile(acp.sessionsFile, "utf8")).rejects.toThrow(/ENOENT/);
+	expect(await acp.port.list()).toEqual([]);
+	// Ended by the failed load, which does not wait for the exit of one that is not for Code Mode.
+	const pids = await spawned(acp);
+	expect(pids).toHaveLength(1);
+	for (const [, pid] of pids) {
+		for (const deadline = Date.now() + 5_000; alive(pid) && Date.now() < deadline; ) await sleep(10);
+		expect(alive(pid)).toBe(false);
+	}
+});
+
+test("a session/load refused for Code Mode throws CodeModeOnly, holding the session and naming the agent's cause", async () => {
 	const acp = await harness({ fake: { FAKE_ACP_LOAD_FAIL: codeMode("<session>") } });
 	const real = await realpath(acp.cwd);
 	await handedOver(acp, real);

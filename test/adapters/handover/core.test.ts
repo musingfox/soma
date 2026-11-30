@@ -3348,6 +3348,44 @@ test("a restart that finds a Code Mode session's take cut short with no window t
 	next.off();
 });
 
+test("a Code Mode hand-off on rex that defers after a restart is stopped and resumed in a new window, Code Mode still on", async () => {
+	const first = await core({ fake: { FAKE_ACP_LOAD_FAIL: codeMode("<session>") } });
+	const cwd = await leftBy(first, HANDED);
+	expect(await first.outcome(await first.handoff(HANDED, cwd, "PT1S", "tell me the word"))).toEqual({
+		status: "completed",
+		result: "sent",
+	});
+	await windowTurn(first, cwd, "結果：完成\nFIG");
+	await first.until(async () => (await first.turns()).length === 1, "the window's turn");
+
+	// The session's Code Mode is known after the restart only from what the ACP side wrote.
+	const soma = await again(first, { fake: { FAKE_ACP_LOAD_FAIL: codeMode("<session>") } });
+	const id = await soma.defer("PT1S", "the next instruction", HANDED_JOB);
+	await soma.until(() => soma.hangar.methods().includes("block.close"), "the reclaim");
+
+	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "sent" });
+	const [window, ...more] = soma.windowsOpened();
+	expect(more).toEqual([]);
+	expect(window?.payload).toMatchObject({
+		window_label: HANDED_JOB,
+		layout: {
+			block: {
+				label: HANDED,
+				options: {
+					cwd,
+					initial_input:
+						`SOMA_SOCKET='/run/soma.sock' CLAUDE_CODE_EXPERIMENTAL_CODE_MODE='1' SOMA_AGENT='${HANDED_JOB}' ` +
+						`PATH='/opt/soma/bin':"$PATH" claude --resume ${HANDED} --model 'claude-fake-1'\n`,
+				},
+			},
+		},
+	});
+	expect(soma.typed()).toEqual([expect.stringContaining("the next instruction")]);
+	// Resumed on rex alone: this soma's ACP side ran no process.
+	expect(await soma.pids()).toEqual([]);
+	soma.off();
+});
+
 test("a Code Mode take whose window may still open, and none does, is given back stopped: told as Code Mode, and not dormant", async () => {
 	const both = await sides({
 		fake: { FAKE_ACP_LOAD_FAIL: codeMode("<session>") },

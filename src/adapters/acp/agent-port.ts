@@ -66,9 +66,12 @@ export interface AcpAgentPortOptions {
 	readonly sessionsFile?: string;
 	/** How long the agent may take to answer initialize, and a restarted one session/load, before it is given up. */
 	readonly startMs?: number;
-	/** How long stop waits for session/close before it ends the process anyway. */
+	/**
+	 * How long stop and release wait for session/close before they end the process anyway, and for the process and its
+	 * children to exit before each SIGKILL.
+	 */
 	readonly closeMs?: number;
-	/** The pgrep a release lists the agent process's children with; /usr/bin/pgrep unless set, as tests do. */
+	/** The pgrep a stop and a release list the agent process's children with; /usr/bin/pgrep unless set, as tests do. */
 	readonly pgrep?: string;
 	/** How long a cut waits for the turn to stop once cancelled. Set in tests; TURN_STOP_MS otherwise. */
 	readonly cutMs?: number;
@@ -666,6 +669,19 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 		await exited();
 	}
 
+	/**
+	 * Closes the session and ends the process, waiting for its exit up to `closeMs` after the SIGKILL, and for its
+	 * children when this began, the Claude CLI among them, by pid, listed within `closeMs`: each still alive once the
+	 * process is gone gets up to `closeMs`, then a SIGKILL and up to `closeMs` more. One whose process exited has none.
+	 */
+	async function shutDown(agent: Agent): Promise<void> {
+		// Taken while they are its children, the Claude CLI among them: claude-agent-acp exits without waiting for it.
+		const under = await childrenNow(agent);
+		await close(agent);
+		await ended(agent);
+		await outlived(under);
+	}
+
 	const heldOf = (name: string, session: Session): HeldSession => ({
 		name,
 		card: session.card,
@@ -1105,8 +1121,11 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 		},
 
 		/**
-		 * Records that soma stopped the agent, so no restart lists it again, then closes the session and ends the process,
-		 * which a dormant agent has none of; what session/load needs stays recorded, for a resume.
+		 * Records that soma stopped the agent, so no restart lists it again, then closes the session and ends the process
+		 * and its children, the Claude CLI among them, as a release does (`shutDown`), which a dormant agent has none of:
+		 * none of them still writes its transcript once this returns, about 3 × `closeMs` later for an agent that answers
+		 * nothing. What session/load
+		 * needs stays recorded, for a resume.
 		 */
 		async stop(agent: string): Promise<void> {
 			await loading;
@@ -1124,7 +1143,7 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 			clearTimeout(target.recheck);
 			const session = sessions.get(agent);
 			if (session !== undefined) await record(agent, { ...session, stopped: true });
-			await close(target);
+			await shutDown(target);
 		},
 
 		async releasable(agent: string): Promise<HeldSession | Refused> {
@@ -1182,11 +1201,9 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 
 		/**
 		 * Records the handover in progress, so no restart lists the agent until a look at the other side says where it is,
-		 * then closes the session and ends the process, waiting for its exit up to `closeMs` after the SIGKILL: the side that
-		 * takes the session must not write its transcript beside it. The process's children when the release began, the Claude
-		 * CLI among them, are waited for too, by pid, listed within `closeMs`: each still alive once the process is gone gets
-		 * up to `closeMs`, then a SIGKILL and up to `closeMs` more. A dormant agent, and one whose process exited, has none to
-		 * end, and nothing under it is waited for. Refuses, with nothing done, what `releasable` would refuse now and an agent
+		 * then closes the session and ends the process and its children as `stop` does (`shutDown`): the side that takes the
+		 * session must not write its transcript beside it. A dormant agent, and one whose process exited, has none to end,
+		 * and nothing under it is waited for. Refuses, with nothing done, what `releasable` would refuse now and an agent
 		 * in a turn, but for one whose process exited, which has stopped whatever turn it ran and is released as a dormant one
 		 * is: the check and the taking of the agent off this side are one synchronous step, so no turn can begin between them.
 		 * A mark that does not reach the file puts the agent back and refuses too, since after a restart a prompt would wake
@@ -1232,11 +1249,7 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 			}
 			if (target === undefined) return held;
 			clearTimeout(target.recheck);
-			// Taken while they are its children, the Claude CLI among them: claude-agent-acp exits without waiting for it.
-			const under = await childrenNow(target);
-			await close(target);
-			await ended(target);
-			await outlived(under);
+			await shutDown(target);
 			return held;
 		},
 

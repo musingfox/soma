@@ -1100,6 +1100,18 @@ test("release returns only once the CLI under the agent has exited, though the a
 	}
 });
 
+test("stop returns only once the CLI under the agent has exited, as release does", async () => {
+	const { acp, living, kill } = await withCli({ FAKE_ACP_CLI: "300" });
+	try {
+		expect(living()).toBe(true);
+		await acp.port.stop("card-a");
+		expect(living()).toBe(false);
+		expect(acp.errors).toEqual([]);
+	} finally {
+		kill();
+	}
+});
+
 test("a CLI that outlives the agent is SIGKILLed closeMs after the agent is gone, within the release's bound", async () => {
 	// The harness's closeMs is 500.
 	const { acp, living, kill } = await withCli({ FAKE_ACP_CLI: "forever" });
@@ -1532,6 +1544,36 @@ test("a dormant agent whose wake is refused for Code Mode wakes with Code Mode o
 	const transcript = (await readFile(join(directory, `${acpSessionId}.jsonl`), "utf8")).trim().split("\n");
 	expect(transcript.filter((line) => line.includes('"RECALL"'))).toHaveLength(1);
 });
+
+test("an agent woken with Code Mode on and stopped while its CLI is still starting leaves nothing that writes once stop returns", async () => {
+	// The ENOTEMPTY the cleanUp after the test above once threw: its CLI, up after stop returned, wrote projects/cli
+	// during cleanUp's rm. Each CLI here is up 1 s after it spawns and exits 1 s after its agent.
+	const first = await ranThenEnded(["card-a"]);
+	await first.end();
+	const second = await harness({
+		cwd: first.cwd,
+		fake: { FAKE_ACP_CODE_MODE: codeModeOff, FAKE_ACP_CLI: "1000", FAKE_ACP_CLI_UP_MS: "1000" },
+	});
+	const from = second.events.length;
+	await second.port.prompt("card-a", "RECALL");
+	await second.until("done", from);
+	// The agent that woke with Code Mode on, the last one spawned, and the one child it has: the fake CLI.
+	const agent = (await spawned(second)).at(-1)?.[1] as string;
+	const cli = execFileSync("pgrep", ["-P", agent], { encoding: "utf8" }).trim();
+	const up = async () =>
+		(await readFile(join(first.cwd, "..", "projects", "cli"), "utf8").catch(() => "")).split("\n").includes(cli);
+	try {
+		expect(await up()).toBe(false);
+		await second.port.stop("card-a");
+		expect(alive(agent)).toBe(false);
+		expect(alive(cli)).toBe(false);
+		// Past the CLI's start, which a CLI still alive would end by writing its pid.
+		await sleep(1_100);
+		expect(await up()).toBe(false);
+	} finally {
+		if (alive(cli)) process.kill(Number(cli), "SIGKILL");
+	}
+}, 15_000);
 
 test("a dormant agent whose wake is refused for Code Mode, and again with Code Mode on, refuses the prompt naming both and reports the error", async () => {
 	const first = await ranThenEnded(["card-a"]);

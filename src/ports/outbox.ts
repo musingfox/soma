@@ -14,7 +14,10 @@ export interface DeliveryRecord {
 	readonly count: number;
 	/** What goes with the parts, in the client's own shape, as JSON; dropped once the record is terminal. */
 	readonly extra?: unknown;
-	/** By part, the endpoint's receipt (Telegram's message id), null until it came. */
+	/**
+	 * By part, the endpoint's receipt (Telegram's message id), null until it came; 0 when the endpoint accepted the part
+	 * without naming its message.
+	 */
 	readonly receipts: readonly (number | null)[];
 	/** The parts sent again after a restart though an earlier try may have arrived: each may show twice. */
 	readonly uncertain: readonly number[];
@@ -28,10 +31,17 @@ export interface Outbox {
 	pending(): Promise<DeliveryRecord[]>;
 	/** Records a message about to go as `parts`, none of them sent yet. */
 	open(record: { readonly id: string; readonly parts: readonly string[]; readonly extra?: unknown }): Promise<void>;
-	/** The endpoint accepted part `index` with `receipt`; the record turns `delivered` with the last part's receipt. */
+	/**
+	 * The endpoint accepted part `index` with `receipt`; the record turns `delivered` once every part has one. The client
+	 * writes it before the next part goes, and sends no further part of the message when it cannot.
+	 */
 	accepted(id: string, index: number, receipt: number): Promise<void>;
-	/** Part `index` goes again after a restart without knowing whether the earlier try arrived. */
-	uncertain(id: string, index: number): Promise<void>;
+	/**
+	 * Part `from` and every part after it go again after a restart: part `from`, whose earlier try may have arrived, and
+	 * each later part that has a receipt are marked uncertain, and every receipt from `from` on is cleared, so the record
+	 * turns `delivered` only with a receipt for each part this delivery sends.
+	 */
+	resend(id: string, from: number): Promise<void>;
 	/** The rest of the message will not go: the record turns `failed`, its parts without a receipt left so. */
 	failed(id: string, reason: string): Promise<void>;
 }

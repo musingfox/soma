@@ -74,7 +74,7 @@ test("a terminal record takes no later write, and another client's record none a
 	await other.failed("r", "not mine");
 	await telegram.failed("r", "refused");
 	await telegram.accepted("r", 0, 1);
-	await telegram.uncertain("r", 1);
+	await telegram.resend("r", 1);
 
 	expect(await stored(root)).toEqual([
 		{
@@ -86,6 +86,19 @@ test("a terminal record takes no later write, and another client's record none a
 			uncertain: [],
 			reason: "refused",
 		},
+	]);
+});
+
+test("a resend clears every receipt from its part on and marks that part and each later one that had a receipt uncertain", async () => {
+	const root = await rootOf();
+	const telegram = openOutbox(root, "chat.telegram", context);
+	await telegram.open({ id: "r", parts: ["a", "b", "c", "d"] });
+	await telegram.accepted("r", 0, 1);
+	await telegram.accepted("r", 3, 4);
+	await telegram.resend("r", 1);
+
+	expect(await telegram.pending()).toEqual([
+		expect.objectContaining({ state: "sending", receipts: [1, null, null, null], uncertain: [1, 3] }),
 	]);
 });
 

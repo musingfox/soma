@@ -24,7 +24,7 @@ import { Holds } from "../../../src/core/hold.ts";
 import { openHumanPort } from "../../../src/core/human-port.ts";
 import { Outboxes, openOutbox } from "../../../src/core/outbox.ts";
 import type { HumanPort, SomaEvent } from "../../../src/ports/human.ts";
-import type { Outbox } from "../../../src/ports/outbox.ts";
+import type { DeliveryRecord, Outbox } from "../../../src/ports/outbox.ts";
 import { steppedModel } from "../../stepped-model.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -419,9 +419,17 @@ const stored = (root: Conversation) =>
 		context,
 	);
 
-/** A Telegram client over `human` whose messages in parts are recorded in a real outbox on a core's root. */
-async function recording(human: HumanPort, apiBase: string, outbox?: (real: Outbox) => Outbox) {
-	const { root } = await core();
+/**
+ * A Telegram client over `human` whose messages in parts are recorded in a real outbox on `root`, a new core's root by
+ * default; `outbox` may wrap it.
+ */
+async function recording(
+	human: HumanPort,
+	apiBase: string,
+	outbox?: (real: Outbox) => Outbox,
+	root: Conversation | undefined = undefined,
+) {
+	root ??= (await core()).root;
 	const real = openOutbox(root, TELEGRAM, context);
 	const records = () => stored(root);
 	const controller = new AbortController();
@@ -440,7 +448,7 @@ async function recording(human: HumanPort, apiBase: string, outbox?: (real: Outb
 		return running;
 	};
 	cleanup.push(stop);
-	return { real, records, stop, onError };
+	return { root, real, records, stop, onError };
 }
 
 test("a reply in parts is recorded before its first part and turns delivered only with its last receipt; one message records nothing", async () => {
@@ -538,6 +546,162 @@ test("a part Telegram refuses ends the record failed; a part a stop cuts leaves 
 		expect.objectContaining({ state: "sending", receipts: [null, null, null], uncertain: [] }),
 	]);
 	expect(second.onError).not.toHaveBeenCalled();
+});
+
+const WIDE = "好".repeat(10923);
+
+test("a part Telegram accepts with no message in its answer is recorded with receipt 0, and the rest and what follows go", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	api.answering.set("sendMessage", [{ ok: true, result: null }]);
+	const { records, onError } = await recording(human, apiBase);
+
+	human.emit({ type: "answer", requestId: "telegram:1", content: WIDE });
+	human.emit({ type: "answer", requestId: "telegram:2", content: "after" });
+
+	await vi.waitFor(() => expect(api.sent.map(({ text }) => text.length)).toEqual([4096, 2731, "after".length]));
+	await vi.waitFor(async () =>
+		expect(await records()).toEqual([
+			expect.objectContaining({
+				state: "delivered",
+				receipts: [0, ...api.receipts.slice(0, 2).map(({ message_id }) => message_id)],
+			}),
+		]),
+	);
+	expect(onError).not.toHaveBeenCalled();
+});
+
+test("a throw while a message goes is reported, and the messages after it still go", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	const controller = new AbortController();
+	const onError = vi.fn();
+	const running = runTelegram({
+		human,
+		token: TOKEN,
+		chatId: CHAT,
+		apiBase,
+		signal: controller.signal,
+		onError,
+		afterPart: () => {
+			throw new Error("seam");
+		},
+	});
+	cleanup.push(() => {
+		controller.abort();
+		return running;
+	});
+
+	human.emit({ type: "answer", requestId: "telegram:1", content: WIDE });
+	human.emit({ type: "answer", requestId: "telegram:2", content: "after" });
+
+	await vi.waitFor(() => expect(api.sent.map(({ text }) => text.length)).toEqual([4096, "after".length]));
+	expect(onError).toHaveBeenCalledWith(new Error("seam"));
+});
+
+test("a receipt that cannot be written stops the message's parts; the next start sends the rest, that part twice at most", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	const first = await recording(human, apiBase, (real) => ({
+		...real,
+		accepted: async () => {
+			throw new Error("disk full");
+		},
+	}));
+
+	human.emit({ type: "answer", requestId: "telegram:1", content: WIDE });
+	human.emit({ type: "answer", requestId: "telegram:2", content: "after" });
+
+	await vi.waitFor(() => expect(api.sent.map(({ text }) => text.length)).toEqual([4096, "after".length]));
+	expect(first.onError).toHaveBeenCalledWith(new Error("disk full"));
+	expect(await first.records()).toEqual([
+		expect.objectContaining({ state: "sending", receipts: [null, null, null], uncertain: [] }),
+	]);
+	await first.stop();
+
+	const second = await recording(new FakeHumanPort(), apiBase, undefined, first.root);
+	await vi.waitFor(async () => expect((await second.records())[0]?.state).toBe("delivered"));
+	const parts = api.sent.filter(({ text }) => text !== "after");
+	expect(parts.map(({ text }) => text.length)).toEqual([4096, 4096, 4096, 2731]);
+	expect(parts[1]?.text).toBe(parts[0]?.text);
+	expect(await second.records()).toEqual([
+		expect.objectContaining({
+			receipts: api.receipts.slice(2).map(({ message_id }) => message_id),
+			uncertain: [0],
+		}),
+	]);
+});
+
+test("a resumed record turns delivered only with a receipt for every part it sent again, each marked uncertain", async () => {
+	const { api, apiBase } = await bot();
+	const { root } = await core();
+	const left = openOutbox(root, TELEGRAM, context);
+	// As a receipt write that failed while the next parts still went left it before 2026-12-03.
+	await left.open({ id: "r", parts: ["a", "b", "c"] });
+	await left.accepted("r", 1, 2);
+	await left.accepted("r", 2, 3);
+	const calls: string[] = [];
+	const { records } = await recording(
+		new FakeHumanPort(),
+		apiBase,
+		(real) => ({
+			...real,
+			async accepted(id, index, receipt) {
+				await real.accepted(id, index, receipt);
+				calls.push(`accepted ${index} ${(await stored(root))[0]?.state}`);
+			},
+		}),
+		root,
+	);
+
+	await vi.waitFor(async () => expect((await records())[0]?.state).toBe("delivered"));
+	expect(api.sent.map(({ text }) => text)).toEqual(["a", "b", "c"]);
+	expect(calls).toEqual(["accepted 0 sending", "accepted 1 sending", "accepted 2 delivered"]);
+	expect(await records()).toEqual([
+		expect.objectContaining({
+			receipts: api.receipts.map(({ message_id }) => message_id),
+			uncertain: [0, 1, 2],
+		}),
+	]);
+});
+
+test("a record whose resend cannot be written sends nothing of it, and what follows still goes", async () => {
+	const { api, apiBase } = await bot();
+	const { root } = await core();
+	await openOutbox(root, TELEGRAM, context).open({ id: "r", parts: ["a", "b"] });
+	const human = new FakeHumanPort();
+	const { records, onError } = await recording(
+		human,
+		apiBase,
+		(real) => ({
+			...real,
+			resend: async () => {
+				throw new Error("disk full");
+			},
+		}),
+		root,
+	);
+	human.emit({ type: "notice", kind: "report", class: "outcome", content: "after" });
+
+	await vi.waitFor(() => expect(api.sent.map(({ text }) => text)).toEqual(["[通知] after"]));
+	expect(onError).toHaveBeenCalledWith(new Error("disk full"));
+	expect(await records()).toEqual([
+		expect.objectContaining({ state: "sending", receipts: [null, null], uncertain: [] }),
+	]);
+});
+
+test("a throw while resuming the records left sending is reported, and what follows still goes", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	const { real, onError } = await recording(human, apiBase, (real) => ({
+		...real,
+		pending: async () => [null as unknown as DeliveryRecord],
+	}));
+	human.emit({ type: "notice", kind: "report", class: "outcome", content: "after" });
+
+	await vi.waitFor(() => expect(api.sent.map(({ text }) => text)).toEqual(["[通知] after"]));
+	expect(onError).toHaveBeenCalledWith(expect.any(TypeError));
+	expect(await real.pending()).toEqual([]);
 });
 
 test("a failing Bot API is reported and polled again", async () => {

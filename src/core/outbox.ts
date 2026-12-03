@@ -80,9 +80,13 @@ export function openOutbox(root: Conversation, client: string, context: Context)
 				record.receipts[index] = receipt;
 				return record.receipts.every((each) => each !== null) ? end(records, record, "delivered") : undefined;
 			}),
-		uncertain: (id, index) =>
+		resend: (id, from) =>
 			change(id, (record) => {
-				if (!record.uncertain.includes(index)) record.uncertain.push(index);
+				for (let index = from; index < record.count; index++) {
+					if ((index === from || record.receipts[index] !== null) && !record.uncertain.includes(index))
+						record.uncertain.push(index);
+					record.receipts[index] = null;
+				}
 				return undefined;
 			}),
 		failed: (id, reason) => change(id, (record, records) => end(records, record, "failed", reason)),

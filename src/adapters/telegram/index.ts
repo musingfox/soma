@@ -401,10 +401,17 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			return patiently("sendMessage", { chat_id: chatId, text: htmlToPlain(html), ...extra });
 		}
 	};
+	// The id of the Message a send answered with. A result of any other shape names none, and is no failure: the call was
+	// accepted.
+	const messageIdOf = (sent: unknown) => {
+		const messageId =
+			typeof sent === "object" && sent !== null ? (sent as { message_id?: unknown }).message_id : undefined;
+		return typeof messageId === "number" ? messageId : undefined;
+	};
 	// The message that carries a prompt's keyboard, whichever way it went.
 	const keep = (prompt: Choices | undefined, sent: unknown) => {
-		const messageId = (sent as { message_id?: unknown }).message_id;
-		if (prompt === undefined || typeof messageId !== "number") return;
+		const messageId = messageIdOf(sent);
+		if (prompt === undefined || messageId === undefined) return;
 		if (!isPrompt(prompt)) {
 			asked.set(prompt.question, [...(asked.get(prompt.question) ?? []), messageId]);
 			return;
@@ -415,14 +422,21 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		shown.set(key, entry);
 	};
 	const { outbox } = options;
+	// Whether a write to the delivery record went; one that did not is reported.
 	const recorded = (write: Promise<void>) =>
-		write.catch((error: unknown) => {
-			if (!signal.aborted) onError(error);
-		});
+		write.then(
+			() => true,
+			(error: unknown) => {
+				if (!signal.aborted) onError(error);
+				return false;
+			},
+		);
 	/**
 	 * Sends `parts` in order from part `from`. A message in more than one part has a delivery record (`id`), and each
 	 * part's receipt goes into it before the next part goes. A part that fails ends the record failed and the rest stays
 	 * unsent, as without a record; one that fails because soma is stopping leaves the record sending, for the next start.
+	 * A receipt that cannot be written stops the message there too, its record left sending: the next start sends that
+	 * part again and the rest after it, so no more than that one part shows twice.
 	 */
 	const sendParts = async (parts: readonly string[], from: number, extra: PartsExtra, id?: string) => {
 		const { markup, silent = false, prompt } = extra;
@@ -443,15 +457,21 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			}
 			if (parts.length > 1) options.afterPart?.(index);
 			if (last) keep(prompt, sent);
-			// Telegram answers with the Message it made, which always has an id; 0, which no message has, if not.
-			const messageId = (sent as { message_id?: unknown }).message_id;
-			if (outbox !== undefined && id !== undefined)
-				await recorded(outbox.accepted(id, index, typeof messageId === "number" ? messageId : 0));
+			// Telegram answers with the Message it made; 0, which no message has, when the answer names none.
+			if (
+				outbox !== undefined &&
+				id !== undefined &&
+				!(await recorded(outbox.accepted(id, index, messageIdOf(sent) ?? 0)))
+			)
+				return;
 		}
 	};
 	// One at a time, so a long answer's parts and the messages after it arrive in order, a wait for flood control included.
 	// First the rest of each message a stop or a crash left half sent, before anything this process sends; its first part
-	// without a receipt may have arrived already, and goes again marked uncertain.
+	// without a receipt may have arrived already, and goes again marked uncertain. A throw is reported and the queue goes on.
+	const reported = (error: unknown) => {
+		if (!signal.aborted) onError(error);
+	};
 	let sending = (async () => {
 		if (outbox === undefined) return;
 		const records = await outbox.pending().catch((error: unknown) => {
@@ -461,52 +481,55 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		for (const record of records) {
 			const from = record.receipts.indexOf(null);
 			if (signal.aborted || record.parts === undefined || from === -1) continue;
-			await recorded(outbox.uncertain(record.id, from));
-			await sendParts(record.parts, from, (record.extra ?? {}) as PartsExtra, record.id);
+			if (await recorded(outbox.resend(record.id, from)))
+				await sendParts(record.parts, from, (record.extra ?? {}) as PartsExtra, record.id);
 		}
-	})();
+	})().catch(reported);
 	const send = (
 		text: string,
 		markup?: object,
 		{ silent = false, prompt }: { silent?: boolean; prompt?: Choices } = {},
 	) => {
-		sending = sending.then(async () => {
-			// One rich message shows the markdown as written, tables and headings included. A text too long for one, or
-			// one Telegram refuses, goes as HTML parts, so formatting never loses a message; a refusal is still reported.
-			const markdown = text.trim() === "" ? EMPTY_ANSWER : text;
-			if (Buffer.byteLength(markdown) <= RICH_LIMIT) {
-				try {
-					return keep(
-						prompt,
-						await patiently("sendRichMessage", {
-							chat_id: chatId,
-							rich_message: { markdown },
-							...(markup !== undefined ? { reply_markup: markup } : {}),
-							...(silent ? { disable_notification: true } : {}),
-						}),
-					);
-				} catch (error) {
-					if (!signal.aborted) onError(error);
-					if (!(error instanceof Refused)) return;
+		sending = sending
+			.then(async () => {
+				// One rich message shows the markdown as written, tables and headings included. A text too long for one, or
+				// one Telegram refuses, goes as HTML parts, so formatting never loses a message; a refusal is still reported.
+				const markdown = text.trim() === "" ? EMPTY_ANSWER : text;
+				if (Buffer.byteLength(markdown) <= RICH_LIMIT) {
+					try {
+						return keep(
+							prompt,
+							await patiently("sendRichMessage", {
+								chat_id: chatId,
+								rich_message: { markdown },
+								...(markup !== undefined ? { reply_markup: markup } : {}),
+								...(silent ? { disable_notification: true } : {}),
+							}),
+						);
+					} catch (error) {
+						if (!signal.aborted) onError(error);
+						if (!(error instanceof Refused)) return;
+					}
 				}
-			}
-			const parts = messageParts(text);
-			const extra: PartsExtra = {
-				...(markup !== undefined && { markup }),
-				...(silent && { silent }),
-				...(prompt !== undefined && { prompt }),
-			};
-			// Recorded before the first part goes; a record that cannot be written leaves the message to go without one.
-			let id: string | undefined;
-			if (outbox !== undefined && parts.length > 1) {
-				id = randomUUID();
-				await outbox.open({ id, parts, extra }).catch((error: unknown) => {
-					onError(error);
-					id = undefined;
-				});
-			}
-			await sendParts(parts, 0, extra, id);
-		});
+				const parts = messageParts(text);
+				const extra: PartsExtra = {
+					...(markup !== undefined && { markup }),
+					...(silent && { silent }),
+					...(prompt !== undefined && { prompt }),
+				};
+				// Recorded before the first part goes. One that cannot be written is reported and the message goes
+				// without it, so a crash before its last part loses the rest, as before records.
+				let id: string | undefined;
+				if (outbox !== undefined && parts.length > 1) {
+					id = randomUUID();
+					await outbox.open({ id, parts, extra }).catch((error: unknown) => {
+						onError(error);
+						id = undefined;
+					});
+				}
+				await sendParts(parts, 0, extra, id);
+			})
+			.catch(reported);
 	};
 	// Telegram refuses to answer a query that is too old or to edit or react to a deleted message; none may stop the polling.
 	const quietly = (method: string, body: object) =>

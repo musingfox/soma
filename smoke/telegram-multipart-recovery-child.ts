@@ -5,7 +5,7 @@
 //   node smoke/telegram-multipart-recovery-child.ts <db> <apiBase of a local fake Bot API>
 // SOMA_SMOKE_KILL_AFTER_MULTIPART_PART=<n> kills the process with SIGKILL right after the Bot API accepted part n of a
 // message sent in parts; unset, nothing is killed. Lines: armed (with the kill set), started, answer {requestId} for
-// each answer the HumanPort emits, delivery {record} on each change of a durable delivery record and
+// each answer the HumanPort emits, delivery {record} each time a watch on the records sees one change and
 // delivery-terminal {record} once one is terminal, closed. A line `stop` on stdin ends it.
 import { createInterface } from "node:readline";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
@@ -69,7 +69,7 @@ const telegram = runTelegram({
 if (killAfter !== undefined) emit({ event: "armed", killAfter, pid: process.pid });
 emit({ event: "started", pid: process.pid });
 
-// Each change of a delivery record, as stored, read by a watch on the doc.
+// The delivery records each time a watch on their doc sees them change; changes close together may come as one.
 await root.commit((tx) => tx.doc(Outboxes, root.id), context);
 const records = await harness.watchDoc(Outboxes, root.id, context);
 if (records === undefined) throw new Error("the outbox doc is missing");

@@ -247,6 +247,8 @@ export function deferExtension(
 	const liveSession = options.liveSession ?? (async () => undefined);
 
 	const listing = async (agent: string) => (await agents.list()).find((each) => each.name === agent);
+	// The reclaims `defer` started after its reply that are still under way.
+	const reclaims = new Set<Promise<void>>();
 
 	/**
 	 * Whether `agent` runs with no window and is listed at rest, looked at before a deferral of it ends unsent: only then
@@ -609,8 +611,9 @@ export function deferExtension(
 	/**
 	 * Accepts `request` when its agent names a job of the conversation's dispatch list, and creates its task in the same
 	 * commit, with the job due to be stopped; refuses it with a reason the agent can read otherwise. An agent the listing
-	 * shows idle or done already is stopped before the reply, as one at work is when its turn ends; one that runs
-	 * `soma defer` itself is at work, so it is not stopped under its own command. A job held `resuming` by a deferral
+	 * shows idle or done already is stopped right after the reply, as one at work is when its turn ends: the reply waits
+	 * for no stop, which on ACP may take longer than the `soma defer` client waits (`reclaiming` waits for it). One that
+	 * runs `soma defer` itself is at work, so it is not stopped under its own command. A job held `resuming` by a deferral
 	 * no longer live is released first, so the new one is not held back by it for good.
 	 */
 	async function defer(conversation: Conversation, request: DeferRequest, context: Context): Promise<DeferReply> {
@@ -668,8 +671,12 @@ export function deferExtension(
 			if (gone) await restop(conversation, request.agent, context);
 		}
 		// The defer is committed whatever the reclaim meets: a job left due is stopped at its next idle or done, or by the
-		// next restart's reconcile.
-		if (agent !== undefined) await reclaimer(conversation, agents, context)(agent).catch(() => {});
+		// next restart's reconcile. Not awaited: the reply says only that, and a stop may take longer than the client waits.
+		if (agent !== undefined) {
+			const reclaim = reclaimer(conversation, agents, context)(agent).catch(() => {});
+			reclaims.add(reclaim);
+			void reclaim.finally(() => reclaims.delete(reclaim));
+		}
 		return reply;
 	}
 
@@ -752,5 +759,10 @@ export function deferExtension(
 			.catch(() => {});
 	}
 
-	return { extension: defineExtension({ name: "soma.defer", tasks: [Deferral] }), defer };
+	/** Waits for every reclaim `defer` started after its reply, those they overlap included. */
+	async function reclaiming(): Promise<void> {
+		while (reclaims.size > 0) await Promise.all(reclaims);
+	}
+
+	return { extension: defineExtension({ name: "soma.defer", tasks: [Deferral] }), defer, reclaiming };
 }

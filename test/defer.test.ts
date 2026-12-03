@@ -54,7 +54,12 @@ async function core(
 	return {
 		harness,
 		root,
-		defer: (at: string, agent = "card-a") => defers.defer(root, { agent, at, instruction: "run the tests" }, context),
+		/** The defer's reply, and then whatever reclaim it started after replying, done. */
+		defer: async (at: string, agent = "card-a") => {
+			const reply = await defers.defer(root, { agent, at, instruction: "run the tests" }, context);
+			await defers.reclaiming();
+			return reply;
+		},
 	};
 }
 

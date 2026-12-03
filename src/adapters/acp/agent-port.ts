@@ -1124,8 +1124,7 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 		 * Records that soma stopped the agent, so no restart lists it again, then closes the session and ends the process
 		 * and its children, the Claude CLI among them, as a release does (`shutDown`), which a dormant agent has none of:
 		 * none of them still writes its transcript once this returns, about 3 × `closeMs` later for an agent that answers
-		 * nothing. What session/load
-		 * needs stays recorded, for a resume.
+		 * nothing. What session/load needs stays recorded, for a resume.
 		 */
 		async stop(agent: string): Promise<void> {
 			await loading;

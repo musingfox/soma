@@ -26,7 +26,7 @@ test("an agent that defers mid-turn is stopped once, when the turn ends", async 
 	expect(agents.stopped).toEqual(["card-a"]);
 });
 
-test("an agent already idle when its defer is accepted is stopped once, before the reply", async () => {
+test("an agent already idle when its defer is accepted is stopped once, right after the reply", async () => {
 	const agents = new FakeAgentPort();
 	agents.emit("card-a", { state: "idle" });
 	const soma = await core(await database(), agents);
@@ -41,6 +41,34 @@ test("an agent already idle when its defer is accepted is stopped once, before t
 	agents.emit("card-a", { state: "idle" });
 	agents.close("card-a");
 	await soma.settle();
+	expect(agents.stopped).toEqual(["card-a"]);
+});
+
+test("a defer is answered while the stop it starts is still under way, and the stop is recorded once it returns", async () => {
+	// An ACP stop waits for the agent's Claude CLI, up to 6 × closeMs, past what the `soma defer` client waits.
+	let finish: () => void = () => {};
+	const agents = new (class extends FakeAgentPort {
+		override async stop(agent: string) {
+			await super.stop(agent);
+			await new Promise<void>((resolve) => {
+				finish = resolve;
+			});
+		}
+	})();
+	agents.emit("card-a", { state: "idle" });
+	const soma = await core(await database(), agents);
+
+	const replied = soma.reply("PT1H");
+	for (const deadline = Date.now() + 5_000; agents.stopped.length === 0 && Date.now() < deadline; )
+		await new Promise((resolve) => setTimeout(resolve, 10));
+	expect(agents.stopped).toEqual(["card-a"]);
+	const reply = await Promise.race([replied, new Promise((resolve) => setTimeout(() => resolve("no reply"), 1_000))]);
+	expect(reply).toMatchObject({ accepted: true });
+	expect(await soma.job("card-a")).toMatchObject({ reclaim: { phase: "stopping" } });
+
+	finish();
+	await soma.settle();
+	expect(await soma.job("card-a")).toMatchObject({ reclaim: { phase: "stopped" } });
 	expect(agents.stopped).toEqual(["card-a"]);
 });
 

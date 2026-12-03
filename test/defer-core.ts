@@ -99,9 +99,17 @@ export async function core(
 				seen = handled.length;
 				await Promise.all(handled);
 			}
+			await defers.reclaiming();
 			await root.waitForIdle(context);
 		},
-		defer: (at: string, card = "card-a") =>
+		/** The defer's reply, and then whatever reclaim it started after replying, done. */
+		defer: async (at: string, card = "card-a") => {
+			const reply = await defers.defer(root, { agent: card, at, instruction: "run the tests" }, context);
+			await defers.reclaiming();
+			return reply;
+		},
+		/** The defer's reply alone, which comes before the stop it may start. */
+		reply: (at: string, card = "card-a") =>
 			defers.defer(root, { agent: card, at, instruction: "run the tests" }, context),
 		job: async (card: string) =>
 			(await harness.snapshot(Dispatches, root.id, context))?.jobs.find((each) => each.card === card),

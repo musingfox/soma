@@ -155,6 +155,8 @@ async function core(
 		},
 		defer: async (at: string, instruction: string, agent = "card-a") => {
 			const reply = await defers.defer(root, { agent, at, instruction }, context);
+			// Whatever reclaim it started after replying, done.
+			await defers.reclaiming();
 			if (!reply.accepted) throw new Error(reply.reason);
 			return reply.id;
 		},

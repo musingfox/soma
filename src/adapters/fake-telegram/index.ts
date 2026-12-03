@@ -130,6 +130,8 @@ const badButtonData = (markup: InlineKeyboard | undefined) =>
  */
 export class FakeBotApi {
 	readonly sent: SentMessage[] = [];
+	/** The message id it answered each accepted sendMessage and sendRichMessage with, beside its text, in the same order as `sent`. */
+	readonly receipts: { readonly message_id: number; readonly text: string }[] = [];
 	/** The method of every call but getUpdates, refused ones included, in the order they came. */
 	readonly methods: string[] = [];
 	/** answerCallbackQuery and editMessageReplyMarkup, in the order they came. */
@@ -262,6 +264,7 @@ export class FakeBotApi {
 						: { ...message, reply_markup: markup, ...mode, ...silent },
 				);
 				const messageId = this.#nextMessage++;
+				this.receipts.push({ message_id: messageId, text: message.text });
 				if (markup !== undefined) this.#markups.set(messageId, markup);
 				return reply(200, { ok: true, result: { message_id: messageId, chat: { id: message.chat_id } } });
 			}
@@ -283,6 +286,7 @@ export class FakeBotApi {
 					markup === undefined ? { ...message, ...silent } : { ...message, reply_markup: markup, ...silent },
 				);
 				const messageId = this.#nextMessage++;
+				this.receipts.push({ message_id: messageId, text: message.text });
 				if (markup !== undefined) this.#markups.set(messageId, markup);
 				return reply(200, { ok: true, result: { message_id: messageId, chat: { id: message.chat_id } } });
 			}

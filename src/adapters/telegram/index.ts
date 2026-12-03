@@ -40,6 +40,11 @@ export interface TelegramOptions extends TelegramConfig {
 	readonly outageAlertMs?: number;
 	/** The zone an outage's times are told in, the machine's by default. */
 	readonly timeZone?: string;
+	/**
+	 * Test-only: called right after Telegram accepted part `index` of a message sent in parts, before anything else, so
+	 * a restart smoke can kill the process there. None in prod.
+	 */
+	readonly afterPart?: (index: number) => void;
 }
 
 const REQUEST_PREFIX = "telegram:";
@@ -431,6 +436,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 						...(last ? { reply_markup: markup } : {}),
 						...(silent ? { disable_notification: true } : {}),
 					});
+					if (parts.length > 1) options.afterPart?.(index);
 					if (last) show(sent);
 				} catch (error) {
 					if (!signal.aborted) onError(error);

@@ -6,6 +6,7 @@ import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import type { Harness } from "@earendil-works/pi-durable";
 import { serveDrop } from "./adapters/defer-drop/index.ts";
 import { serveDefer } from "./adapters/defer-socket/index.ts";
+import { renderJobsBoard } from "./adapters/jobs/board.ts";
 import { jobsFile } from "./adapters/jobs/jobs-file.ts";
 import { macNotifier } from "./adapters/macos-notification/index.ts";
 import { createCard, readCard } from "./adapters/obsidian/card.ts";
@@ -190,7 +191,8 @@ const human = await startCore(
 // Next to the db, as the other sidecars are: the dispatch list for programs on this machine, rewritten now from the
 // stored list and on each change. Before the reconcile, so what it changes shows too. A file that cannot be kept leaves
 // soma running without it.
-const stopJobsFile = await keepJobsFile(harness, root, jobsFile(resolve(`${config.db}.jobs.json`)), context, {
+const jobsPath = resolve(`${config.db}.jobs.json`);
+const stopJobsFile = await keepJobsFile(harness, root, jobsFile(jobsPath), context, {
 	onError: (error) => console.error("[soma]", error.message),
 }).catch((error: unknown) => {
 	console.error("[soma] jobs file not kept:", error);
@@ -230,7 +232,7 @@ const dropServer = await serveDrop({
 	return undefined;
 });
 
-const { telegram } = config;
+const { telegram, loomc } = config;
 const stopTelegram = new AbortController();
 // The alert of a Telegram outage cannot go through Telegram, so it shows on this Mac, the machine soma runs on. A reply
 // sent in parts is recorded in the db, so a stop or a crash between two parts leaves the rest to the next start.
@@ -242,6 +244,8 @@ const telegramDone =
 		signal: stopTelegram.signal,
 		alert: macNotifier(),
 		outbox: openOutbox(root, TELEGRAM_KIND, context),
+		// The adapters do not import each other, so the board's renderer comes in as a function. Off without `loomc`.
+		...(loomc !== undefined && { renderJobsBoard: () => renderJobsBoard({ loomc, jobsPath }) }),
 	});
 // Each open page subscribes on its own, so the web takes none of the notices held for the first subscriber. A page
 // that cannot listen (the tailnet address is down, the port taken) leaves soma running without it, as Telegram stays.

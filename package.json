@@ -35,6 +35,7 @@
 		"smoke:telegram": "node smoke/telegram.ts",
 		"smoke:telegram-outage": "node smoke/telegram-outage.ts",
 		"smoke:telegram-multipart-recovery": "node smoke/telegram-multipart-recovery.ts",
+		"smoke:jobs-board": "node smoke/jobs-board.ts",
 		"smoke:memory": "node smoke/memory.ts",
 		"smoke:inspect": "node smoke/inspect.ts",
 		"smoke:signals": "node smoke/signals.ts",

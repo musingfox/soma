@@ -1,6 +1,6 @@
 // The page around the house: the socket to soma, the words typed to the fox, its speech bubbles, which state it is in,
 // and the debug panel.
-import { answerShown, renderChoices, reopenChoices, settleChoices, waiting } from "./choices.js";
+import { answerShown, createPrompts, renderChoices, reopenChoices, settleChoices, waiting } from "./choices.js";
 import { STATES } from "./fox.js";
 import { renderMarkdown } from "./markdown.js";
 import { createHouse } from "./scene.js";
@@ -198,7 +198,8 @@ function fly(words) {
 
 // ---- the socket ----
 
-// Sent and not yet admitted, by id: resent with the same id after a reconnect, so the core admits each once.
+// Sent and not yet admitted, by id: resent with the same id after a reconnect, so the core admits each once. A press on
+// a prompt's option is never here: it goes through `prompts`, which sends it once.
 const pending = new Map();
 /** The option boxes of the questions soma asked while the page was open, by question id. */
 const questions = new Map();
@@ -214,8 +215,23 @@ function showStatus() {
 	statusLine.hidden = connected;
 }
 
+/** Sends `message` when connected; says whether it did. */
 function send(message) {
 	if (connected) socket.send(JSON.stringify(message));
+	return connected;
+}
+
+/** The blocked prompts offered here; a press goes to the agent once, and is not resent after a reconnect. */
+const prompts = createPrompts((message) => {
+	const sent = send(message);
+	// Pressed, the bubble starts its time, as for a question's press.
+	if (sent) startHold();
+	return sent;
+});
+
+/** Boxes that took their last press: a bubble showing one of them may fade now. */
+function closed(boxes) {
+	if (shown && boxes.includes(shown.choices)) startHold();
 }
 
 /** A press says the option: it goes to soma as the human's words, and the fox listens as for typed ones. */
@@ -229,7 +245,10 @@ function choose(question, option) {
 	settle();
 }
 
-function asked({ question, options }) {
+function asked(choices) {
+	// A blocked prompt names its card; the page offers the options the core gave and derives none.
+	if (choices.card !== undefined) return prompts.offer(choices);
+	const { question, options } = choices;
 	const box = renderChoices(options, (option) => choose(question, option));
 	questions.set(question, box);
 	return box;
@@ -274,6 +293,11 @@ function receive(message) {
 		}
 		say("failure", message.text, { label: "失敗", quiet: !message.loud });
 		if (message.loud) ring();
+	} else if (message.type === "job") {
+		// Answered on any interface, or moved past: the prompt's buttons go.
+		closed(prompts.job(message));
+	} else if (message.type === "responded") {
+		closed(prompts.responded(message));
 	} else if (message.type === "error") {
 		say("failure", message.text, { label: "錯誤" });
 	}
@@ -290,6 +314,8 @@ function connect() {
 	socket.onmessage = (event) => receive(JSON.parse(event.data));
 	socket.onclose = () => {
 		connected = false;
+		// A press out on this socket may have reached the agent or not; it is never sent again.
+		closed(prompts.lost());
 		showStatus();
 		setTimeout(connect, retryMs);
 		retryMs = Math.min(retryMs * 2, 10_000);

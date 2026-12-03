@@ -10,3 +10,21 @@ export function answerShown(answer: { readonly text: string; readonly asked?: bo
 	ring: boolean;
 };
 export function waiting(box: HTMLElement | undefined): boolean;
+export const ELSEWHERE: string;
+export const PRESS_UNKNOWN: string;
+type Option = { readonly id: string; readonly label: string };
+export function createPrompts(
+	send: (message: { type: "respond"; card: string; option: string; fingerprint: string }) => boolean,
+	doc?: Document,
+): {
+	offer(choices: {
+		readonly card: string;
+		readonly fingerprint: string;
+		readonly options: readonly Option[];
+	}): HTMLElement;
+	job(job: { readonly card: string; readonly state: string; readonly fingerprint?: string }): HTMLElement[];
+	responded(
+		message: { readonly card: string; readonly fingerprint: string } & ({ sent: true } | { sent: false; text: string }),
+	): HTMLElement[];
+	lost(): HTMLElement[];
+};

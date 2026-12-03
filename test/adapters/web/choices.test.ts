@@ -2,6 +2,9 @@ import { parseHTML } from "linkedom";
 import { expect, test } from "vitest";
 import {
 	answerShown,
+	createPrompts,
+	ELSEWHERE,
+	PRESS_UNKNOWN,
 	renderChoices,
 	reopenChoices,
 	settleChoices,
@@ -79,4 +82,129 @@ test("a press that was not sent opens the options to a press again; a settled qu
 	settleChoices(box, "不用", document);
 	reopenChoices(box);
 	expect(buttons(box)).toEqual([["已選：不用", true]]);
+});
+
+const prompt = {
+	card: "fix-bug",
+	fingerprint: "f1",
+	options: [
+		{ id: "1", label: "Yes" },
+		{ id: "2", label: "No" },
+	],
+};
+
+/** A prompt controller whose socket takes a message while `open` says so, and the messages it took. */
+function prompts(open = () => true) {
+	const sent: unknown[] = [];
+	const controller = createPrompts((message) => {
+		if (!open()) return false;
+		sent.push(message);
+		return true;
+	}, document);
+	return { controller, sent };
+}
+
+test("a prompt's options are one button each; a press sends one respond with the core's card and fingerprint", () => {
+	const { controller, sent } = prompts();
+	const box = controller.offer(prompt);
+	expect(buttons(box)).toEqual([
+		["Yes", false],
+		["No", false],
+	]);
+	expect(waiting(box)).toBe(true);
+	press(box, 1);
+	press(box, 0);
+	expect(sent).toEqual([{ type: "respond", card: "fix-bug", option: "2", fingerprint: "f1" }]);
+	expect(buttons(box)).toEqual([
+		["Yes", true],
+		["No", true],
+	]);
+	expect(waiting(box)).toBe(false);
+});
+
+test("a press the socket did not take was not sent, so the prompt takes a press again", () => {
+	let open = false;
+	const { controller, sent } = prompts(() => open);
+	const box = controller.offer(prompt);
+	press(box, 0);
+	expect(sent).toEqual([]);
+	expect(waiting(box)).toBe(true);
+	open = true;
+	press(box, 0);
+	expect(sent).toEqual([{ type: "respond", card: "fix-bug", option: "1", fingerprint: "f1" }]);
+});
+
+test("the core's answer to the press closes the prompt: the label sent, or the refusal, never pressed again", () => {
+	const { controller, sent } = prompts();
+	const box = controller.offer(prompt);
+	press(box, 1);
+	expect(controller.responded({ card: "fix-bug", fingerprint: "f1", sent: true })).toEqual([box]);
+	expect(buttons(box)).toEqual([["已選：No", true]]);
+
+	const refused = controller.offer({ ...prompt, fingerprint: "f2" });
+	press(refused, 0);
+	const text = "沒有送出：提示已經變了";
+	expect(controller.responded({ card: "fix-bug", fingerprint: "f2", sent: false, text })).toEqual([refused]);
+	expect(buttons(refused)).toEqual([[text, true]]);
+	press(refused, 0);
+	expect(sent).toHaveLength(2);
+	// An answer for a prompt not pressed here changes nothing.
+	const other = controller.offer({ ...prompt, card: "other" });
+	expect(controller.responded({ card: "other", fingerprint: "f1", sent: true })).toEqual([]);
+	expect(waiting(other)).toBe(true);
+});
+
+test("a job event withdraws a card's prompts once its status is no longer that blocked fingerprint", () => {
+	const { controller } = prompts();
+	const box = controller.offer(prompt);
+	const other = controller.offer({ ...prompt, card: "other" });
+	expect(controller.job({ card: "fix-bug", state: "blocked", fingerprint: "f1" })).toEqual([]);
+	expect(controller.job({ card: "other", state: "idle" })).toEqual([other]);
+	expect(waiting(box)).toBe(true);
+	expect(controller.job({ card: "fix-bug", state: "blocked", fingerprint: "f9" })).toEqual([box]);
+	expect(buttons(box)).toEqual([[ELSEWHERE, true]]);
+	expect(buttons(other)).toEqual([[ELSEWHERE, true]]);
+
+	// Blocked with no fingerprint read is not that prompt either.
+	const again = controller.offer({ ...prompt, fingerprint: "f3" });
+	expect(controller.job({ card: "fix-bug", state: "blocked" })).toEqual([again]);
+});
+
+test("a prompt pressed here is left to the core's answer when the job moves on before it comes", () => {
+	const { controller } = prompts();
+	const box = controller.offer(prompt);
+	press(box, 0);
+	expect(controller.job({ card: "fix-bug", state: "working" })).toEqual([]);
+	expect(controller.responded({ card: "fix-bug", fingerprint: "f1", sent: true })).toEqual([box]);
+	expect(buttons(box)).toEqual([["已選：Yes", true]]);
+});
+
+test("a lost socket closes each prompt pressed and unanswered as outcome unknown, and nothing else", () => {
+	const { controller, sent } = prompts();
+	const box = controller.offer(prompt);
+	const untouched = controller.offer({ ...prompt, card: "other" });
+	press(box, 0);
+	expect(controller.lost()).toEqual([box]);
+	expect(buttons(box)).toEqual([[PRESS_UNKNOWN, true]]);
+	expect(waiting(untouched)).toBe(true);
+	press(box, 0);
+	expect(controller.lost()).toEqual([]);
+	// An answer that comes after does not change what the box says.
+	expect(controller.responded({ card: "fix-bug", fingerprint: "f1", sent: true })).toEqual([]);
+	expect(buttons(box)).toEqual([[PRESS_UNKNOWN, true]]);
+	expect(sent).toHaveLength(1);
+});
+
+test("the same prompt offered twice is pressed once: a press disables both, and the answer closes both", () => {
+	const { controller, sent } = prompts();
+	const first = controller.offer(prompt);
+	const second = controller.offer(prompt);
+	press(first, 0);
+	press(second, 1);
+	expect(sent).toHaveLength(1);
+	expect(waiting(second)).toBe(false);
+	const third = controller.offer(prompt);
+	expect(waiting(third)).toBe(false);
+	expect(controller.responded({ card: "fix-bug", fingerprint: "f1", sent: true })).toEqual([first, second, third]);
+	expect(buttons(second)).toEqual([["已選：Yes", true]]);
 });

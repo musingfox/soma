@@ -5,6 +5,7 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
 import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import { parseHTML } from "linkedom";
 import { afterEach, expect, test, vi } from "vitest";
 import { WebSocket as WsClient } from "ws";
 import { FakeAgentPort } from "../../../src/adapters/fake-agent/index.ts";
@@ -19,6 +20,7 @@ import {
 	type WebMessage,
 	type WebServer,
 } from "../../../src/adapters/web/index.ts";
+import { createPrompts } from "../../../src/adapters/web/page/choices.js";
 import { askExtension } from "../../../src/core/extensions/ask/index.ts";
 import { openHumanPort } from "../../../src/core/human-port.ts";
 import type { HumanPort } from "../../../src/ports/human.ts";
@@ -406,7 +408,8 @@ test("a question soma asks reaches the page with its options; a press is the hum
 		};
 		page.send({ type: "input", id: ID, text: "部署失敗了" });
 		const notice = await until(page, "notice");
-		const question = notice.type === "notice" ? notice.choices?.question : undefined;
+		const choices = notice.type === "notice" ? notice.choices : undefined;
+		const question = choices !== undefined && "question" in choices ? choices.question : undefined;
 		expect(notice).toEqual({
 			type: "notice",
 			kind: "question",
@@ -441,7 +444,7 @@ test("a question soma asks reaches the page with its options; a press is the hum
 	}
 });
 
-test("a press goes to say under the page's id; an unknown question is a failure; a prompt's options stay off the page", async () => {
+test("a press goes to say under the page's id; an unknown question is a failure", async () => {
 	const { human, server } = await serve();
 	const page = await open(server.port);
 	page.send({ type: "say", id: ID, question: "abc", option: "2" });
@@ -457,16 +460,198 @@ test("a press goes to say under the page's id; an unknown question is a failure;
 	expect(await page.next()).toEqual({ type: "failure", id: ID2, text: "沒有送出：找不到這個問題", loud: true });
 	page.send({ type: "say", id: ID2, question: "", option: "1" });
 	expect(await page.next()).toEqual({ type: "error", text: "not an input" });
+});
 
-	const options = [{ id: "1", label: "Yes" }];
-	human.emit({
-		type: "notice",
-		kind: "question",
-		class: "action",
-		content: "要讓它執行嗎？",
-		choices: { card: "c", fingerprint: "f", options },
+const OPTIONS = [
+	{ id: "1", label: "Yes" },
+	{ id: "2", label: "No" },
+];
+const PROMPT = { card: "fix-bug", fingerprint: "f1", options: OPTIONS };
+
+test("a prompt's options reach every open page as the core gave them; a question's are as before", async () => {
+	const { human, server } = await serve();
+	const page = await open(server.port);
+	const other = await open(server.port);
+	human.emit({ type: "notice", kind: "question", class: "action", content: "要讓它執行嗎？", choices: PROMPT });
+	const notice = { type: "notice", kind: "question", text: "要讓它執行嗎？", loud: true, choices: PROMPT };
+	expect(await page.next()).toEqual(notice);
+	expect(await other.next()).toEqual(notice);
+	const said = { question: "abc", options: OPTIONS, job: "fix-bug" };
+	human.emit({ type: "notice", kind: "question", class: "action", content: "選一個", choices: said });
+	expect(await page.next()).toEqual({ type: "notice", kind: "question", text: "選一個", loud: true, choices: said });
+});
+
+test("a respond press calls HumanPort respond once, with no say, submit or round, and answers the pressing page", async () => {
+	const { human, server } = await serve();
+	const page = await open(server.port);
+	const other = await open(server.port);
+	page.send({ type: "respond", card: "fix-bug", option: "2", fingerprint: "f1" });
+	expect(await page.next()).toEqual({ type: "responded", card: "fix-bug", fingerprint: "f1", sent: true });
+	expect(human.answers).toEqual([{ card: "fix-bug", answer: { option: "2", fingerprint: "f1" } }]);
+	expect(human.said).toEqual([]);
+	expect(human.inputs).toEqual([]);
+	// The other page hears of it from the job event, not from this answer.
+	human.emit({ type: "run", state: "idle" });
+	expect(await other.next()).toEqual({ type: "run", state: "idle" });
+});
+
+test("every refusal of a respond press is answered as refused, once, and never retried", async () => {
+	const { human, server } = await serve();
+	const page = await open(server.port);
+	const refusals = {
+		no_job: "沒有送出：派工清單裡沒有這張卡片",
+		not_blocked: "沒有送出：agent 已經不在等回答",
+		stale: "沒有送出：提示已經變了",
+		unknown_option: "沒有送出：沒有這個選項",
+		auth: "沒有送出：憑證要你親自處理",
+		unreadable: "沒有送出：畫面讀不出選項，或游標停不到選項上",
+	} as const;
+	for (const [refusal, text] of Object.entries(refusals) as [keyof typeof refusals, string][]) {
+		human.outcome = { sent: false, refusal };
+		page.send({ type: "respond", card: "fix-bug", option: "1", fingerprint: "f1" });
+		expect(await page.next()).toEqual({
+			type: "responded",
+			card: "fix-bug",
+			fingerprint: "f1",
+			sent: false,
+			text,
+			refusal,
+		});
+	}
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	expect(human.answers).toHaveLength(Object.keys(refusals).length);
+	expect(page.received).toHaveLength(Object.keys(refusals).length);
+});
+
+test("a respond that throws is answered as outcome unknown, reported, and not retried", async () => {
+	const human = new FakeHumanPort();
+	let calls = 0;
+	human.respond = async () => {
+		calls += 1;
+		throw new Error("rex closed");
+	};
+	const errors: unknown[] = [];
+	const server = await startWeb({ host: HOST, port: 0, human, onError: (error) => errors.push(error) });
+	servers.push(server);
+	const page = await open(server.port);
+	page.send({ type: "respond", card: "fix-bug", option: "1", fingerprint: "f1" });
+	expect(await page.next()).toEqual({
+		type: "responded",
+		card: "fix-bug",
+		fingerprint: "f1",
+		sent: false,
+		text: "不確定有沒有送出：出錯了，請到 agent 的畫面確認",
 	});
-	expect(await page.next()).toEqual({ type: "notice", kind: "question", text: "要讓它執行嗎？", loud: true });
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	expect(calls).toBe(1);
+	expect(errors).toEqual([new Error("rex closed")]);
+});
+
+test("a malformed respond message is rejected and never reaches respond", async () => {
+	const { human, server } = await serve();
+	const page = await open(server.port);
+	const valid = { type: "respond", card: "fix-bug", option: "1", fingerprint: "f1" };
+	for (const message of [
+		{ ...valid, card: "" },
+		{ ...valid, option: "" },
+		{ ...valid, fingerprint: "" },
+		{ ...valid, option: 1 },
+		{ ...valid, id: ID },
+		{ type: "respond", card: "fix-bug", option: "1" },
+		{ ...valid, card: "x".repeat(201) },
+	]) {
+		page.send(message);
+		expect([message, await page.next()]).toEqual([message, { type: "error", text: "not an input" }]);
+	}
+	expect(human.answers).toEqual([]);
+});
+
+test("the core's job event reaches every open page as the card, its state and a blocked prompt's fingerprint", async () => {
+	const { human, server } = await serve();
+	const page = await open(server.port);
+	const other = await open(server.port);
+	const status = { state: "blocked", kind: "permission", msg: "Run ls?", fingerprint: "f1", options: OPTIONS } as const;
+	human.emit({ type: "job", card: "fix-bug", agent: "fix-bug-1", status });
+	human.emit({ type: "job", card: "fix-bug", agent: "fix-bug-1", status: { state: "working" } });
+	human.emit({ type: "job", card: "fix-bug", agent: "fix-bug-1", status: { state: "blocked", kind: "auth" } });
+	for (const who of [page, other])
+		expect([await who.next(), await who.next(), await who.next()]).toEqual([
+			{ type: "job", card: "fix-bug", state: "blocked", fingerprint: "f1" },
+			{ type: "job", card: "fix-bug", state: "working" },
+			{ type: "job", card: "fix-bug", state: "blocked" },
+		]);
+});
+
+test("two pages offering a prompt withdraw it on one job event; the press of one reaches respond once", async () => {
+	const { document } = parseHTML("<!doctype html><html><body></body></html>");
+	const { human, server } = await serve();
+	/** A page's socket driving a page's prompt controller, as page.js does. */
+	const pageWith = async () => {
+		const page = await open(server.port);
+		const controller = createPrompts((message) => {
+			page.send(message);
+			return true;
+		}, document);
+		const boxes: HTMLElement[] = [];
+		page.socket.addEventListener("message", (event) => {
+			const message = JSON.parse(String(event.data)) as WebMessage;
+			if (message.type === "notice" && message.choices !== undefined && "card" in message.choices)
+				boxes.push(controller.offer(message.choices));
+			else if (message.type === "job") controller.job(message);
+			else if (message.type === "responded") controller.responded(message);
+		});
+		return { boxes };
+	};
+	const a = await pageWith();
+	const b = await pageWith();
+	human.emit({ type: "notice", kind: "question", class: "action", content: "要讓它執行嗎？", choices: PROMPT });
+	await vi.waitFor(() => expect([a.boxes.length, b.boxes.length]).toEqual([1, 1]));
+	const texts = (box: HTMLElement | undefined) =>
+		[...(box?.querySelectorAll("button") ?? [])].map((each) => each.textContent);
+	expect(texts(a.boxes[0])).toEqual(["Yes", "No"]);
+	expect(texts(b.boxes[0])).toEqual(["Yes", "No"]);
+
+	a.boxes[0]
+		?.querySelectorAll("button")[0]
+		?.dispatchEvent(new (document.defaultView as unknown as typeof globalThis).Event("click"));
+	await vi.waitFor(() => expect(texts(a.boxes[0])).toEqual(["已選：Yes"]));
+	expect(human.answers).toEqual([{ card: "fix-bug", answer: { option: "1", fingerprint: "f1" } }]);
+	expect(texts(b.boxes[0])).toEqual(["Yes", "No"]);
+
+	// The agent moved past the prompt: one job event withdraws it on every page.
+	human.emit({ type: "job", card: "fix-bug", agent: "fix-bug-1", status: { state: "working" } });
+	await vi.waitFor(() => expect(texts(b.boxes[0])).toEqual(["已在別處處理"]));
+	expect(texts(a.boxes[0])).toEqual(["已選：Yes"]);
+	expect(human.answers).toHaveLength(1);
+});
+
+test("two pages offering a prompt answered on another interface both withdraw it on one job event", async () => {
+	const { document } = parseHTML("<!doctype html><html><body></body></html>");
+	const { human, server } = await serve();
+	const pages = await Promise.all(
+		[0, 1].map(async () => {
+			const page = await open(server.port);
+			const controller = createPrompts(() => true, document);
+			const boxes: HTMLElement[] = [];
+			page.socket.addEventListener("message", (event) => {
+				const message = JSON.parse(String(event.data)) as WebMessage;
+				if (message.type === "notice" && message.choices !== undefined && "card" in message.choices)
+					boxes.push(controller.offer(message.choices));
+				else if (message.type === "job") controller.job(message);
+			});
+			return boxes;
+		}),
+	);
+	human.emit({ type: "notice", kind: "question", class: "action", content: "要讓它執行嗎？", choices: PROMPT });
+	await vi.waitFor(() => expect(pages.map((boxes) => boxes.length)).toEqual([1, 1]));
+	// Still blocked on the same prompt: nothing changes.
+	const blocked = { state: "blocked", kind: "permission", fingerprint: "f1" } as const;
+	human.emit({ type: "job", card: "fix-bug", agent: "fix-bug-1", status: blocked });
+	human.emit({ type: "job", card: "other", agent: "other-1", status: { state: "idle" } });
+	human.emit({ type: "job", card: "fix-bug", agent: "fix-bug-1", status: { ...blocked, fingerprint: "f2" } });
+	const texts = (box: HTMLElement | undefined) =>
+		[...(box?.querySelectorAll("button") ?? [])].map((each) => each.textContent);
+	await vi.waitFor(() => expect(pages.map((boxes) => texts(boxes[0]))).toEqual([["已在別處處理"], ["已在別處處理"]]));
 });
 
 test("a press that went to a job's agent settles the page's press, as no answer comes; one the job no longer waits on fails", async () => {

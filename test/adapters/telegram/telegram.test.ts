@@ -1,7 +1,14 @@
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
-import { createRegistry, defineExtension, defineTool, Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import {
+	type Conversation,
+	createRegistry,
+	defineExtension,
+	defineTool,
+	Harness,
+	MemoryStorage,
+} from "@earendil-works/pi-durable";
 import { obj } from "@earendil-works/pi-schema";
 import { afterEach, expect, test, vi } from "vitest";
 import { FakeAgentPort } from "../../../src/adapters/fake-agent/index.ts";
@@ -15,7 +22,9 @@ import { eventBridge } from "../../../src/core/extensions/dispatch/bridge.ts";
 import { Dispatches, dispatchExtension } from "../../../src/core/extensions/dispatch/index.ts";
 import { Holds } from "../../../src/core/hold.ts";
 import { openHumanPort } from "../../../src/core/human-port.ts";
+import { Outboxes, openOutbox } from "../../../src/core/outbox.ts";
 import type { HumanPort, SomaEvent } from "../../../src/ports/human.ts";
+import type { Outbox } from "../../../src/ports/outbox.ts";
 import { steppedModel } from "../../stepped-model.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -394,6 +403,141 @@ test("a text over 32768 bytes of UTF-8 arrives whole as ordered HTML parts; one 
 			.map((message) => message.text)
 			.join(""),
 	).toBe(wide);
+});
+
+type StoredRecord = {
+	state: string;
+	receipts: (number | null)[];
+	uncertain: number[];
+	parts?: string[];
+	reason?: string;
+};
+/** The delivery records stored on `root`, as plain values. */
+const stored = (root: Conversation) =>
+	root.commit(
+		async (tx) => JSON.parse(JSON.stringify((await tx.doc(Outboxes, root.id)).records)) as StoredRecord[],
+		context,
+	);
+
+/** A Telegram client over `human` whose messages in parts are recorded in a real outbox on a core's root. */
+async function recording(human: HumanPort, apiBase: string, outbox?: (real: Outbox) => Outbox) {
+	const { root } = await core();
+	const real = openOutbox(root, TELEGRAM, context);
+	const records = () => stored(root);
+	const controller = new AbortController();
+	const onError = vi.fn();
+	const running = runTelegram({
+		human,
+		token: TOKEN,
+		chatId: CHAT,
+		apiBase,
+		signal: controller.signal,
+		onError,
+		outbox: outbox?.(real) ?? real,
+	});
+	const stop = () => {
+		controller.abort();
+		return running;
+	};
+	cleanup.push(stop);
+	return { real, records, stop, onError };
+}
+
+test("a reply in parts is recorded before its first part and turns delivered only with its last receipt; one message records nothing", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	const calls: string[] = [];
+	const { records } = await recording(human, apiBase, (real) => ({
+		...real,
+		async open(record) {
+			calls.push(`open ${record.parts.length} after ${api.receipts.length} sent`);
+			await real.open(record);
+		},
+		async accepted(id, index, receipt) {
+			await real.accepted(id, index, receipt);
+			calls.push(`accepted ${index} ${(await records())[0]?.state}`);
+		},
+	}));
+
+	human.emit({ type: "answer", requestId: "telegram:1", content: "好".repeat(10923) });
+	human.emit({ type: "answer", requestId: "telegram:2", content: "short" });
+
+	await vi.waitFor(() => expect(api.sent).toHaveLength(4));
+	expect(calls).toEqual(["open 3 after 0 sent", "accepted 0 sending", "accepted 1 sending", "accepted 2 delivered"]);
+	expect(await records()).toEqual([
+		expect.objectContaining({
+			state: "delivered",
+			receipts: api.receipts.slice(0, 3).map(({ message_id }) => message_id),
+			uncertain: [],
+		}),
+	]);
+	expect((await records())[0]?.parts).toBeUndefined();
+});
+
+test("a record left sending goes on from its first part without a receipt, marked uncertain, before anything else", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	const { root } = await core();
+	const left = openOutbox(root, TELEGRAM, context);
+	await left.open({ id: "r", parts: ["<b>a</b>", "b", "c"], extra: { silent: true } });
+	await left.accepted("r", 0, 77);
+	const controller = new AbortController();
+	const running = runTelegram({
+		human,
+		token: TOKEN,
+		chatId: CHAT,
+		apiBase,
+		signal: controller.signal,
+		outbox: openOutbox(root, TELEGRAM, context),
+	});
+	cleanup.push(() => {
+		controller.abort();
+		return running;
+	});
+	human.emit({ type: "notice", kind: "report", class: "outcome", content: "after" });
+
+	await vi.waitFor(() => expect(api.sent).toHaveLength(3));
+	expect(api.sent.map(({ text, disable_notification }) => [text, disable_notification])).toEqual([
+		["b", true],
+		["c", true],
+		["[通知] after", undefined],
+	]);
+	await vi.waitFor(async () =>
+		expect((await stored(root))[0]).toMatchObject({
+			state: "delivered",
+			receipts: [77, api.receipts[0]?.message_id, api.receipts[1]?.message_id],
+			uncertain: [1],
+		}),
+	);
+});
+
+test("a part Telegram refuses ends the record failed; a part a stop cuts leaves it sending for the next start", async () => {
+	const refused = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	api.refusing.set("sendMessage", 1);
+	const first = await recording(refused, apiBase);
+	refused.emit({ type: "answer", requestId: "telegram:1", content: "好".repeat(10923) });
+	await vi.waitFor(async () => expect((await first.records())[0]?.state).toBe("failed"));
+	expect(await first.records()).toEqual([
+		expect.objectContaining({
+			receipts: [null, null, null],
+			reason: "sendMessage: Bad Request: can't parse rich message",
+		}),
+	]);
+	expect(api.sent).toEqual([]);
+	await first.stop();
+
+	const cut = new FakeHumanPort();
+	api.stalling.add("sendMessage");
+	const second = await recording(cut, apiBase);
+	cut.emit({ type: "answer", requestId: "telegram:2", content: "好".repeat(10923) });
+	await vi.waitFor(() => expect(api.holding).toBe(1));
+	await second.stop();
+	await vi.waitFor(() => expect(api.aborted).toEqual(["sendMessage"]));
+	expect(await second.records()).toEqual([
+		expect.objectContaining({ state: "sending", receipts: [null, null, null], uncertain: [] }),
+	]);
+	expect(second.onError).not.toHaveBeenCalled();
 });
 
 test("a failing Bot API is reported and polled again", async () => {

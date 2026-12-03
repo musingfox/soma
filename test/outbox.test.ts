@@ -1,0 +1,96 @@
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { type Conversation, MemoryStorage } from "@earendil-works/pi-durable";
+import { afterEach, expect, test } from "vitest";
+import { runMultipartRecoverySmoke } from "../smoke/telegram-multipart-recovery.ts";
+import { openHarness } from "../src/core/harness.ts";
+import { Outboxes, openOutbox } from "../src/core/outbox.ts";
+
+const context = BACKGROUND_CONTEXT;
+const cleanup: (() => Promise<unknown>)[] = [];
+afterEach(async () => {
+	for (const close of cleanup.splice(0).reverse()) await close();
+});
+
+async function rootOf() {
+	const harness = await openHarness(new MemoryStorage(), [], context);
+	cleanup.push(() => harness.close(context));
+	return harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
+}
+
+const stored = (root: Conversation) =>
+	root.commit(
+		async (tx) =>
+			JSON.parse(JSON.stringify((await tx.doc(Outboxes, root.id)).records)) as {
+				id: string;
+				client: string;
+				state: string;
+				parts?: string[];
+			}[],
+		context,
+	);
+
+test("a client's pending records are its own still sending; terminal ones drop their parts and only the newest 20 stay", async () => {
+	const root = await rootOf();
+	const telegram = openOutbox(root, "chat.telegram", context);
+	const other = openOutbox(root, "chat.other", context);
+	await other.open({ id: "other", parts: ["x", "y"] });
+	await telegram.open({ id: "half", parts: ["a", "b"], extra: { silent: true } });
+	await telegram.accepted("half", 0, 1);
+	for (let at = 0; at < 22; at++) {
+		await telegram.open({ id: `done-${at}`, parts: ["a", "b"] });
+		await telegram.accepted(`done-${at}`, 1, 2);
+		await telegram.accepted(`done-${at}`, 0, 1);
+	}
+
+	expect(await telegram.pending()).toEqual([
+		{
+			id: "half",
+			client: "chat.telegram",
+			state: "sending",
+			parts: ["a", "b"],
+			count: 2,
+			extra: { silent: true },
+			receipts: [1, null],
+			uncertain: [],
+		},
+	]);
+	expect((await other.pending()).map(({ id }) => id)).toEqual(["other"]);
+	const records = await stored(root);
+	expect(records.map(({ id }) => id)).toEqual([
+		"other",
+		"half",
+		...Array.from({ length: 20 }, (_, at) => `done-${at + 2}`),
+	]);
+	expect(records.filter(({ state }) => state === "delivered").every(({ parts }) => parts === undefined)).toBe(true);
+	await expect(telegram.open({ id: "half", parts: ["a"] })).rejects.toThrow("recorded already");
+});
+
+test("a terminal record takes no later write, and another client's record none at all", async () => {
+	const root = await rootOf();
+	const telegram = openOutbox(root, "chat.telegram", context);
+	const other = openOutbox(root, "chat.other", context);
+	await telegram.open({ id: "r", parts: ["a", "b"] });
+	await other.accepted("r", 0, 9);
+	await other.failed("r", "not mine");
+	await telegram.failed("r", "refused");
+	await telegram.accepted("r", 0, 1);
+	await telegram.uncertain("r", 1);
+
+	expect(await stored(root)).toEqual([
+		{
+			id: "r",
+			client: "chat.telegram",
+			state: "failed",
+			count: 2,
+			receipts: [null, null],
+			uncertain: [],
+			reason: "refused",
+		},
+	]);
+});
+
+test("SIGKILL right after Telegram accepted part 0 of a reply leaves the rest to the next process, in order, before what it queues", {
+	timeout: 60_000,
+}, async () => {
+	await runMultipartRecoverySmoke();
+});

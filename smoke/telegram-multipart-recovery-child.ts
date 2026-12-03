@@ -12,9 +12,10 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";
-import { runTelegram } from "../src/adapters/telegram/index.ts";
+import { ENTRY_KIND, runTelegram } from "../src/adapters/telegram/index.ts";
 import { openHarness } from "../src/core/harness.ts";
 import { openHumanPort } from "../src/core/human-port.ts";
+import { Outboxes, openOutbox } from "../src/core/outbox.ts";
 import { CHAT, LONG_ANSWER, SHORT_ANSWER, TOKEN } from "./telegram-multipart-recovery.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -61,16 +62,36 @@ const telegram = runTelegram({
 	signal: stop.signal,
 	retryMs: 200,
 	pollTimeoutSeconds: 1,
+	outbox: openOutbox(root, ENTRY_KIND, context),
 	...(afterPart && { afterPart }),
 	onError: (error) => emit({ event: "telegram_error", error: String(error) }),
 });
 if (killAfter !== undefined) emit({ event: "armed", killAfter, pid: process.pid });
 emit({ event: "started", pid: process.pid });
 
+// Each change of a delivery record, as stored, read by a watch on the doc.
+await root.commit((tx) => tx.doc(Outboxes, root.id), context);
+const records = await harness.watchDoc(Outboxes, root.id, context);
+if (records === undefined) throw new Error("the outbox doc is missing");
+const seen = new Map<string, string>();
+const report = (value: typeof records.value) => {
+	for (const record of value?.records ?? []) {
+		const json = JSON.stringify(record);
+		if (seen.get(record.id) === json) continue;
+		seen.set(record.id, json);
+		emit({ event: record.state === "sending" ? "delivery" : "delivery-terminal", record });
+	}
+};
+report(records.value);
+records.start(async (call) => {
+	if (call.kind === "value") report(call.value);
+});
+
 createInterface({ input: process.stdin }).on("line", async (line) => {
 	if (line.trim() !== "stop") return;
 	stop.abort();
 	await telegram;
+	await records.stop();
 	await human.close();
 	await harness.close(context);
 	process.stdout.write(`${JSON.stringify({ event: "closed" })}\n`, () => process.exit(0));

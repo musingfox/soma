@@ -1,0 +1,90 @@
+import type { JsonValue } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
+import { type Conversation, defineDoc } from "@earendil-works/pi-durable";
+import type { DeliveryRecord, Outbox } from "../ports/outbox.ts";
+
+type Stored = {
+	id: string;
+	client: string;
+	state: DeliveryRecord["state"];
+	parts?: string[];
+	count: number;
+	extra?: JsonValue;
+	receipts: (number | null)[];
+	uncertain: number[];
+	reason?: string;
+};
+
+/** The delivery records of every client, oldest first: those still sending, and the newest terminal ones. */
+export const Outboxes = defineDoc<{ records: Stored[] }>({
+	kind: "soma.outbox",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({ records: [] }),
+	checkpointWhen: () => false,
+});
+
+/** Terminal records kept, without their parts, so a check after a restart can still read how a message went. */
+const TERMINAL_KEPT = 20;
+
+const copy = (record: Stored): DeliveryRecord => JSON.parse(JSON.stringify(record)) as DeliveryRecord;
+
+/** Turns `record` terminal, drops what only a resend needs, and keeps the newest terminal records only. */
+function end(records: Stored[], record: Stored, state: "delivered" | "failed", reason?: string) {
+	record.state = state;
+	if (reason !== undefined) record.reason = reason;
+	delete record.parts;
+	delete record.extra;
+	const terminal = records.filter((each) => each.state !== "sending");
+	const dropped = new Set(terminal.slice(0, Math.max(0, terminal.length - TERMINAL_KEPT)).map((each) => each.id));
+	if (dropped.size === 0) return records;
+	return records.filter((each) => !dropped.has(each.id));
+}
+
+/** `client`'s delivery records, in the root conversation's `soma.outbox` doc. */
+export function openOutbox(root: Conversation, client: string, context: Context): Outbox {
+	/** Changes the record `id` of this client; one that is gone or terminal is left as it is. */
+	const change = (id: string, update: (record: Stored, records: Stored[]) => Stored[] | undefined) =>
+		root.commit(async (tx) => {
+			const doc = await tx.doc(Outboxes, root.id);
+			const record = doc.records.find((each) => each.id === id && each.client === client);
+			if (record === undefined || record.state !== "sending") return;
+			const records = update(record, doc.records);
+			if (records !== undefined && records !== doc.records) doc.records = records;
+		}, context);
+	return {
+		pending: () =>
+			root.commit(async (tx) => {
+				const { records } = await tx.doc(Outboxes, root.id);
+				return records.filter((each) => each.client === client && each.state === "sending").map(copy);
+			}, context),
+		open: ({ id, parts, extra }) =>
+			root.commit(async (tx) => {
+				const doc = await tx.doc(Outboxes, root.id);
+				if (doc.records.some((each) => each.id === id)) throw new Error(`delivery ${id} is recorded already`);
+				doc.records.push({
+					id,
+					client,
+					state: "sending",
+					parts: [...parts],
+					count: parts.length,
+					...(extra !== undefined && { extra: JSON.parse(JSON.stringify(extra)) as JsonValue }),
+					receipts: parts.map(() => null),
+					uncertain: [],
+				});
+			}, context),
+		accepted: (id, index, receipt) =>
+			change(id, (record, records) => {
+				record.receipts[index] = receipt;
+				return record.receipts.every((each) => each !== null) ? end(records, record, "delivered") : undefined;
+			}),
+		uncertain: (id, index) =>
+			change(id, (record) => {
+				if (!record.uncertain.includes(index)) record.uncertain.push(index);
+				return undefined;
+			}),
+		failed: (id, reason) => change(id, (record, records) => end(records, record, "failed", reason)),
+	};
+}

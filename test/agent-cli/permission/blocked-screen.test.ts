@@ -27,7 +27,7 @@ describe("readBlockedScreen", () => {
 
 	test("the pre-2.1.302 Bash prompt still parses as before", () => {
 		const parsed = parseBlockedPrompt({ text: fixture("blocked-bash-prompt.txt") });
-		expect(parsed?.argumentText).toBe("touch /private/tmp/cf-0802-JmBO/probe/cwd/canary2.txt");
+		expect(parsed?.argumentText).toBe("touch /private/tmp/wk-0802-JmBO/probe/cwd/canary2.txt");
 		expect(parsed?.description).toBe("Create empty canary2.txt file");
 	});
 

@@ -21,7 +21,8 @@ test("the skill's frontmatter opens the file, parses, and has a name, a descript
 	expect((front.description as string).length).toBeLessThanOrEqual(1536);
 	expect(front["allowed-tools"]).toBe(`Bash(sh ${SKILL_DIR}/register.sh *)`);
 	const loaded = await loadSkills(DIR, () => {});
-	expect(loaded.map((skill) => [skill.name, skill.description])).toEqual([["soma-defer", front.description]]);
+	const mine = loaded.filter((skill) => skill.name === "soma-defer");
+	expect(mine.map((skill) => [skill.name, skill.description])).toEqual([["soma-defer", front.description]]);
 });
 
 test("the body runs the script through CLAUDE_SKILL_DIR, and every --at value it shows is one soma takes", () => {

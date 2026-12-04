@@ -118,13 +118,6 @@ const fields = [
 		values: ["/env/workspace", "/file/workspace", undefined],
 	},
 	{
-		name: "loomc",
-		env: ["SOMA_LOOMC", "/env/loomc"],
-		file: { loomc: "/file/loomc" },
-		read: (c) => c.loomc,
-		values: ["/env/loomc", "/file/loomc", undefined],
-	},
-	{
 		name: "reflection",
 		env: ["SOMA_REFLECTION", "1"],
 		file: { reflection: false },
@@ -398,13 +391,6 @@ describe("reposDir", () => {
 	});
 });
 
-describe("loomc", () => {
-	test("a relative path in the file throws: loomc runs from a directory of its own", () => {
-		const path = write(JSON.stringify({ loomc: "loomc" }));
-		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: loomc: Expected an absolute path`);
-	});
-});
-
 describe("invalid environment variables", () => {
 	test.each([
 		["SOMA_HANGAR_CAP", "0"],
@@ -422,7 +408,6 @@ describe("invalid environment variables", () => {
 		["SOMA_WEB_PORT", "65536"],
 		["SOMA_REPOS_DIR", "workspace"],
 		["SOMA_REPOS_DIR", "~/workspace"],
-		["SOMA_LOOMC", "loomc"],
 	])("%s=%s throws naming the variable", (name, value) => {
 		expect(() => resolveConfig(undefined, { [name]: value }, HOME)).toThrow(new ConfigError(`${name} must be`).message);
 	});

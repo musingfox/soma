@@ -52,18 +52,10 @@ export interface TelegramOptions extends TelegramConfig {
 	 * recorded, so a restart smoke can kill the process there. None in prod.
 	 */
 	readonly afterPart?: (index: number) => void;
-	/**
-	 * Draws the jobs board as a PNG, for the message `/jobs`; rejects with the reason it cannot. Without it `/jobs` says
-	 * the board is not configured. Its answer is a photo, and no input goes to the core.
-	 */
-	readonly renderJobsBoard?: () => Promise<Uint8Array>;
 }
 
 /** What goes with a message's parts, kept in its delivery record so that a restart sends the rest the same way. */
 type PartsExtra = { readonly markup?: object; readonly silent?: boolean; readonly prompt?: Choices };
-
-/** The message that asks for the jobs board, with the bot's name when the human picked the command from a menu. */
-const JOBS_COMMAND = /^\/jobs(?:@\w+)?$/;
 
 const REQUEST_PREFIX = "telegram:";
 /** The entry kind of this client's inputs, by which the core says what this chat does with each push. */
@@ -325,20 +317,17 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
  * once; the update offset only lives in memory. A round's draft offers a stop button; a press from that chat asks the
  * core to stop the round, which ends with only a 🫡 reaction. Polling that fails for `outageAlertMs` calls `alert` once,
  * and the poll that then succeeds tells the chat when Telegram was unreachable. A message sent in parts is recorded in
- * `outbox`, and the next start sends what a stop or a crash left unsent before anything else. The message `/jobs` is no
- * input: it is answered with one photo from `renderJobsBoard`, or one text saying why there is none. Resolves when
- * `signal` aborts.
+ * `outbox`, and the next start sends what a stop or a crash left unsent before anything else. Resolves when `signal`
+ * aborts.
  */
 export async function runTelegram(options: TelegramOptions): Promise<void> {
 	const { human, chatId, signal } = options;
 	const onError = options.onError ?? ((error) => console.error("[soma] telegram:", error));
-	// A FormData body is a multipart upload, whose content type fetch sets with the boundary.
 	const call = async (method: string, body: object, callSignal = signal): Promise<unknown> => {
 		const response = await fetch(`${options.apiBase}/bot${options.token}/${method}`, {
 			method: "POST",
-			...(body instanceof FormData
-				? { body }
-				: { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(body),
 			signal: callSignal,
 		});
 		let answer: unknown;
@@ -539,38 +528,6 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 					});
 				}
 				await sendParts(parts, 0, extra, id);
-			})
-			.catch(reported);
-	};
-	// `/jobs`: one photo of the board, or one text saying why there is none. Queued with the other sends so that it never
-	// holds up the polling and arrives in order; nothing is thrown, as the update loop must go on.
-	const jobsBoard = () => {
-		sending = sending
-			.then(async () => {
-				const said = (text: string) => patiently("sendMessage", { chat_id: chatId, text });
-				const { renderJobsBoard } = options;
-				if (renderJobsBoard === undefined) {
-					await said("The jobs board is not configured: set loomc (or SOMA_LOOMC) to the loomc executable.");
-					return;
-				}
-				let png: Uint8Array;
-				try {
-					png = await renderJobsBoard();
-				} catch (error) {
-					if (!signal.aborted) onError(error);
-					await said(`The jobs board could not be drawn: ${error instanceof Error ? error.message : String(error)}`);
-					return;
-				}
-				const form = new FormData();
-				form.set("chat_id", String(chatId));
-				form.set("photo", new Blob([new Uint8Array(png)], { type: "image/png" }), "jobs.png");
-				try {
-					await patiently("sendPhoto", form);
-				} catch (error) {
-					if (signal.aborted) return;
-					onError(error);
-					await said(`The jobs board could not be sent: ${error instanceof Error ? error.message : String(error)}`);
-				}
 			})
 			.catch(reported);
 	};
@@ -976,9 +933,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 						continue;
 					}
 					const { message, callback_query, stopped_message_generation: stopped } = update.data;
-					if (message?.text !== undefined && message.chat.id === chatId && JOBS_COMMAND.test(message.text)) {
-						jobsBoard();
-					} else if (message?.text !== undefined && message.chat.id === chatId) {
+					if (message?.text !== undefined && message.chat.id === chatId) {
 						const requestId = `${REQUEST_PREFIX}${message.message_id}`;
 						open(requestId);
 						await human.submit({

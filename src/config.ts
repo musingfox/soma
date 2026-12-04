@@ -139,7 +139,6 @@ const FileConfig = z
 			.partial()
 			.strict(),
 		skillsDir: z.string().min(1),
-		loomc: z.string().refine(isAbsolute, "Expected an absolute path"),
 	})
 	.partial()
 	.strict();
@@ -188,11 +187,6 @@ export interface Config {
 	readonly vault?: VaultConfig;
 	/** Where soma's skills are, one directory with a SKILL.md each (card soma-skills). */
 	readonly skillsDir: string;
-	/**
-	 * The `loomc` executable that draws the jobs board for `/jobs` on Telegram (ARCHITECTURE.md "Decisions made",
-	 * 2026-12-04); unset, `/jobs` says it is not configured. Absolute, since it runs from a directory of its own.
-	 */
-	readonly loomc?: string;
 	/** Each interface's push policy; one the file leaves unset is `instant`, which is how soma pushed before. */
 	readonly push: Readonly<Record<Interface, PolicyTable>>;
 	/** `push.summary.idleMinutes` in ms: how long the human types nowhere before what is held is summarized. */
@@ -291,7 +285,6 @@ export function resolveConfig(file: FileConfig | undefined, env: Env, home: stri
 		parseEnv("SOMA_PROGRAM_STATUS", (v) => ({ 1: true, 0: false })[v], "1 or 0") ?? file?.programStatus;
 	const reposDir =
 		parseEnv("SOMA_REPOS_DIR", (v) => (isAbsolute(v) ? v : undefined), "an absolute path") ?? file?.reposDir;
-	const loomc = parseEnv("SOMA_LOOMC", (v) => (isAbsolute(v) ? v : undefined), "an absolute path") ?? file?.loomc;
 	const reflection = parseEnv("SOMA_REFLECTION", (v) => ({ 1: true, 0: false })[v], "1 or 0") ?? file?.reflection;
 	const anthropicApiKey = file?.anthropic?.apiKey;
 	const exaApiKey = fromEnv("EXA_API_KEY") ?? file?.exa?.apiKey;
@@ -353,7 +346,6 @@ export function resolveConfig(file: FileConfig | undefined, env: Env, home: stri
 			rex: resolveRex(file, fromEnv, home, path),
 		}),
 		...(reposDir !== undefined && { reposDir }),
-		...(loomc !== undefined && { loomc }),
 		...(dream !== undefined && { dream }),
 		...(hangarCap !== undefined && { hangarCap }),
 		...(programStatus !== undefined && { programStatus }),

@@ -35,13 +35,6 @@ export interface StopUpdate {
 
 export type FakeUpdate = MessageUpdate | CallbackUpdate | StopUpdate;
 
-/** A photo as sendPhoto's multipart upload carried it. */
-export interface SentPhoto {
-	readonly chat_id: number;
-	readonly filename: string;
-	readonly bytes: Uint8Array;
-}
-
 /** An update as it is, whatever its fields hold. */
 export interface RawUpdate {
 	readonly update_id: number;
@@ -130,7 +123,7 @@ const badButtonData = (markup: InlineKeyboard | undefined) =>
 
 /**
  * A local stand-in for the Telegram Bot API (getUpdates long polling, sendMessage and sendRichMessage with inline buttons, and the
- * answerCallbackQuery and editMessageReplyMarkup calls a button press leads to, sendPhoto's multipart upload, setMessageReaction, sendMessageDraft and sendRichMessageDraft) for one bot token, so the
+ * answerCallbackQuery and editMessageReplyMarkup calls a button press leads to, setMessageReaction, sendMessageDraft and sendRichMessageDraft) for one bot token, so the
  * client runs over real HTTP without a bot. A draft's stop button is pressed with `stopGeneration`; getUpdates delivers
  * only the update types its `allowed_updates` names. An update stays queued until a getUpdates offset above its id
  * confirms it, as Telegram does; `redeliver` puts one back, as Telegram does when a confirmation was lost.
@@ -139,8 +132,6 @@ export class FakeBotApi {
 	readonly sent: SentMessage[] = [];
 	/** The message id it answered each accepted sendMessage and sendRichMessage with, beside its text, in the same order as `sent`. */
 	readonly receipts: { readonly message_id: number; readonly text: string }[] = [];
-	/** Each sendPhoto it accepted, in the order they came. */
-	readonly photos: SentPhoto[] = [];
 	/** The method of every call but getUpdates, refused ones included, in the order they came. */
 	readonly methods: string[] = [];
 	/** answerCallbackQuery and editMessageReplyMarkup, in the order they came. */
@@ -202,28 +193,14 @@ export class FakeBotApi {
 	/** Listen on a free local port; resolves to the base URL for `TELEGRAM_API_BASE`. */
 	async listen(): Promise<string> {
 		const server = createServer(async (request, response) => {
-			const chunks: Buffer[] = [];
-			for await (const chunk of request) chunks.push(chunk as Buffer);
-			const raw = Buffer.concat(chunks);
-			const multipart = request.headers["content-type"]?.startsWith("multipart/form-data") === true;
-			const body = multipart ? "" : raw.toString("utf8");
+			let body = "";
+			for await (const chunk of request) body += chunk;
 			const reply = (status: number, value: object) => {
 				response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
 			};
 			const [, token, method] = /^\/bot([^/]+)\/(\w+)$/.exec(request.url ?? "") ?? [];
 			if (token !== this.#token) return reply(401, { ok: false, error_code: 401, description: "Unauthorized" });
-			// A multipart body is read as the form it is; its files stay as they came, in `files`.
-			const files = new Map<string, File>();
-			const params: Record<string, unknown> = {};
-			if (multipart) {
-				const form = await new Response(raw, {
-					headers: { "content-type": request.headers["content-type"] ?? "" },
-				}).formData();
-				for (const [field, value] of form) {
-					if (typeof value === "string") params[field] = field === "chat_id" ? Number(value) : value;
-					else files.set(field, value);
-				}
-			} else Object.assign(params, JSON.parse(body || "{}"));
+			const params = JSON.parse(body || "{}") as Record<string, unknown>;
 			if (method !== undefined && method !== "getUpdates") this.methods.push(method);
 			if (method !== undefined && this.dropping.has(method)) return void response.destroy();
 			if (method !== undefined && this.stalling.has(method)) {
@@ -312,23 +289,6 @@ export class FakeBotApi {
 				this.receipts.push({ message_id: messageId, text: message.text });
 				if (markup !== undefined) this.#markups.set(messageId, markup);
 				return reply(200, { ok: true, result: { message_id: messageId, chat: { id: message.chat_id } } });
-			}
-			// A photo uploaded as a file: https://core.telegram.org/bots/api#sendphoto
-			if (method === "sendPhoto") {
-				const photo = files.get("photo");
-				if (!multipart || photo === undefined || photo.size === 0)
-					return reply(400, {
-						ok: false,
-						error_code: 400,
-						description: "Bad Request: there is no photo in the request",
-					});
-				this.photos.push({
-					chat_id: params.chat_id as number,
-					filename: photo.name,
-					bytes: new Uint8Array(await photo.arrayBuffer()),
-				});
-				const messageId = this.#nextMessage++;
-				return reply(200, { ok: true, result: { message_id: messageId, chat: { id: params.chat_id } } });
 			}
 			if (method === "answerCallbackQuery" || method === "editMessageReplyMarkup") {
 				this.calls.push({ method, params });

@@ -1,0 +1,21 @@
+{
+	"state": {
+		"connection": "open",
+		"server": "ws://127.0.0.1:8797/socket",
+		"jobs": [
+			{ "card": "loom-host-surface", "state": "working" },
+			{ "card": "acceptance-buttons", "state": "blocked", "fingerprint": "f00d" },
+			{ "card": "digest-summary", "state": "done" },
+			{ "card": "web-buttons-check", "state": "error" },
+			{ "card": "smoke-trivial", "state": "idle" }
+		]
+	},
+	"width": 420,
+	"height": 360,
+	"scenarios": {
+		"dark": { "theme": "dark" },
+		"empty": { "state": { "jobs": [] } },
+		"connecting": { "state": { "jobs": [], "connection": "connecting" } },
+		"closed": { "state": { "connection": "closed" } }
+	}
+}

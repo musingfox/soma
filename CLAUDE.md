@@ -3,6 +3,7 @@
 ## Where things are
 
 - Design, decisions and milestones: `ARCHITECTURE.md`. Task cards: the Obsidian vault and project named in `.obsidian.yaml`, under `pm/soma/tasks/`.
+- `mac/jobs-window/`: a native macOS window, a LoomView fed by the web WebSocket, listing the jobs live; Swift, built with `swift build` there, outside `npm test` (its README).
 - Everything is written in English: code, comments, commit messages, docs and task cards. The older cards are still in Traditional Chinese until they are translated; write new or changed text in English.
 
 ## prod runs from a release

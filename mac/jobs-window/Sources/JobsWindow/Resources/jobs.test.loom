@@ -1,0 +1,60 @@
+test "an empty list says there are no jobs" {
+    scenario("empty")
+    expect(element("empty").visible)
+    expect(element("total").text == "0 jobs")
+    expect(!element("list").exists)
+}
+
+test "every job of the mock is listed with its state" {
+    expect(element("total").text == "5 jobs")
+    expect(!element("empty").exists)
+    expect(element("card-loom-host-surface").visible)
+    expect(element("state-loom-host-surface").text == "working")
+    expect(element("state-acceptance-buttons").text == "blocked")
+    expect(element("state-digest-summary").text == "done")
+    expect(element("state-web-buttons-check").text == "error")
+    expect(element("state-smoke-trivial").text == "idle")
+}
+
+test "jobs waiting on someone come first, then by card" {
+    expect(element("job-acceptance-buttons").frame.y < element("job-web-buttons-check").frame.y)
+    expect(element("job-web-buttons-check").frame.y < element("job-loom-host-surface").frame.y)
+    expect(element("job-loom-host-surface").frame.y < element("job-smoke-trivial").frame.y)
+    expect(element("job-smoke-trivial").frame.y < element("job-digest-summary").frame.y)
+}
+
+test "a state the host publishes replaces the shown one" {
+    set(jobs: [["card": "a", "state": "idle"], ["card": "b", "state": "working"]])
+    expect(element("total").text == "2 jobs")
+    expect(element("state-a").text == "idle")
+    set(jobs: [["card": "a", "state": "idle"]])
+    expect(element("total").text == "1 job")
+    set(jobs: [["card": "a", "state": "working"], ["card": "b", "state": "done"]])
+    expect(element("state-a").text == "working")
+    expect(element("state-b").text == "done")
+    set(jobs: [["card": "a", "state": "blocked", "fingerprint": "x1"], ["card": "b", "state": "done"]])
+    expect(element("state-a").text == "blocked")
+    set(jobs: [["card": "a", "state": "error"], ["card": "b", "state": "done"]])
+    expect(element("state-a").text == "error")
+}
+
+test "a state outside AgentState's five is shown as sent, last" {
+    set(jobs: [["card": "a", "state": "unknown"], ["card": "b", "state": "done"]])
+    expect(element("state-a").text == "unknown")
+    expect(element("job-b").frame.y < element("job-a").frame.y)
+}
+
+test "the connection line follows the host" {
+    expect(element("connection").text == "connected")
+    expect(element("server").text == "ws://127.0.0.1:8797/socket")
+    set(connection: "closed")
+    expect(element("connection").text == "disconnected, retrying")
+    set(connection: "connecting")
+    expect(element("connection").text == "connecting")
+}
+
+test "a closed connection keeps the last list" {
+    scenario("closed")
+    expect(element("connection").text == "disconnected, retrying")
+    expect(element("total").text == "5 jobs")
+}

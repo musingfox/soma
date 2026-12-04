@@ -1,0 +1,47 @@
+title "soma jobs"
+// The host's contract. `jobs` holds one record per card from soma's `job` messages, the latest state of each;
+// `connection` is "connecting", "open" or "closed"; `server` is the WebSocket URL the host connects to.
+type Job { card: string, state: string, fingerprint: string? }
+state jobs: [Job] = []
+state connection = "connecting"
+state server = ""
+
+// AgentState's five states (src/ports/agent.ts), the ones waiting on someone first.
+func rank(s) = s == "blocked" ? 0 : s == "error" ? 1 : s == "working" ? 2 : s == "idle" ? 3 : s == "done" ? 4 : 5
+func stateColor(s) = s == "blocked" ? "orange" : s == "error" ? "red" : s == "working" ? "blue" : s == "done" ? "green" : "gray"
+func ordered() = sortBy(jobs, j => "\(rank(j.state)) \(j.card)")
+func connectionText(c) = c == "open" ? "connected" : c == "closed" ? "disconnected, retrying" : "connecting"
+
+VStack(spacing: 12, alignment: .leading) {
+    HStack(spacing: 8) {
+        Text("soma jobs").font(.title).id("title")
+        Spacer()
+        Text(plural(count(jobs), "# job", "# jobs")).color(.secondary).id("total")
+    }
+    HStack(spacing: 6) {
+        Circle().fill(connection == "open" ? "green" : connection == "closed" ? "red" : "gray").frame(width: 8, height: 8)
+        Text(connectionText(connection)).font(.callout).color(.muted).id("connection")
+        Spacer()
+        Text(server).font(.caption).color(.secondary).lineLimit(1).id("server")
+    }
+    if count(jobs) == 0 {
+        VStack(spacing: 8) {
+            Spacer()
+            Text("No jobs").font(.headline).color(.secondary).id("empty")
+            Spacer()
+        }.fillWidth().grow()
+    } else {
+        ScrollView {
+            List(spacing: 0) {
+                for j in ordered() key j.card {
+                    HStack(spacing: 10) {
+                        Circle().fill(stateColor(j.state)).frame(width: 10, height: 10)
+                        Text(j.card).font(.headline).lineLimit(1).id("card-\(j.card)")
+                        Spacer()
+                        Text(j.state).font(.callout).color(stateColor(j.state)).id("state-\(j.card)")
+                    }.padding(h: 12, v: 10).id("job-\(j.card)")
+                }
+            }
+        }.background(.card).cornerRadius(12).grow().id("list")
+    }
+}.padding(16).background(.groupedBackground)

@@ -43,6 +43,8 @@ export const StatusRecordSchema = z
 		kind: z.string().optional(),
 		msg: z.string().optional(),
 		app: z.string().optional(),
+		// The terminal's foreground process when the record arrived.
+		owner: z.object({ pid: z.number(), name: z.string() }).nullish(),
 		updated_at: z.string(),
 	})
 	.passthrough();

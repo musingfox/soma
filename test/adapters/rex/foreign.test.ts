@@ -873,6 +873,38 @@ test("findForeignSession names a pane whose claude was started by its path, and 
 	expect(await finder([], [paths], { 601: [602] }).findForeignSession(OTHER)).toBeUndefined();
 });
 
+test("a pane whose claude runs under a shell's `-c` is found by the record claude sent rex, whose owner is the foreground now", async () => {
+	const wrapped: Session = {
+		id: "session:wrapped",
+		label: "wrapped",
+		blocks: [
+			// `bash -c "cd … && claude …"`: bash leads the foreground, and claude, its child, reported to rex under it.
+			{
+				name: "one",
+				block: "block:b1",
+				argv0: "bash",
+				program: "bash",
+				pid: 701,
+				records: [{ state: "idle", app: "claude-code", owner: { pid: 701, name: "bash" }, updated_at: AT }],
+			},
+			// A record left by a claude that has exited: the shell in the foreground now is not its owner.
+			{
+				name: "two",
+				block: "block:b2",
+				argv0: "-fish",
+				program: "fish",
+				pid: 703,
+				records: [{ state: "done", app: "claude-code", owner: { pid: 704, name: "2.1.335" }, updated_at: AT }],
+			},
+		],
+	};
+	pidFile(702, HANDED);
+
+	const found = finder([], [wrapped], { 701: [702] });
+	expect((await found.listForeign()).map(({ id }) => id)).toEqual(["block:b1"]);
+	expect(await found.findForeignSession(HANDED)).toBe("block:b1");
+});
+
 test("findForeignSession throws when rex cannot be listed", async () => {
 	const fake = rex([], [desk]);
 	fake.replace("session.attach_all", () => {

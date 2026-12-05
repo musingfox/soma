@@ -21,6 +21,8 @@ export type Block = {
 	screen?: string;
 	/** The foreground's pid; 9 by default. */
 	pid?: number;
+	/** The foreground's process name; claude's version by default. */
+	program?: string;
 	/** The window the block is in, shared by the blocks of a split; its own window by default. */
 	window?: string;
 	/** Placed in no window. */
@@ -156,7 +158,7 @@ export function rex(blocks: Block[], others: Session[] = [], clients: Client[] =
 				foreground: {
 					pid: found?.pid ?? 9,
 					user_id: 501,
-					name: "2.1.310",
+					name: found?.program ?? "2.1.310",
 					argv0: found?.argv0 ?? "-fish",
 					cwd: found?.cwd,
 				},

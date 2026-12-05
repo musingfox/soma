@@ -193,6 +193,12 @@ export function launchCommand(
 const isRoot = (record: StatusRecord) => record.id === undefined || record.id === "";
 // A record claude sent, as it names itself in OSC 7501; a shell's prompt mark can clear records too.
 const isClaudes = (record: StatusRecord) => record.app === "claude-code";
+/**
+ * Whether claude reported `root` from under `foreground`, which is still in the foreground: so a claude rex's process
+ * call cannot name, as the child of a `bash -c` leading the foreground, and never one that has exited since.
+ */
+const reportedUnder = (root: StatusRecord | undefined, foreground: { pid: number; name: string }) =>
+	root !== undefined && isClaudes(root) && root.owner?.pid === foreground.pid && root.owner.name === foreground.name;
 
 // The tail of the screen and scrollback that is read: a prompt is drawn at the bottom.
 const SCREEN_BYTES = 65_536;
@@ -591,10 +597,12 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 						const call = <T>(method: string, schema: ZodType<T>) =>
 							client.call(`${TERMINAL}.${method}`, { ...where, block_id: blockId, args: {} }, schema);
 						try {
-							const { foreground, child } = await call("process", ProcessResultSchema);
-							if (!runsClaude(foreground)) return [];
-							const { records } = await call("program_status", ProgramStatusResultSchema);
+							const [{ foreground, child }, { records }] = await Promise.all([
+								call("process", ProcessResultSchema),
+								call("program_status", ProgramStatusResultSchema),
+							]);
 							const root = records.find(isRoot);
+							if (foreground == null || !(runsClaude(foreground) || reportedUnder(root, foreground))) return [];
 							const status = root && (await statusOf(blockId, root, foreground.cwd ?? child?.cwd, session.session_id));
 							const seq = root && seqOf(root);
 							const window = block.window_id == null ? undefined : windows.get(block.window_id);

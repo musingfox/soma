@@ -844,6 +844,35 @@ test("findForeignSession matches no pid file whose start is not its process's no
 	expect(await finder([], [shells], {}, [213]).findForeignSession(HANDED)).toBe("block:t2");
 });
 
+test("findForeignSession names a pane whose claude was started by its path, and no other program of that name's kin", async () => {
+	const paths: Session = {
+		id: "session:paths",
+		label: "paths",
+		blocks: [
+			{
+				name: "one",
+				block: "block:p1",
+				argv0: "/Users/me/.local/bin/claude",
+				pid: 601,
+				records: [{ state: "idle", updated_at: AT }],
+			},
+			{
+				name: "two",
+				block: "block:p2",
+				argv0: "/usr/local/bin/claudette",
+				pid: 603,
+				records: [{ state: "idle", updated_at: AT }],
+			},
+		],
+	};
+	// As the launcher in ~/.local/bin runs it: the pid file is its child's.
+	pidFile(602, HANDED);
+	pidFile(603, OTHER);
+
+	expect(await finder([], [paths], { 601: [602] }).findForeignSession(HANDED)).toBe("block:p1");
+	expect(await finder([], [paths], { 601: [602] }).findForeignSession(OTHER)).toBeUndefined();
+});
+
 test("findForeignSession throws when rex cannot be listed", async () => {
 	const fake = rex([], [desk]);
 	fake.replace("session.attach_all", () => {

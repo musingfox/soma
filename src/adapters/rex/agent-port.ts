@@ -1,6 +1,6 @@
 import { constants } from "node:fs";
 import { access, copyFile, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { ZodType, z } from "zod";
 import { readPerfCoresViaSysctl, resolveHangarCapWithSource } from "../../agent-cli/hangar-cap.ts";
 import {
@@ -60,6 +60,11 @@ import {
 	ViewSchema,
 	WriteResultSchema,
 } from "./schema.ts";
+
+/** Whether `process` is claude, also when started by its path, as `~/.local/bin/claude --resume …` is. */
+function runsClaude<T extends { argv0?: string }>(process: T | null | undefined): process is T {
+	return process?.argv0 !== undefined && basename(process.argv0) === "claude";
+}
 
 export interface RexAgentPortOptions {
 	readonly client: RexClient;
@@ -377,7 +382,7 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 		const shown = result as { foreground?: { argv0?: string } | null; records?: StatusRecord[] };
 		const claude =
 			method === "process"
-				? shown.foreground?.argv0 === "claude"
+				? runsClaude(shown.foreground)
 				: method === "program_status" && !!shown.records?.some(isClaudes);
 		if (session === sessionId && claude) sawClaude(blockId);
 		return result;
@@ -488,7 +493,7 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 
 	async function isClaude(blockId: string): Promise<boolean> {
 		const { foreground } = await blockCall("process", blockId, ProcessResultSchema);
-		return foreground?.argv0 === "claude";
+		return runsClaude(foreground);
 	}
 
 	// The slots this port's starts hold, from their count until the port has seen their claude, their window is gone or
@@ -587,7 +592,7 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 							client.call(`${TERMINAL}.${method}`, { ...where, block_id: blockId, args: {} }, schema);
 						try {
 							const { foreground, child } = await call("process", ProcessResultSchema);
-							if (foreground?.argv0 !== "claude") return [];
+							if (!runsClaude(foreground)) return [];
 							const { records } = await call("program_status", ProgramStatusResultSchema);
 							const root = records.find(isRoot);
 							const status = root && (await statusOf(blockId, root, foreground.cwd ?? child?.cwd, session.session_id));
@@ -765,7 +770,7 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 		]);
 		const root = records.find(isRoot);
 		const recorded = root !== undefined;
-		if (foreground?.argv0 !== "claude") return { recorded };
+		if (!runsClaude(foreground)) return { recorded };
 		const seq = root && seqOf(root);
 		const seen =
 			root === undefined
@@ -970,7 +975,7 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 			blockCall("process", blockId, ProcessResultSchema, {}, session),
 		]);
 		const root = records.find(isRoot);
-		const dialog = root === undefined && trust && foreground?.argv0 === "claude";
+		const dialog = root === undefined && trust && runsClaude(foreground);
 		if (!dialog && root?.state !== "blocked") return { sent: false, refusal: "not_blocked" };
 		if (root?.kind === "auth") return { sent: false, refusal: "auth" };
 		const screen = await readScreen(blockId, session);
@@ -1441,7 +1446,7 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 			const [{ records }, { foreground }] = read;
 			const root = records.find(isRoot);
 			const status = root && stateOf(root);
-			if (foreground?.argv0 !== "claude" || status === undefined) return;
+			if (!runsClaude(foreground) || status === undefined) return;
 			if (status.state === "working" || status.state === "blocked") return;
 			const label = labels.get(blockId);
 			const gone = label !== undefined && (await leftSession(blockId, foreground.pid, label));
@@ -1475,7 +1480,7 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 			const last = lastSeq.get(blockId);
 			if (!known.has(blockId) || label === undefined || last === undefined) return;
 			const { foreground } = await blockCall("process", blockId, ProcessResultSchema);
-			if (foreground?.argv0 !== "claude" || !(await leftSession(blockId, foreground.pid, label))) return;
+			if (!runsClaude(foreground) || !(await leftSession(blockId, foreground.pid, label))) return;
 			const { status, seq } = left(last);
 			report(blockId, known.get(blockId), status, seq);
 		}
@@ -1529,7 +1534,7 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 				const known = await namesWith(blockId);
 				if (!known.has(blockId)) return;
 				const { foreground } = await blockCall("process", blockId, ProcessResultSchema);
-				if (foreground?.argv0 !== "claude") return;
+				if (!runsClaude(foreground)) return;
 				const label = labels.get(blockId);
 				const { status, seq: seen } =
 					label !== undefined && (await leftSession(blockId, foreground.pid, label))
@@ -1708,7 +1713,7 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 			return promptOn(`rex agent ${agent}`, text, async () => {
 				const { blockId, label } = only(await jobs(), agent);
 				const { foreground } = await blockCall("process", blockId, ProcessResultSchema);
-				if (foreground?.argv0 === "claude" && (await leftSession(blockId, foreground.pid, label))) {
+				if (runsClaude(foreground) && (await leftSession(blockId, foreground.pid, label))) {
 					throw new Error(`rex agent ${agent}: ${LEFT_SESSION}`);
 				}
 				return { session: sessionId, blockId };
@@ -1755,7 +1760,7 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 			}
 			const { blockId, label } = only(byName, agent);
 			const { foreground, child } = await blockCall("process", blockId, ProcessResultSchema);
-			if (foreground?.argv0 === "claude" && (await leftSession(blockId, foreground.pid, label))) {
+			if (runsClaude(foreground) && (await leftSession(blockId, foreground.pid, label))) {
 				recheck?.(blockId);
 				throw new Error(`rex agent ${agent}: ${LEFT_SESSION}`);
 			}

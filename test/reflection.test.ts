@@ -8,7 +8,7 @@ import type { Harness, TaskId } from "@earendil-works/pi-durable";
 import { afterEach, expect, test } from "vitest";
 import { runReflectionSmoke } from "../smoke/reflection.ts";
 import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";
-import { subjectOf } from "../src/core/domain/reflection.ts";
+import { reflectionPrompt, subjectOf } from "../src/core/domain/reflection.ts";
 import { SIGNAL, turnSignal } from "../src/core/domain/signal.ts";
 import { eventBridge } from "../src/core/extensions/dispatch/bridge.ts";
 import { Dispatches, dispatchExtension } from "../src/core/extensions/dispatch/index.ts";
@@ -213,10 +213,11 @@ test("three answers of one kind and a block again lead to a memory revision citi
 	expect(soma.notices).toEqual([
 		expect.stringContaining("soma 的模型沒有決定"),
 		expect.stringContaining("soma 修改了長期記憶 #1"),
-		expect.stringMatching(/^soma 開了一張改程式碼的卡 fix-reblock：.*已派進 fleet（agent fix-reblock）/),
+		expect.stringMatching(/^soma 開了一張改程式碼的卡 fix-reblock：.*已派工（agent fix-reblock）/),
 		"觀察：…\n證據 id：…\n改動：…",
 	]);
 	expect(soma.classes).toEqual(["action", "ambient", "ambient", "ambient"]);
+	expect(await soma.results("open_card")).toEqual([expect.stringContaining("並派工（agent fix-reblock）")]);
 	expect(soma.agents.started).toEqual([expect.objectContaining({ name: "fix-reblock", cwd: "/soma" })]);
 	expect(soma.cards.get("fix-reblock")).toContain(
 		"decision:card-a#0、decision:card-a#1、decision:card-a#2、decision:card-a#3",
@@ -287,10 +288,23 @@ test("a card whose dispatch fails stays todo, and both the model and the human a
 	await until(() => soma.notices.some((notice) => notice.startsWith("觀察：")));
 
 	expect(soma.notices).toContainEqual(
-		expect.stringMatching(/^soma 開了一張改程式碼的卡 fix-reblock：.*派進 fleet 失敗：agent_name_taken。卡片停在 todo/),
+		expect.stringMatching(/^soma 開了一張改程式碼的卡 fix-reblock：.*派工失敗：agent_name_taken。卡片停在 todo/),
 	);
-	expect(await soma.results("open_card")).toEqual([expect.stringContaining("派進 fleet 失敗：agent_name_taken")]);
+	expect(await soma.results("open_card")).toEqual([expect.stringContaining("派工失敗：agent_name_taken")]);
 	expect([...soma.cards.keys()]).toEqual(["fix-reblock"]);
+});
+
+test("the reflection's prompt and its open_card say a card is dispatched, not where to", () => {
+	const prompt = reflectionPrompt({ since: "a", until: "b", signals: [], jobs: [], cards: [] });
+	expect(prompt).toContain("用 open_card 在 soma 的 repo 開一張 obw 卡（正文寫明證據），它會接著為這張卡派工。");
+	const { extension } = reflection({
+		repo: "/soma",
+		createCard: async () => true,
+		readCard: async () => "",
+		agents: new FakeAgentPort(),
+	});
+	const description = extension.tools?.find((tool) => tool.name === "open_card")?.description;
+	expect(description).toContain("open a todo task card in soma's obw project, dispatch it and tell the human.");
 });
 
 test("failed rounds are one problem per cause, whatever ids or times they carry", () => {

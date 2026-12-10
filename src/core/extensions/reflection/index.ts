@@ -101,13 +101,13 @@ function outcome({ card, title, evidence, dispatch }: OpenedCard) {
 	const head = `soma 開了一張改程式碼的卡 ${card}：${title}。證據：${evidence.join("、")}。`;
 	if (dispatch === "started") {
 		return {
-			notice: `${head}已派進 fleet（agent ${card}），合併要等你或派工 session 審查。`,
-			result: `已開卡 ${card} 並派進 fleet（agent ${card}），也通知了使用者。`,
+			notice: `${head}已派工（agent ${card}），合併要等你或派工 session 審查。`,
+			result: `已開卡 ${card} 並派工（agent ${card}），也通知了使用者。`,
 		};
 	}
 	return {
-		notice: `${head}派進 fleet 失敗：${dispatch}。卡片停在 todo，要你或派工 session 處理。`,
-		result: `已開卡 ${card}，但派進 fleet 失敗：${dispatch}。卡片停在 todo，已通知使用者；不要再開同一張卡。`,
+		notice: `${head}派工失敗：${dispatch}。卡片停在 todo，要你或派工 session 處理。`,
+		result: `已開卡 ${card}，但派工失敗：${dispatch}。卡片停在 todo，已通知使用者；不要再開同一張卡。`,
 	};
 }
 
@@ -210,7 +210,7 @@ export function reflection({ repo, createCard, readCard, agents }: ReflectionOpt
 		name: "open_card",
 		description:
 			"Reflection's tool only: when a reflection finds that soma's own code must change, open a todo task card in " +
-			"soma's obw project, dispatch it into fleet and tell the human. The body states the problem and its evidence. " +
+			"soma's obw project, dispatch it and tell the human. The body states the problem and its evidence. " +
 			"A card of the same name is not opened again. soma merges nothing. Never for a ticket the human asks for: " +
 			"that goes to dispatch with ticket set to their request, and the human is never asked for evidence ids.",
 		parameters: obj({

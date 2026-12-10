@@ -168,7 +168,7 @@ export function recurring({ nextFire = cronNextFire, lateMs = 60_000 }: Recurrin
 					if (!silent) {
 						// First in the commit, as an admission must be. Idle, the root gets the entry now; busy, at its next
 						// boundary: either way no round starts for it, and the model has it at its next request.
-						await root?.submit(tx, { type: "write", entry: resultEntry(task.id, cron, slot, told, now) });
+						await root?.admit(tx, { type: "write", entry: resultEntry(task.id, cron, slot, told, now) });
 						await tx.appendEntry(current.conversationId, noticeEntry("report", "outcome", told));
 					}
 					// A slot that passed while the fire ran is skipped.

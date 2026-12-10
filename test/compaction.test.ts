@@ -99,8 +99,11 @@ test("a root conversation past compactAt is compacted on its own, restated once 
 	// Nothing in the test asked for it: the fourth request passed compactAt and started one in the background.
 	await vi.waitFor(async () => expect(await compactions()).toHaveLength(1), { timeout: 5_000 });
 	const before = requests.length;
-	// Before it: the first baseline, then the memory section, new in the middle, removed and re-added with the rest.
-	expect(requests[before - 1]?.messages.filter((message) => message.role === "system")).toHaveLength(3);
+	// Before it: the first baseline, then the memory section, new in the middle, sent alone after it.
+	const sectionsOf = (message: unknown) => Object.keys((message as { sections?: object }).sections ?? {});
+	expect(
+		requests[before - 1]?.messages.filter((message) => message.role === "system").map((message) => sectionsOf(message)),
+	).toEqual([["clock", "language", "tools"], ["memory"]]);
 
 	await say("找一下我之前說的暗號", 5);
 

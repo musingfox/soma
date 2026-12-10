@@ -83,7 +83,7 @@ export function foreignBridge(conversation: Conversation, agents: AgentPort, con
 			if (status.state !== "blocked") return;
 			// The admission goes before this commit's other table writes, once.
 			if (status.kind !== "auth" && status.fingerprint !== undefined) {
-				await conversation.submit(tx, {
+				await conversation.admit(tx, {
 					type: "input",
 					content: wakeContent(agent, status),
 					whenBusy: "followUp",

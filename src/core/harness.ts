@@ -1,8 +1,7 @@
 import { mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { isChordError } from "@earendil-works/chord";
-import type { Context } from "@earendil-works/chord/context";
-import { processLock } from "@earendil-works/chord/node";
+import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
+import { processLock, processLockState } from "@earendil-works/chord/workers/child";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import {
@@ -26,13 +25,12 @@ export async function acquireDbLock(db: string): Promise<() => Promise<void>> {
 	const absolute = resolve(db);
 	mkdirSync(dirname(absolute), { recursive: true });
 	const path = join(realpathSync(dirname(absolute)), basename(absolute));
-	try {
-		return await processLock(path);
-	} catch (error) {
-		if (isChordError(error) && error.reason === "locked")
-			throw new DbLockedError(`another soma is already using ${path}`);
-		throw error;
-	}
+	// processLock waits while another process holds the lock, so a held lock is refused before the take. Two starts in
+	// the same instant can both read it free; the later one then waits until the earlier one exits.
+	if ((await processLockState(path, BACKGROUND_CONTEXT)) === "held")
+		throw new DbLockedError(`another soma is already using ${path}`);
+	const lock = await processLock(path, BACKGROUND_CONTEXT);
+	return () => lock.release();
 }
 
 export const openStorage = (path: string): Promise<Storage> => openNodeSqliteStorage(path);

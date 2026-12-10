@@ -1,5 +1,5 @@
-import type { JsonValue } from "@earendil-works/chord";
 import type { Context } from "@earendil-works/chord/context";
+import type { JsonValue } from "@earendil-works/chord/json";
 import {
 	type CommitChange,
 	type Conversation,
@@ -303,7 +303,7 @@ export async function openHumanPort(
 			.commit(async (tx) => {
 				if ((await tx.doc(LiveDoc, root.id)).run !== undefined) return;
 				const { items } = await tx.doc(InboxDoc, root.id);
-				if (items.some((item) => item.mode !== "write")) await root.submit(tx, { type: "continue" });
+				if (items.some((item) => item.mode !== "write")) await root.admit(tx, { type: "continue" });
 			}, context)
 			.catch((error: unknown) => console.error("[soma] queued after a stop:", error));
 	/**
@@ -715,7 +715,7 @@ export async function openHumanPort(
 					return { said: true, label, job: job.card, agent: found.agent };
 				}
 				doc.questions[question] = { ...JSON.parse(JSON.stringify(asked)), said: option };
-				await root.submit(tx, {
+				await root.admit(tx, {
 					type: "input",
 					content: label,
 					entry: entryOf(input.entry),

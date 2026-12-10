@@ -258,7 +258,7 @@ export function summaries({ harness, root, context, policies, now, presence, idl
 			const begun = (doc.begun ?? 0) + 1;
 			const requestId = `summary:${begun}`;
 			const keys = live.map((push) => push.key);
-			const submission = await root.submit(tx, {
+			const submission = await root.admit(tx, {
 				type: "input",
 				content: summaryPrompt(live),
 				entry: { kind: SUMMARY, data: { keys } },

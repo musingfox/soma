@@ -1,6 +1,7 @@
 #!/bin/sh
 # Unpacks a commit into ~/.local/share/soma/releases/<sha> and points `current` at it.
-# Releasing a commit that is already unpacked only moves `current`, which is how to roll back.
+# Releasing a commit that is already unpacked only moves `current`, which is how to roll back, except across a db
+# schema migration: a rollback past cde5668 (schema 3) needs the db backup taken before the first start on it.
 #   scripts/release.sh [ref=HEAD]
 set -eu
 

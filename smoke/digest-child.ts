@@ -2,7 +2,7 @@
 //   start <db> <periodMs>   start the digest, finish jobs a and b through the event bridge, report, stay alive
 //   resume <db>             reopen and resume; with SOMA_SMOKE_KILL_IN_DIGEST=1 the model kills the process
 //   finish <db> <periodMs>  finish job c before resuming, then report once the reports and a quiet period are in
-// The jobs' agents are FakeAgentPort's: the herdr side of a finished turn is covered by smoke/bridge.ts.
+// The jobs' agents are FakeAgentPort's: the rex side of a finished turn is covered by smoke/rex-bridge.ts.
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { Harness, TaskId } from "@earendil-works/pi-durable";
 import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";

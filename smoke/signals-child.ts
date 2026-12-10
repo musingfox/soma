@@ -1,6 +1,6 @@
 // The core as the signals smoke runs it: the memory and dispatch extensions, the dispatch reconcile, the human port
 // and a faux model (no API key on this machine). The agent side is a stub whose listing always reports card-x
-// finished at seq 5 with 「結果：失敗」, the way herdr keeps listing a finished agent across a core restart.
+// finished at seq 5 with 「結果：失敗」, the way rex keeps listing a finished agent across a core restart.
 //   run <db> [first]   start up; with `first`, submit a round that fails, an answer and its denial; report each second
 // Each report line carries the outcome signals in the fact layer. SOMA_SMOKE_HANG_AFTER_DENIED=1 freezes the process
 // once mark_denied's commit has landed, before its result is committed, so the driver can kill -9 it in that window.

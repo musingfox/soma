@@ -434,7 +434,10 @@ function namesHangar(
 	return (fromEnv("SOMA_REX_SESSION_ID") ?? rex?.sessionId) !== undefined;
 }
 
-/** Read only when rex is selected, or named beside acp, so acp with no hangar never trips over them. */
+/**
+ * Read only when rex is selected, or a hangar session is named beside acp: acp with no hangar requires no session id and
+ * leaves SOMA_REX_SOCKET unread, though namesHangar still checks the file's rex block against its schema.
+ */
 function resolveRex(
 	file: FileConfig | undefined,
 	fromEnv: (name: string) => string | undefined,

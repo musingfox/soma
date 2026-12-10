@@ -1110,7 +1110,7 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 
 	/**
 	 * A window named `name` whose one block is an interactive shell typing `launch`, so the block outlives claude
-	 * exiting, as a herdr pane does. The block's label keeps the session id, which nothing else in rex records. Returns
+	 * exiting, as a herdr pane did. The block's label keeps the session id, which nothing else in rex records. Returns
 	 * the block's id when rex names it. With `pinned`, it opens in that hangar only, and one rex says does not exist
 	 * fails it with session_not_found rather than make a hangar to open it in. `beforeRequest` is awaited before each request.
 	 */

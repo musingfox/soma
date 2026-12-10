@@ -42,8 +42,9 @@ export async function inputKinds(
 
 /**
  * Shows the model what the interface a round's input came from can show; for a round no interface started, what each
- * interface on can (`inputKinds`). The section is never omitted: one that comes back after it was gone is out of order,
- * and the prompt planner then removes and re-adds every section, where a changed text costs one small patch.
+ * interface on can (`inputKinds`). The section is never omitted: under pi-durable 1.5.0 one that came back after it
+ * was gone was out of order, and the prompt planner removed and re-added every section, where a changed text costs one
+ * small patch. Since 1.9.0 a section that comes back is appended alone.
  */
 export function interfaces(storage: Pick<Storage, "submission" | "entry">, { texts, on }: InterfaceOptions) {
 	const textOf = (kind: string | undefined) =>

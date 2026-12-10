@@ -124,7 +124,7 @@ const dreams = dreamWiring(config, storage);
 // The entry kinds of the interfaces serving the human now: a round no interface started is told what each can show.
 // Telegram is on from the start when configured, so a round the resumed tasks or the reconcile start before it polls
 // is told of it. With nothing on, the section still shows its fixed line, so it never goes away and comes back,
-// which would make the prompt planner re-add every section.
+// which pi-durable 1.5.0's prompt planner answered by re-adding every section (1.9.0 appends it alone).
 const on = new Set<string>(config.telegram ? [TELEGRAM_KIND] : []);
 // What each interface can show, by the entry kind of its inputs; a round one of them started is that interface's.
 const texts = { [TELEGRAM_KIND]: TELEGRAM_ABILITIES, [TERMINAL_KIND]: TERMINAL_ABILITIES, [WEB_KIND]: WEB_ABILITIES };
@@ -146,12 +146,13 @@ const extensions = [
 	...vaultExtensions(config.vault),
 	...(await skillsExtensions(config.skillsDir)),
 	...(await Promise.all(mcpClients.map(({ name, client }) => mcpExtension(name, client)))),
-	// After the other tools: a tool new to the transcript is appended, where in the middle the planner re-adds every tool.
+	// After the other tools: when it was added, pi-durable 1.5.0's planner re-added every tool for one new in the middle
+	// (1.9.0 appends a new tool alone wherever it sits).
 	askExtension({ storage, interfaces: Object.keys(texts) }),
 	// After it for the same reason: added on 2026-11-23, when `ask` was already in the root's transcript.
 	recurring(),
-	// Last: a section new to the transcript costs one patch at the end, where in the middle the prompt planner would
-	// remove and re-add every section shown before it, on the first request after the release that added it.
+	// Last: when it was added, pi-durable 1.5.0's planner removed and re-added every section shown before a section new
+	// in the middle, on the first request after the release that added it (1.9.0 appends it alone).
 	interfaces(storage, { texts, on: () => on }),
 	// After it for the same reason: added on 2026-11-18, when `interface` was already in the root's transcript.
 	tools,

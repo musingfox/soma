@@ -2,7 +2,14 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, test } from "vitest";
+import { expect, test, vi } from "vitest";
+import { acquireDbLock, DB_LOCK_TAKE_MS, DbLockedError } from "../src/core/harness.ts";
+
+// Every read of the lock in this process says free, as one made before another start took it does.
+vi.mock("@earendil-works/chord/workers/child", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@earendil-works/chord/workers/child")>()),
+	processLockState: async () => "free",
+}));
 
 const harness = new URL("../src/core/harness.ts", import.meta.url).href;
 const script = `
@@ -63,6 +70,24 @@ test("a second process on the same db exits 1; a SIGKILLed holder's lock is take
 		await first.exited;
 		const third = start(db);
 		expect(await third.line()).toBe("locked");
+	} finally {
+		for (const child of children) child.kill("SIGKILL");
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("a start whose read found the lock free while another took it is refused within the bound, not held", {
+	timeout: 30_000,
+}, async () => {
+	const dir = mkdtempSync(join(tmpdir(), "soma-lock-"));
+	const db = join(dir, "soma.db");
+	try {
+		const holder = start(db);
+		expect(await holder.line()).toBe("locked");
+		const begun = Date.now();
+		await expect(acquireDbLock(db)).rejects.toBeInstanceOf(DbLockedError);
+		expect(Date.now() - begun).toBeLessThan(DB_LOCK_TAKE_MS + 5_000);
+		expect(holder.child.exitCode).toBeNull();
 	} finally {
 		for (const child of children) child.kill("SIGKILL");
 		rmSync(dir, { recursive: true, force: true });

@@ -1,6 +1,6 @@
 import { mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
+import { BACKGROUND_CONTEXT, type Context, withAbortSignal } from "@earendil-works/chord/context";
 import { processLock, processLockState } from "@earendil-works/chord/workers/child";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
@@ -18,6 +18,9 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 
 export class DbLockedError extends Error {}
 
+/** How long a start may take to take the db lock before it is refused, rather than waiting for the holder to exit. */
+export const DB_LOCK_TAKE_MS = 2_000;
+
 /** One soma per db: pi-durable does not stop a second process from writing the same SQLite file. */
 export async function acquireDbLock(db: string): Promise<() => Promise<void>> {
 	// The parent's real path, so /tmp and /private/tmp name one lock; the db itself may not exist yet. The parent is
@@ -25,12 +28,18 @@ export async function acquireDbLock(db: string): Promise<() => Promise<void>> {
 	const absolute = resolve(db);
 	mkdirSync(dirname(absolute), { recursive: true });
 	const path = join(realpathSync(dirname(absolute)), basename(absolute));
-	// processLock waits while another process holds the lock, so a held lock is refused before the take. Two starts in
-	// the same instant can both read it free; the later one then waits until the earlier one exits.
-	if ((await processLockState(path, BACKGROUND_CONTEXT)) === "held")
-		throw new DbLockedError(`another soma is already using ${path}`);
-	const lock = await processLock(path, BACKGROUND_CONTEXT);
-	return () => lock.release();
+	const locked = () => new DbLockedError(`another soma is already using ${path}`);
+	// processLock waits while another process holds the lock, so a held lock is refused before the take, and the take
+	// is bounded: another start can take the lock between the two reads, and this one must not wait for it to exit.
+	if ((await processLockState(path, BACKGROUND_CONTEXT)) === "held") throw locked();
+	const bound = AbortSignal.timeout(DB_LOCK_TAKE_MS);
+	try {
+		const lock = await processLock(path, withAbortSignal(bound, BACKGROUND_CONTEXT));
+		return () => lock.release();
+	} catch (error) {
+		if (bound.aborted && error === bound.reason) throw locked();
+		throw error;
+	}
 }
 
 export const openStorage = (path: string): Promise<Storage> => openNodeSqliteStorage(path);

@@ -793,8 +793,8 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 
 	/**
 	 * A root record's status. A blocked one carries the prompt read off the screen, its options and fingerprint, as
-	 * herdr's does, since rex's record names neither and respond needs the fingerprint. claude may report the block
-	 * before it has drawn the prompt, so a screen that does not parse is read again, as herdr's is; one that still does
+	 * herdr's did, since rex's record names neither and respond needs the fingerprint. claude may report the block
+	 * before it has drawn the prompt, so a screen that does not parse is read again, as herdr's was; one that still does
 	 * not, or cannot be read, leaves the record's own status, a block nobody can answer. A trust dialog, which claude
 	 * reports since 2.1.328, names what a yes trusts as `trustDialog`'s does; `cwd` is where claude runs.
 	 */
@@ -969,7 +969,7 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 	}
 
 	/**
-	 * Answers the prompt on a block of `session`, as herdr's adapter does: fresh status, fresh screen, then the keys read
+	 * Answers the prompt on a block of `session`, as herdr's adapter did: fresh status, fresh screen, then the keys read
 	 * off that screen. An auth prompt is refused whether the record or the screen names it. With `trust`, a block with
 	 * no record is answered when its screen shows claude's trust dialog, the one block claude reports nothing for.
 	 * An option with a key of its own gets that key. Any other is reached by arrows from the cursor, read once the prompt

@@ -8,8 +8,8 @@ import { type JobLedger, JobNameTaken, startJobIn } from "./index.ts";
 /**
  * The session id a host dispatch starts each card's agent with, from before the start until the commit that records
  * its job. A dispatch has no tool call to memoize it under, and a rerun of `soma dispatch` after a crash between the
- * start and that commit must record the agent it finds under the id it was started with, which herdr cannot list
- * until claude reports it.
+ * start and that commit must record the agent it finds under the id it was started with, which herdr could not list
+ * until claude reported it.
  */
 export const HostSessions = defineDoc<{ cards: Record<string, string> }>({
 	kind: "soma.dispatch.host-sessions",

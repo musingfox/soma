@@ -70,7 +70,7 @@ export class FakeAgentPort implements AgentPort {
 		return screen;
 	}
 
-	/** Sends only to the blocked status last emitted, matched by fingerprint, as the herdr adapter does. */
+	/** Sends only to the blocked status last emitted, matched by fingerprint, as the rex adapter does. */
 	async respond(agent: string, answer: Answer): Promise<AnswerOutcome> {
 		const status = this.#states.get(agent)?.status;
 		if (status?.state !== "blocked") return { sent: false, refusal: "not_blocked" };

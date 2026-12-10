@@ -32,7 +32,7 @@ const said = (message: { content: unknown } | undefined) => JSON.stringify(messa
  * A core with memory, dispatch and reflection over a FakeAgentPort, the event bridge and the human port. The faux
  * model answers a blocked agent with option 1 on the fingerprint the wake names, unless it answered that one before.
  * Asked to reflect, it revises memory line 1 citing every decision id the input lists and opens a card on the same
- * ids, then writes the three sections. With `failStart`, starting an agent fails as herdr would refuse it.
+ * ids, then writes the three sections. With `failStart`, starting an agent fails as an agent side may refuse it.
  */
 async function core({ failStart = false } = {}) {
 	const directory = await mkdtemp(join(tmpdir(), "soma-reflection-"));

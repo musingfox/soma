@@ -325,7 +325,7 @@ test("a job dispatched while the reconcile lists the agents is not taken for gon
 	expect(await entriesOf(soma.root, NOTICE)).toEqual([]);
 });
 
-/** An agent side whose listings carry no seq, as herdr's do. */
+/** An agent side whose listings carry no seq, as herdr's did. */
 class SeqlessAgentPort extends FakeAgentPort {
 	override async list() {
 		return (await super.list()).map(({ seq: _seq, ...listing }) => listing);

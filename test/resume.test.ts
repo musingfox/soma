@@ -491,7 +491,7 @@ test.each([
 	async (_case, state, reclaim) => {
 		const agents = new (class extends FakeAgentPort {
 			override async resume(): Promise<void> {
-				throw new NotImplemented("tty AgentPort: resume is not implemented");
+				throw new NotImplemented("AgentPort: resume is not implemented");
 			}
 		})();
 		agents.emit("card-a", { state: state as "idle" | "working" });

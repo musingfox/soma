@@ -475,7 +475,7 @@ test("a hand-off that ends unsent while another of its agent is pending stops no
 test("an agent side with no windowless look stops no hand-off job, at a turn's end or a deferral's unsent end", async () => {
 	const { db, src } = await tree();
 	const agents = new Refusing();
-	// rex, herdr and tty alone: every agent is in a window.
+	// rex alone: every agent is in a window.
 	Object.defineProperty(agents, "windowless", { value: undefined });
 	const soma = await core(db, agents, { tries: 1, retryMs: 10 });
 	const name = await fired(soma, src);

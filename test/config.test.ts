@@ -425,6 +425,20 @@ describe("the config file", () => {
 		expect(() => loadConfig(path, {}, HOME)).toThrow(ConfigError);
 		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: compactAt:`);
 	});
+	test("a whole number past 2^53 is taken, and a fraction is refused with the field's other faults", () => {
+		const big = write(JSON.stringify({ hangarCap: 2 ** 60, compactAt: 2 ** 60 }));
+		expect(loadConfig(big, {}, HOME)).toMatchObject({ hangarCap: 2 ** 60, compactAt: 2 ** 60 });
+		const path = write(JSON.stringify({ compactAt: -1.5 }));
+		expect(() => loadConfig(path, {}, HOME)).toThrow(
+			`${path}: compactAt: Expected integer, received float; compactAt: Number must be greater than 0`,
+		);
+	});
+	test("telegram.apiBase is any value that parses as a URL, kept as written", () => {
+		const path = write(JSON.stringify({ telegram: { ...TELEGRAM_FILE.telegram, apiBase: " http://file " } }));
+		expect(loadConfig(path, {}, HOME).telegram?.apiBase).toBe(" http://file ");
+		const bad = write(JSON.stringify({ telegram: { apiBase: "file" } }));
+		expect(() => loadConfig(bad, {}, HOME)).toThrow(`${bad}: telegram.apiBase: Invalid url`);
+	});
 	test("a language that is not a BCP 47 tag throws with the field", () => {
 		const path = write(JSON.stringify({ language: "繁體中文" }));
 		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: language: Expected a BCP 47 language tag`);

@@ -32,7 +32,12 @@ export const SessionEventSchema = z.object({ session_id: z.string(), event: Name
 export type SessionEvent = z.infer<typeof SessionEventSchema>;
 
 export const BlockEventSchema = z
-	.object({ block_id: z.string(), creator_name: z.string().optional(), name: z.string(), payload: z.unknown() })
+	.object({
+		block_id: z.string(),
+		creator_name: z.string().optional(),
+		name: z.string(),
+		payload: z.unknown().optional(),
+	})
 	.passthrough();
 
 /** One OSC 7501 record; the root record is the one without `id`. */

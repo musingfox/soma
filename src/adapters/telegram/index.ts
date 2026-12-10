@@ -13,6 +13,7 @@ import {
 	type SaidOutcome,
 } from "../../ports/human.ts";
 import type { Outbox } from "../../ports/outbox.ts";
+import { zod3Wording } from "../../zod-wording.ts";
 import { escapeHtml, htmlToPlain, markdownToHtml, splitHtml } from "./html.ts";
 
 export interface TelegramConfig {
@@ -150,7 +151,7 @@ const UpdateSchema = z
 	.passthrough();
 // By `ok`, so a response that has neither shape is refused for what its `ok` is, not as a mere "Invalid input".
 const ResponseSchema = z.discriminatedUnion("ok", [
-	z.object({ ok: z.literal(true), result: z.unknown() }).passthrough(),
+	z.object({ ok: z.literal(true), result: z.unknown().optional() }).passthrough(),
 	z
 		.object({
 			ok: z.literal(false),
@@ -337,7 +338,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			if (!(error instanceof SyntaxError)) throw error;
 			throw new Error(`${method}: the response (${response.status}) is not JSON: ${error.message}`);
 		}
-		const checked = ResponseSchema.safeParse(answer);
+		const checked = ResponseSchema.safeParse(answer, { error: zod3Wording });
 		if (!checked.success)
 			throw new Error(`${method}: the response (${response.status}) has an unexpected shape: ${wrong(checked.error)}`);
 		const parsed = checked.data;
@@ -915,6 +916,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 						pollFailed();
 						throw error;
 					}),
+					{ error: zod3Wording },
 				);
 				// An update without an id cannot be confirmed, so the batch is asked for again after the wait.
 				if (!batch.success) {
@@ -925,7 +927,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 				polled(sent);
 				for (const each of batch.data) {
 					const { update_id } = each;
-					const update = UpdateSchema.safeParse(each);
+					const update = UpdateSchema.safeParse(each, { error: zod3Wording });
 					// Asked for again, it would fail again, and every update after it would wait for ever.
 					if (!update.success) {
 						onError(new Error(`getUpdates: update ${update_id} skipped, unexpected shape: ${wrong(update.error)}`));

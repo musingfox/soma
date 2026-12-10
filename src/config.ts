@@ -9,6 +9,7 @@ import type { TelegramConfig } from "./adapters/telegram/index.ts";
 import { SERVE_HOST, type WebConfig } from "./adapters/web/index.ts";
 import { POLICIES, type PolicyTable, PRESETS } from "./core/domain/push.ts";
 import { MESSAGE_CLASSES } from "./ports/human.ts";
+import { zod3Wording } from "./zod-wording.ts";
 
 /** The canonical form of a BCP 47 language tag, or undefined when it is not one. */
 function canonicalLanguage(tag: string): string | undefined {
@@ -33,7 +34,9 @@ const PUSH_VALUE = `a preset (${Object.keys(PRESETS)
 const POLICY_VALUE = POLICIES.map((policy) => `"${policy}"`).join(", ");
 
 const PolicyFile = z
-	.string({ required_error: `Required: a table sets ${MESSAGE_CLASSES.join(", ")}` })
+	.string({
+		error: (issue) => (issue.input === undefined ? `Required: a table sets ${MESSAGE_CLASSES.join(", ")}` : undefined),
+	})
 	.superRefine((value, ctx) => {
 		if ((POLICIES as readonly string[]).includes(value)) return;
 		ctx.addIssue({ code: z.ZodIssueCode.custom, message: `Unknown policy "${value}"; expected ${POLICY_VALUE}` });
@@ -45,6 +48,9 @@ const PushFileConfig = z
 	.object({ telegram: z.unknown(), terminal: z.unknown(), web: z.unknown(), summary: z.unknown() })
 	.partial()
 	.strict();
+
+// zod 3's int(): zod 4's also refuses a whole number past 2^53 and stops at a fraction, skipping the checks after it.
+const integer = () => z.number().refine(Number.isInteger, "Expected integer, received float");
 
 // Minutes, not whole ones only, so a dev run can cut the wait short.
 const SummaryFileConfig = z.object({ idleMinutes: z.number().positive() }).partial().strict();
@@ -60,7 +66,7 @@ export const DREAM_MODEL = "claude-opus-5-5";
 export const DREAM_PERIOD_DAYS = 7;
 
 const DreamFileConfig = z
-	.object({ model: z.string().min(1), periodDays: z.number().int().positive(), log: z.string().min(1) })
+	.object({ model: z.string().min(1), periodDays: integer().positive(), log: z.string().min(1) })
 	.partial()
 	.strict();
 
@@ -101,8 +107,8 @@ const FileConfig = z
 		handoffDir: z.string().min(1),
 		model: z.string().min(1),
 		language: z.string().refine((tag) => canonicalLanguage(tag) !== undefined, "Expected a BCP 47 language tag"),
-		hangarCap: z.number().int().positive(),
-		compactAt: z.number().int().positive(),
+		hangarCap: integer().positive(),
+		compactAt: integer().positive(),
 		programStatus: z.boolean(),
 		repo: z.string().min(1),
 		reposDir: z.string().refine(isAbsolute, "Expected an absolute path"),
@@ -120,13 +126,18 @@ const FileConfig = z
 			.partial()
 			.strict(),
 		telegram: z
-			.object({ botToken: z.string().min(1), chatId: z.number().int().safe(), apiBase: z.string().url() })
+			.object({
+				botToken: z.string().min(1),
+				chatId: integer().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER),
+				// zod 3's url(): zod 4's also trims the value and takes out tabs and line breaks.
+				apiBase: z.string().refine((value) => URL.canParse(value), "Invalid url"),
+			})
 			.partial()
 			.strict(),
 		web: z
 			.object({
 				host: z.string().min(1),
-				port: z.number().int().min(1).max(65535),
+				port: integer().min(1).max(65535),
 				origin: z.string().min(1),
 				login: z.string().min(1),
 			})
@@ -231,7 +242,7 @@ export function serveOrigin(value: string): string | undefined {
 
 /** `value` parsed, else a ConfigError naming the config path and each field at fault, under `prefix`. */
 function parseOrThrow<T>(schema: z.ZodType<T>, value: unknown, path: string, prefix: readonly string[] = []): T {
-	const parsed = schema.safeParse(value);
+	const parsed = schema.safeParse(value, { error: zod3Wording });
 	if (parsed.success) return parsed.data;
 	const issues = parsed.error.issues.map((issue) => {
 		const at = [...prefix, ...issue.path];

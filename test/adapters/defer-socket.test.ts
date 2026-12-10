@@ -409,6 +409,16 @@ test("a hand-off from a Claude Code session reaches defer as it was sent, and an
 	await server.close();
 });
 
+test("a hand-off's session is any 8-4-4-4-12 hex id, whatever its version and variant digits", async () => {
+	const { path, seen, server } = await serving();
+	const handoff = { session: "7E33597B-E33D-0C6D-C700-E21B2F54223E", cwd: "/w", at: "PT2M", instruction: "x" };
+
+	expect(await requestDefer(path, handoff)).toMatchObject({ accepted: true });
+
+	expect(seen).toEqual([handoff]);
+	await server.close();
+});
+
 test("a hand-off mixing in an agent, with a session that is no UUID or a relative cwd, is refused without reaching defer", async () => {
 	const { path, seen, server } = await serving();
 	const handoff = { session: SESSION, cwd: "/Users/me/workspace/soma", at: "PT2M", instruction: "x" };

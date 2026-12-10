@@ -1,5 +1,5 @@
 import { inspect } from "node:util";
-import { ZodError, type ZodIssue } from "zod";
+import { type ZodError, type ZodIssue, ZodRealError } from "zod";
 
 /**
  * Each issue as `path: message`, the root path as `(root)`; a union's failing branches are listed under it, indented,
@@ -9,9 +9,9 @@ export function issueLines(issues: readonly ZodIssue[], indent = ""): string[] {
 	return issues.flatMap((issue) => [
 		`${indent}${issue.path.length === 0 ? "(root)" : issue.path.join(".")}: ${issue.message}`,
 		...(issue.code === "invalid_union"
-			? issue.unionErrors.flatMap((error, index) => [
+			? issue.errors.flatMap((branch, index) => [
 					`${indent}  branch ${index + 1}:`,
-					...issueLines(error.issues, `${indent}    `),
+					...issueLines(branch, `${indent}    `),
 				])
 			: []),
 	]);
@@ -35,13 +35,15 @@ function describe(value: unknown): string {
  * Makes printing an error safe for `target`, `console` by default, and for every `util.inspect` of a ZodError.
  *
  * On Node 24, inspecting an error whose `errors` is an array adds `errors` to the keys it shows, so as to show an
- * AggregateError's errors, and then reads that key's own property descriptor. A zod 3 ZodError's `errors` is a getter on
- * its prototype, which has no own descriptor, so `util.inspect` throws "Cannot read properties of undefined (reading
- * 'value')", and with it `console.error`. A ZodError is shown instead as its name, its issues, and its stack frames.
- * Any other value whose inspection throws makes `target.error` print each argument as plain a text as it can.
+ * AggregateError's errors, and then reads that key's own property descriptor. A zod 3 ZodError's `errors` was a getter
+ * on its prototype, which has no own descriptor, so `util.inspect` threw "Cannot read properties of undefined (reading
+ * 'value')", and with it `console.error`. A zod 4 ZodError has no `errors`, and would print its issues as JSON; it is
+ * shown instead as its name, its issues, and its stack frames. Any other value whose inspection throws makes
+ * `target.error` print each argument as plain a text as it can.
  */
 export function installErrorPrinting(target: Pick<Console, "error"> = console): void {
-	Object.defineProperty(ZodError.prototype, inspect.custom, {
+	// A schema throws instances of a class zod does not export, so its prototype is taken from one made here.
+	Object.defineProperty(Object.getPrototypeOf(new ZodRealError([])), inspect.custom, {
 		configurable: true,
 		value(this: ZodError) {
 			const frames = (this.stack ?? "").split("\n").filter((line) => line.startsWith("    at "));

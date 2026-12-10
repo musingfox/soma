@@ -758,6 +758,32 @@ test("a getUpdates answer of an unexpected shape is reported once per attempt, a
 	]);
 });
 
+test("an ok answer without a result has the shape of a response, and to getUpdates a result that is not a list", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	api.answering.set("getUpdates", [{ ok: true }]);
+	const onError = vi.fn();
+	const controller = new AbortController();
+	const running = runTelegram({
+		human,
+		token: TOKEN,
+		chatId: CHAT,
+		apiBase,
+		signal: controller.signal,
+		retryMs: 10,
+		onError,
+	});
+	cleanup.push(() => {
+		controller.abort();
+		return running;
+	});
+
+	await vi.waitFor(() => expect(onError).toHaveBeenCalled());
+	expect(onError.mock.calls[0]?.[0]).toMatchObject({
+		message: "getUpdates: the result has an unexpected shape: (root): Required",
+	});
+});
+
 // 2026-11-19 08:59 in Taipei, when the outage of that day began.
 const OUTAGE_START = Date.UTC(2026, 10, 19, 0, 59);
 

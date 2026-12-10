@@ -8,6 +8,7 @@ import { afterAll, expect, test } from "vitest";
 import { z } from "zod";
 import { installErrorPrinting } from "../src/error-printing.ts";
 import { installTimestamps, runningFrom, startedLine } from "../src/log-lines.ts";
+import { zod3Wording } from "../src/zod-wording.ts";
 
 const ISO = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z /;
 const AT = new Date("2026-11-18T09:30:00.123Z");
@@ -55,7 +56,7 @@ test("a multi-line message is stamped once, on its first line, and its stack fra
 
 test("a ZodError still prints as its issues, stamped, without throwing", () => {
 	const { target, output } = capture(() => AT);
-	const failed = z.object({ id: z.number() }).safeParse({ id: "42" });
+	const failed = z.object({ id: z.number() }).safeParse({ id: "42" }, { error: zod3Wording });
 	if (failed.success) throw new Error("expected the value not to parse");
 
 	expect(() => target.error("[soma] telegram:", failed.error)).not.toThrow();

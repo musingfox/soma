@@ -13,7 +13,8 @@ import { type DispatchReply, type DispatchRequest, refusedForAgent } from "../..
 const RequestSchema = z.object({ agent: z.string().min(1), at: z.string(), instruction: z.string() }).strict();
 const HandoffSchema = z
 	.object({
-		session: z.string().uuid(),
+		// Any 8-4-4-4-12 hex id, as zod 3's uuid() took: zod 4's also checks the version and variant digits.
+		session: z.guid(),
 		cwd: z.string().refine(isAbsolute, "not an absolute path"),
 		at: z.string(),
 		instruction: z.string(),
@@ -213,13 +214,7 @@ export function requestDispatch(path: string, request: DispatchRequest, timeoutM
 	return send(path, { kind: "dispatch", ...request }, DispatchReplySchema, "soma dispatch", timeoutMs);
 }
 
-function send<T>(
-	path: string,
-	request: object,
-	schema: z.ZodType<T, z.ZodTypeDef, unknown>,
-	command: string,
-	timeoutMs: number,
-): Promise<T> {
+function send<T>(path: string, request: object, schema: z.ZodType<T>, command: string, timeoutMs: number): Promise<T> {
 	return new Promise((resolve, reject) => {
 		const socket = connect(path);
 		let buffered = "";

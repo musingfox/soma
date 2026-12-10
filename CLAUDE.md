@@ -19,7 +19,7 @@
 SOMA_CONFIG=~/.config/soma/dev.json PATH=~/.local/share/fnm/node-versions/v24.13.0/installation/bin:$PATH node src/main.ts
 ```
 
-Without `SOMA_CONFIG`, soma reads prod's config; while prod is up that run fails on the db lock. `dev.json` has its own db, no Telegram (one bot cannot be polled by two processes) and `reflection: false` (a dev db would open noise cards).
+Without `SOMA_CONFIG`, soma reads prod's config; while prod is up that run fails on the db lock. That holds only once prod runs a release with chord 1.9.0 (cde5668 or later): chord 1.5.0's lock and 1.9.0's do not see each other, so until then such a run takes its own lock, opens prod's db beside prod and migrates it to schema 3 under the running process, and it must never be started. `dev.json` has its own db, no Telegram (one bot cannot be polled by two processes) and `reflection: false` (a dev db would open noise cards).
 
 ## Tests
 

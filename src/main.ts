@@ -1,8 +1,6 @@
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { createModels } from "@earendil-works/pi-ai/models";
-import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import type { Harness } from "@earendil-works/pi-durable";
 import { serveDrop } from "./adapters/defer-drop/index.ts";
 import { serveDefer } from "./adapters/defer-socket/index.ts";
@@ -46,7 +44,14 @@ import { sleeper } from "./core/extensions/sleeper/index.ts";
 import { stopGuard } from "./core/extensions/stop/index.ts";
 import { tools } from "./core/extensions/tools/index.ts";
 import { web } from "./core/extensions/web/index.ts";
-import { acquireDbLock, DbLockedError, openHarness, openStorage, rootCompaction } from "./core/harness.ts";
+import {
+	acquireDbLock,
+	anthropicModels,
+	DbLockedError,
+	openHarness,
+	openStorage,
+	rootCompaction,
+} from "./core/harness.ts";
 import { openHumanPort } from "./core/human-port.ts";
 import { openOutbox } from "./core/outbox.ts";
 import { startCore } from "./core/startup.ts";
@@ -77,8 +82,7 @@ try {
 	process.exit(1);
 }
 const context = BACKGROUND_CONTEXT;
-const models = createModels({ authContext: anthropicAuthContext(config.anthropicApiKey) });
-models.setProvider(anthropicProvider());
+const models = anthropicModels(anthropicAuthContext(config.anthropicApiKey));
 const side = openAgentPort(config);
 const { agents, dormant } = side;
 const digests = digest(agents);

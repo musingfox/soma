@@ -2,8 +2,9 @@ import { mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, type Context, withAbortSignal } from "@earendil-works/chord/context";
 import { processLock, processLockState } from "@earendil-works/chord/workers/child";
-import type { Api, Model } from "@earendil-works/pi-ai";
-import { createModels } from "@earendil-works/pi-ai/models";
+import type { Api, AuthContext, Model } from "@earendil-works/pi-ai";
+import { createModels, type MutableModels, type Provider } from "@earendil-works/pi-ai/models";
+import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import {
 	type CompactionSettings,
 	createRegistry,
@@ -43,6 +44,44 @@ export async function acquireDbLock(db: string): Promise<() => Promise<void>> {
 }
 
 export const openStorage = (path: string): Promise<Storage> => openNodeSqliteStorage(path);
+
+/** `provider` with each model's `compat.supportsMessageThreads` false, mapped once per list the provider publishes. */
+function withoutMessageThreads(provider: Provider<Api>): Provider<Api> {
+	const off = <M extends object>() => {
+		let seen: readonly M[] | undefined;
+		let mapped: readonly M[] = [];
+		return (models: readonly M[]): readonly M[] => {
+			if (seen !== models) {
+				seen = models;
+				mapped = models.map((model) => ({
+					...model,
+					compat: { ...(model as { compat?: object }).compat, supportsMessageThreads: false },
+				}));
+			}
+			return mapped;
+		};
+	};
+	const chat = off<ReturnType<Provider<Api>["getModels"]>[number]>();
+	const all = off<NonNullable<ReturnType<NonNullable<Provider<Api>["getAllModels"]>>>[number]>();
+	const { getAllModels } = provider;
+	return {
+		...provider,
+		getModels: () => chat(provider.getModels()),
+		...(getAllModels !== undefined && { getAllModels: () => all(getAllModels.call(provider)) }),
+	};
+}
+
+/**
+ * soma's models: pi-ai's Anthropic provider, with Anthropic's server-side message threads off on every model. pi-ai
+ * 1.5.1 turned them on for api.anthropic.com whenever a request has a sessionId, which pi-durable gives every
+ * generation; the human decided on 2026-12-11 that the Pi upgrade does not change what soma sends, so `thread` and its
+ * beta stay out. Prompt caching is untouched: it follows `cacheRetention`, not this flag.
+ */
+export function anthropicModels(authContext: AuthContext): MutableModels {
+	const models = createModels({ authContext });
+	models.setProvider(withoutMessageThreads(anthropicProvider()));
+	return models;
+}
 
 /** How far past `compactAt` a request waits for a compaction rather than letting it run in the background. */
 export const COMPACT_BACKGROUND_TOKENS = 32_768;

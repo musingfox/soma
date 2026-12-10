@@ -32,13 +32,6 @@ const TELEGRAM_ENV = { TELEGRAM_BOT_TOKEN: "env-token", TELEGRAM_CHAT_ID: "8" };
 // Each row: the variable and its value, the file that sets the same field, and the value from env, file, default.
 const fields = [
 	{
-		name: "herdrSocket",
-		env: ["SOMA_HERDR_SOCKET", "/env.sock"],
-		file: { herdrSocket: "/file.sock" },
-		read: (c) => c.herdrSocket,
-		values: ["/env.sock", "/file.sock", "/home/me/.config/herdr/sessions/fleet/herdr.sock"],
-	},
-	{
 		name: "mcpConfig",
 		env: ["SOMA_MCP_CONFIG", "/env.json"],
 		file: { mcpConfig: "/file.json" },
@@ -173,11 +166,11 @@ const fields = [
 	},
 	{
 		name: "agentAdapter",
-		env: ["SOMA_AGENT_ADAPTER", "herdr"],
+		env: ["SOMA_AGENT_ADAPTER", "acp"],
 		file: { agentAdapter: "rex" },
 		base: { env: { SOMA_REX_SESSION_ID: "session:hangar" } },
 		read: (c) => c.agentAdapter,
-		values: ["herdr", "rex", "herdr"],
+		values: ["acp", "rex", "acp"],
 	},
 	{
 		name: "rex.socket",
@@ -471,15 +464,31 @@ describe("dream", () => {
 });
 
 describe("the agent-side adapter", () => {
-	test("unset, it is herdr, and no rex setting is read", () => {
-		const config = resolveConfig(undefined, { SOMA_REX_SESSION_ID: "not an id" }, HOME);
-		expect(config.agentAdapter).toBe("herdr");
+	test("unset, it is acp, alone or with a hangar session named", () => {
+		const config = resolveConfig(undefined, {}, HOME);
+		expect(config.agentAdapter).toBe("acp");
 		expect(config.rex).toBeUndefined();
+		expect(resolveConfig({ rex: { sessionId: "session:file" } }, {}, HOME)).toMatchObject({
+			agentAdapter: "acp",
+			rex: { sessionId: "session:file" },
+		});
 	});
-	test("tty needs no settings of its own", () => {
-		const config = resolveConfig({ agentAdapter: "tty" }, {}, HOME);
-		expect(config.agentAdapter).toBe("tty");
-		expect(config.rex).toBeUndefined();
+	test.each(["herdr", "tty"])("%s, which soma no longer has, is refused naming the field", (adapter) => {
+		const path = write(JSON.stringify({ agentAdapter: adapter }));
+		expect(() => loadConfig(path, {}, HOME)).toThrow(ConfigError);
+		expect(() => loadConfig(path, {}, HOME)).toThrow(
+			`${path}: agentAdapter: Invalid enum value. Expected 'rex' | 'acp', received '${adapter}'`,
+		);
+		expect(() => resolveConfig(undefined, { SOMA_AGENT_ADAPTER: adapter }, HOME)).toThrow(
+			`SOMA_AGENT_ADAPTER must be "rex" or "acp", got "${adapter}"`,
+		);
+	});
+	test("herdrSocket, which soma no longer reads, is refused naming the key", () => {
+		const path = write(JSON.stringify({ agentAdapter: "acp", herdrSocket: "/tmp/herdr.sock" }));
+		expect(() => loadConfig(path, {}, HOME)).toThrow(ConfigError);
+		expect(() => loadConfig(path, {}, HOME)).toThrow(
+			`${path}: herdrSocket: Unrecognized key(s) in object: 'herdrSocket'`,
+		);
 	});
 	test("acp needs no settings of its own, from the file or the environment", () => {
 		expect(resolveConfig({ agentAdapter: "acp" }, {}, HOME)).toMatchObject({ agentAdapter: "acp" });
@@ -505,11 +514,6 @@ describe("the agent-side adapter", () => {
 		expect(() => loadConfig(session, {}, HOME)).toThrow(`${session}: rex.sessionId: Expected a rex session id`);
 		const key = write(JSON.stringify({ agentAdapter: "acp", rex: { session: "session:hangar" } }));
 		expect(() => loadConfig(key, {}, HOME)).toThrow(`${key}: rex.session: Unrecognized key`);
-	});
-	test("a hangar session named under herdr or tty sets no rex settings", () => {
-		const rex = { sessionId: "session:hangar" };
-		expect(resolveConfig({ rex }, {}, HOME).rex).toBeUndefined();
-		expect(resolveConfig({ agentAdapter: "tty", rex }, {}, HOME).rex).toBeUndefined();
 	});
 	test("an unknown one in the file throws with the path and the field", () => {
 		const path = write(JSON.stringify({ agentAdapter: "tmux" }));
@@ -541,13 +545,12 @@ describe("the agent-side adapter", () => {
 		["a socket that is not a string", { socket: 7 }, "rex.socket: Expected string, received number"],
 		["an unknown key", { session: "session:hangar" }, "rex.session: Unrecognized key"],
 		["a block that is not an object", "session:hangar", "rex: Expected object, received string"],
-	])("a rex block with %s is ignored under herdr and names the field under rex", (_, rex, field) => {
-		const herdr = write(JSON.stringify({ agentAdapter: "herdr", rex }));
-		expect(loadConfig(herdr, {}, HOME).agentAdapter).toBe("herdr");
-		expect(loadConfig(write(JSON.stringify({ rex })), {}, HOME).rex).toBeUndefined();
-		const path = write(JSON.stringify({ agentAdapter: "rex", rex }));
-		expect(() => loadConfig(path, { SOMA_REX_SESSION_ID: "session:env" }, HOME)).toThrow(ConfigError);
-		expect(() => loadConfig(path, { SOMA_REX_SESSION_ID: "session:env" }, HOME)).toThrow(`${path}: ${field}`);
+	])("a rex block with %s names the field under rex, and under an unset adapter", (_, rex, field) => {
+		for (const file of [{ agentAdapter: "rex", rex }, { rex }]) {
+			const path = write(JSON.stringify(file));
+			expect(() => loadConfig(path, { SOMA_REX_SESSION_ID: "session:env" }, HOME)).toThrow(ConfigError);
+			expect(() => loadConfig(path, { SOMA_REX_SESSION_ID: "session:env" }, HOME)).toThrow(`${path}: ${field}`);
+		}
 	});
 	test("a session label in place of the session id throws", () => {
 		const path = write(JSON.stringify({ agentAdapter: "rex", rex: { sessionId: "fleet" } }));

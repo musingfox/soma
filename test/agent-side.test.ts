@@ -16,9 +16,7 @@ const dir = mkdtempSync(join(tmpdir(), "soma-agent-side-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
 
 const opened = (file: FileConfig) =>
-	openAgentPort(
-		resolveConfig({ db: join(dir, "soma.sqlite"), herdrSocket: join(dir, "no-herdr.sock"), ...file }, {}, "/home/me"),
-	);
+	openAgentPort(resolveConfig({ db: join(dir, "soma.sqlite"), ...file }, {}, "/home/me"));
 const hangar = { sessionId: "session:hangar", socket: join(dir, "no-rex.sock") };
 
 const context = BACKGROUND_CONTEXT;
@@ -125,16 +123,19 @@ test("acp alone hands nothing over, which the dispatch extension says for itself
 	expect(await agents.listForeign()).toEqual([]);
 });
 
-test.each([
-	["rex", { agentAdapter: "rex", rex: hangar }, "rex"],
-	["tty", { agentAdapter: "tty" }, "tty"],
-	["an unset adapter", {}, "herdr"],
-] as const)("%s says its jobs are not over ACP", async (_name, file, adapter) => {
-	expect(await opened(file).handover?.handOver("card-a")).toEqual({
+test("rex says its jobs are not over ACP", async () => {
+	expect(await opened({ agentAdapter: "rex", rex: hangar }).handover?.handOver("card-a")).toEqual({
 		handedOver: false,
 		refusal: "not_acp",
-		reason: `this soma runs its jobs on ${adapter}, not over ACP`,
+		reason: "this soma runs its jobs on rex, not over ACP",
 	});
+});
+
+test("an unset adapter runs its jobs over ACP, alone or with a hangar named", () => {
+	const alone = opened({});
+	expect(alone.handover).toBeUndefined();
+	expect(alone.dormant).toBe((alone.agents as unknown as { dormant: unknown }).dormant);
+	expect(opened({ rex: hangar }).settling).toBeDefined();
 });
 
 test("as main.ts opens it, with rex not there, a job left mid-handover is undecided and a job handed over fails the listing", async () => {

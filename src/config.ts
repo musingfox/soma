@@ -20,7 +20,7 @@ function canonicalLanguage(tag: string): string | undefined {
 }
 
 /** The agent-side adapters soma can dispatch through; the config picks one. */
-export const AGENT_ADAPTERS = ["herdr", "rex", "tty", "acp"] as const;
+export const AGENT_ADAPTERS = ["rex", "acp"] as const;
 export type AgentAdapter = (typeof AGENT_ADAPTERS)[number];
 
 /** The interfaces whose push policy the config sets. */
@@ -87,8 +87,7 @@ export interface RexConfig {
 	readonly label: string;
 }
 
-// Checked only when rex or acp is selected, so a herdr setup never trips over a rex block it does not use. rex takes a
-// session label of up to 128 characters.
+// rex takes a session label of up to 128 characters.
 const RexFileConfig = z
 	.object({ sessionId: z.string().min(1), socket: z.string().min(1), label: z.string().min(1).max(128) })
 	.partial()
@@ -96,7 +95,6 @@ const RexFileConfig = z
 
 const FileConfig = z
 	.object({
-		herdrSocket: z.string().min(1),
 		mcpConfig: z.string().min(1),
 		db: z.string().min(1),
 		deferSocket: z.string().min(1),
@@ -146,7 +144,6 @@ export type FileConfig = z.infer<typeof FileConfig>;
 
 export interface Config {
 	readonly agentAdapter: AgentAdapter;
-	readonly herdrSocket: string;
 	/**
 	 * Set when `agentAdapter` is rex, and when it is acp and a hangar session is named: then jobs run over ACP and one
 	 * the human asks to see is handed over to that hangar.
@@ -318,14 +315,11 @@ export function resolveConfig(file: FileConfig | undefined, env: Env, home: stri
 			AGENT_ADAPTERS.map((adapter) => `"${adapter}"`).join(" or "),
 		) ??
 		file?.agentAdapter ??
-		"herdr";
+		"acp";
 	const db = fromEnv("SOMA_DB") ?? file?.db ?? "soma.sqlite";
 	const dream = resolveDream(file?.dream, path);
 	return {
 		agentAdapter,
-		// The hangar session, never $HERDR_SOCKET_PATH: that names whichever session soma itself runs in.
-		herdrSocket:
-			fromEnv("SOMA_HERDR_SOCKET") ?? file?.herdrSocket ?? join(home, ".config/herdr/sessions/fleet/herdr.sock"),
 		// Outside the repo: each server's entry names where its own OAuth credentials live.
 		mcpConfig: fromEnv("SOMA_MCP_CONFIG") ?? file?.mcpConfig ?? join(home, ".config/soma/mcp.json"),
 		db,
@@ -440,7 +434,7 @@ function namesHangar(
 	return (fromEnv("SOMA_REX_SESSION_ID") ?? rex?.sessionId) !== undefined;
 }
 
-/** Read only when rex is selected, or named beside acp, so a herdr setup never trips over them. */
+/** Read only when rex is selected, or named beside acp, so acp with no hangar never trips over them. */
 function resolveRex(
 	file: FileConfig | undefined,
 	fromEnv: (name: string) => string | undefined,

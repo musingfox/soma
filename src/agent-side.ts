@@ -2,13 +2,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createAcpAgentPort } from "./adapters/acp/agent-port.ts";
 import { createHandoverAgentPort, noHandover } from "./adapters/handover/agent-port.ts";
-import { createHerdrAgentPort } from "./adapters/herdr/agent-port.ts";
-import { createHerdrClient } from "./adapters/herdr/client.ts";
 import { createRexAgentPort } from "./adapters/rex/agent-port.ts";
 import { createRexClient } from "./adapters/rex/client.ts";
 import { hangarFile } from "./adapters/rex/hangar-file.ts";
-import { createTtyAgentPort } from "./adapters/tty/agent-port.ts";
-import { spawnPty } from "./adapters/tty/pty.ts";
 import type { Config } from "./config.ts";
 import { dispatchExtension } from "./core/extensions/dispatch/index.ts";
 import type { AgentPort } from "./ports/agent.ts";
@@ -24,11 +20,10 @@ export function dispatchOver(
 
 /**
  * The one place the agent-side adapter is chosen, by the config's `agentAdapter`, with the agents it found dormant as it
- * was made, which only ACP has: rex and herdr host theirs past soma, and tty's end with it. ACP with a hangar named runs
- * its jobs on two sides, and is the one that can hand a job over; ACP without one hands over to nothing, which the
- * dispatch extension says for itself.
+ * was made, which only ACP has: rex hosts its own past soma. ACP with a hangar named runs its jobs on two sides, and is
+ * the one that can hand a job over; ACP without one hands over to nothing, which the dispatch extension says for itself.
  */
-export function openAgentPort({ agentAdapter, herdrSocket, rex, hangarCap, deferSocket, db }: Config): {
+export function openAgentPort({ agentAdapter, rex, hangarCap, deferSocket, db }: Config): {
 	agents: AgentPort;
 	dormant: () => Promise<readonly string[]>;
 	handover?: AgentHandover;
@@ -54,24 +49,12 @@ export function openAgentPort({ agentAdapter, herdrSocket, rex, hangarCap, defer
 		if (rex === undefined) throw new Error("agentAdapter is rex but the config holds no rex settings");
 		return { agents: rexPort(rex), dormant: none, handover: notAcp };
 	}
-	if (agentAdapter === "acp") {
-		const onError = (error: Error) => console.error("[soma] acp:", error.message);
-		// Next to the db, as the defer socket is: one soma per db, so prod and a dev instance keep their own. The port lists
-		// the agents of the last soma it finds there dormant, and starts none until a prompt needs one.
-		const sessionsFile = resolve(`${db}.acp-sessions.json`);
-		const acp = createAcpAgentPort({ env: process.env, vars: env, path, sessionsFile, onError, ...cap });
-		if (rex === undefined) return { agents: acp, dormant: acp.dormant };
-		const both = createHandoverAgentPort({ from: acp, to: rexPort(rex), onError });
-		return { agents: both, dormant: both.dormant, handover: both, settling: both };
-	}
-	if (agentAdapter === "tty") {
-		const onError = (error: Error) => console.error("[soma] tty:", error.message);
-		const agents = createTtyAgentPort({ spawn: spawnPty, env: process.env, onError, ...cap });
-		return { agents, dormant: none, handover: notAcp };
-	}
-	return {
-		agents: createHerdrAgentPort({ client: createHerdrClient({ socketPath: herdrSocket }), ...cap }),
-		dormant: none,
-		handover: notAcp,
-	};
+	const onError = (error: Error) => console.error("[soma] acp:", error.message);
+	// Next to the db, as the defer socket is: one soma per db, so prod and a dev instance keep their own. The port lists
+	// the agents of the last soma it finds there dormant, and starts none until a prompt needs one.
+	const sessionsFile = resolve(`${db}.acp-sessions.json`);
+	const acp = createAcpAgentPort({ env: process.env, vars: env, path, sessionsFile, onError, ...cap });
+	if (rex === undefined) return { agents: acp, dormant: acp.dormant };
+	const both = createHandoverAgentPort({ from: acp, to: rexPort(rex), onError });
+	return { agents: both, dormant: both.dormant, handover: both, settling: both };
 }

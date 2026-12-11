@@ -924,6 +924,9 @@ test("serve mode: a page with the login and the origin talks over the socket, an
 test("serve mode: closing completes while a page is open, and pings drop a page that does not answer", async () => {
 	const { server } = await serveBehind(new FakeHumanPort(), 20);
 	const page = new WsClient(`ws://${HOST}:${server.port}/socket`, { headers: SERVED });
+	// Listened for from the start: a stall of 20 ms on a loaded machine leaves a pong unread at the next ping, and that
+	// drops the page before close() runs.
+	const left = new Promise((resolve) => page.once("close", resolve));
 	await new Promise((resolve, reject) => {
 		page.once("open", resolve);
 		page.once("error", reject);
@@ -931,7 +934,6 @@ test("serve mode: closing completes while a page is open, and pings drop a page 
 	const pings: number[] = [];
 	page.on("ping", () => pings.push(Date.now()));
 	await vi.waitFor(() => expect(pings.length).toBeGreaterThan(0));
-	const left = new Promise((resolve) => page.once("close", resolve));
 	await server.close();
 	await left;
 });

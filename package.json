@@ -32,7 +32,8 @@
 		"smoke:memory": "node smoke/memory.ts",
 		"smoke:inspect": "node smoke/inspect.ts",
 		"smoke:signals": "node smoke/signals.ts",
-		"smoke:reflection": "node smoke/reflection.ts"
+		"smoke:reflection": "node smoke/reflection.ts",
+		"smoke:obsidian-card": "node smoke/obsidian-card.ts"
 	},
 	"dependencies": {
 		"@agentclientprotocol/claude-agent-acp": "0.113.0",

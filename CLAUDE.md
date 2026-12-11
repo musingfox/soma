@@ -24,4 +24,4 @@ Without `SOMA_CONFIG`, soma reads prod's config; while prod is up that run fails
 ## Tests
 
 - Smoke scripts (`npm run smoke:*`) talk to a real rex or run a real claude over ACP. prod's hangar is the rex session `soma-hangar` (`rex.sessionId` in prod's config); never point a smoke at it. The rex smokes make their own `soma-smoke-<random>` session.
-- `.githooks/pre-commit` runs `npm run lint` and `npm test` (about 30 s); `.githooks/commit-msg` enforces Conventional Commits.
+- `.githooks/pre-commit` runs `npm run lint` and `npm test` (about 85 s on an idle machine, the time `test/defer-handoff.test.ts` takes alone); `.githooks/commit-msg` enforces Conventional Commits.

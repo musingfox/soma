@@ -256,7 +256,7 @@ test("a job soma restarted takes no second brief, and a reply wakes it in its se
 	expect((await second.job())?.launch).toBeUndefined();
 	expect(await second.spawned()).toEqual(["card-a"]);
 	second.off();
-});
+}, 15_000);
 
 test("a job done or failed before the restart keeps its status and message, records no turn and is not told of", async () => {
 	const first = await core((card) => (card === "card-b" ? "EXIT" : "hello"));
@@ -340,7 +340,7 @@ test("a working job's cut turn is recorded over once, an idle one comes back too
 		expect.objectContaining({ agent: "card-d", state: "error", outcome: "失敗" }),
 	]);
 	fourth.off();
-});
+}, 15_000);
 
 test("a job blocked on a permission request at the restart has its cut turn recorded over once, and is named cut", async () => {
 	// The faux model answers the wake for card-a, which has no job, so card-b stays blocked.

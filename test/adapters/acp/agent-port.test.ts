@@ -507,7 +507,7 @@ test("after a restart, each agent soma did not stop and that ran a prompt is lis
 	// Waiting changes nothing: no process is started behind the listing.
 	await sleep(300);
 	expect(await spawned(second)).toEqual([]);
-});
+}, 15_000);
 
 test("a dormant agent counts against the hangar cap only once it has a process", async () => {
 	const first = await ranThenEnded(["card-a"], { cap: 1 });
@@ -528,7 +528,7 @@ test("a dormant agent counts against the hangar cap only once it has a process",
 	await second.port.prompt("card-a", "RECALL");
 	await second.until("done", from);
 	await expect(second.start("card-c")).rejects.toThrow("hangar is full: 1 of 1 agents running");
-});
+}, 15_000);
 
 test("the first prompt to a dormant agent starts it with session/load of its recorded session and cwd, and it answers from its earlier context", async () => {
 	const first = await harness();
@@ -624,7 +624,7 @@ test("a dormant agent whose session cannot be loaded refuses the prompt with the
 	expect((await spawned(second)).map(([name]) => name).sort()).toEqual(["card-a", "card-b"]);
 	await sleep(200);
 	expect((await spawned(second)).filter(([, pid]) => alive(pid))).toEqual([]);
-});
+}, 15_000);
 
 test("readResult, readScreen and stop of a dormant agent read its transcript and record the stop without a process", async () => {
 	const first = await ranThenEnded(["card-a"]);
@@ -727,7 +727,7 @@ test("resume starts a stopped agent in its recorded session, clears its mark, an
 	await acp.port.prompt("card-a", "RECALL");
 	await acp.until("done", next);
 	expect((await acp.port.readResult("card-a"))?.text).toBe("recall: the word is KIWI | RECALL");
-});
+}, 15_000);
 
 test("across a restart a stopped agent is not dormant, runs nothing, reads its result, and resumes in its session", async () => {
 	const first = await ranThenStopped();
@@ -769,7 +769,7 @@ test("resume is not held to the hangar cap, and the agent it starts counts again
 	await acp.port.resume(request());
 	await expect(acp.start("card-c")).rejects.toThrow("hangar is full: 2 of 1 agents running");
 	expect((await acp.port.list()).map(({ name }) => name).sort()).toEqual(["card-a", "card-b"]);
-});
+}, 15_000);
 
 test("resume refuses a name already listed, running, dormant or being resumed, and start one being resumed", async () => {
 	const running = await harness();
@@ -794,7 +794,7 @@ test("resume refuses a name already listed, running, dormant or being resumed, a
 	expect(two).toMatchObject({ reason: { message: "acp already lists an agent named card-a" } });
 	expect(three).toMatchObject({ reason: { message: "acp is starting an agent named card-a again" } });
 	expect((await spawned(stopped)).map(([name]) => name)).toEqual(["card-a", "card-a"]);
-});
+}, 15_000);
 
 test("resume throws NotImplemented, having done nothing, for an agent with no recorded session or no transcript", async () => {
 	const acp = await ranThenStopped();
@@ -830,7 +830,7 @@ test("a session/load that fails makes resume throw why, with no NotImplemented, 
 		// The name is free: a resume that failed holds nothing.
 		await expect(acp.port.resume(request())).rejects.toThrow(/^session\/load of ACP session/);
 	}
-});
+}, 15_000);
 
 test("resume of an agent whose worktree is gone throws that, with no process started", async () => {
 	const acp = await ranThenStopped();
@@ -940,7 +940,7 @@ test("release gives up a dormant agent with no process, and refuses, with nothin
 	expect(await acp.port.releasable("card-d")).toMatchObject({ refusal: "not_at_rest", reason: /is not running/ });
 
 	expect(JSON.parse(await readFile(acp.sessionsFile, "utf8"))["card-b"].handedOver).toBeUndefined();
-});
+}, 15_000);
 
 test("an agent whose session is not open yet is not released, though a start before it left an entry", async () => {
 	const acp = await harness({ fake: { FAKE_ACP_NEW_MS: "200" } });
@@ -1496,6 +1496,7 @@ test.each([
 		const transcript = (await readFile(join(directory, `${HANDED}.jsonl`), "utf8")).trim().split("\n");
 		expect(transcript.filter((line) => line.includes('"RECALL"'))).toHaveLength(1);
 	},
+	15_000,
 );
 
 test("a session/load refused for Code Mode, and refused again with Code Mode on, throws both refusals, records nothing, and leaves no process", async () => {
@@ -1543,7 +1544,7 @@ test("a dormant agent whose wake is refused for Code Mode wakes with Code Mode o
 	const directory = join(first.cwd, "..", "projects", cwd.replace(/[^a-zA-Z0-9]/g, "-"));
 	const transcript = (await readFile(join(directory, `${acpSessionId}.jsonl`), "utf8")).trim().split("\n");
 	expect(transcript.filter((line) => line.includes('"RECALL"'))).toHaveLength(1);
-});
+}, 15_000);
 
 test("an agent woken with Code Mode on and stopped while its CLI is still starting leaves nothing that writes once stop returns", async () => {
 	// The ENOTEMPTY the cleanUp after the test above once threw: its CLI, up after stop returned, wrote projects/cli

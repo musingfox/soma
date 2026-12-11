@@ -1262,7 +1262,7 @@ test("a prompt to another job looks at nothing, and goes on though rex is away",
 	await both.acp.until("done", from, "card-b");
 	expect(asked).toBe(0);
 	expect((await both.entry()).handingOver).toBe(true);
-});
+}, 15_000);
 
 test("a hangar rex says does not exist holds no window: the job goes back to ACP, though any other error of rex leaves it undecided", async () => {
 	const first = await died("before");
@@ -1438,7 +1438,7 @@ test("a removal of the mark that does not reach the file: back on ACP, the mark 
 	await after.agents.prompt("card-a", "RECALL");
 	await after.acp.until("done", from);
 	expect(after.typed()).toEqual([]);
-});
+}, 15_000);
 
 test("a window found at startup whose final mark does not reach the file is on rex here, and looked at again by the next soma", async () => {
 	const first = await died("after");

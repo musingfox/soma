@@ -23,7 +23,7 @@ import { deferCancelled } from "../../domain/defer.ts";
 import { type Decision, type Job, jobQuestions, leftUndecided, type Wake } from "../../domain/dispatch.ts";
 import { composeLaunchPrompt, composeTicketPrompt } from "../../domain/launch-prompt.ts";
 import { cutInWindow, cutSentence, HANDOVER_CUT, turning } from "../../domain/reconcile.ts";
-import { clip } from "../../domain/report.ts";
+import { clip, screenBlock } from "../../domain/report.ts";
 import { homeOf, homeOfCall } from "../../home.ts";
 import { FORWARDED, failureContent, failureReason, noticeEntry } from "../../notice.ts";
 import { Questions } from "../ask/index.ts";
@@ -217,7 +217,7 @@ async function escalateUndecided(
 		...current,
 		decisions: [...current.decisions, decide(current, { action: "escalated", reason: LEFT_UNDECIDED })],
 	};
-	const screen = current.status.msg ? `\n${clip(current.status.msg)}` : "";
+	const screen = current.status.msg ? `\n${screenBlock(clip(current.status.msg))}` : "";
 	const model = failure === undefined ? "soma 的模型沒有決定" : `soma 的模型這一輪失敗（${failure}），沒有決定`;
 	const content = `agent ${current.agent}（卡片 ${current.card}）卡在提示上，kind=${current.status.kind}，${model}，要你決定。${screen}`;
 	await tx.appendEntry(conversationId, noticeEntry("question", "action", content, promptChoices(current)));

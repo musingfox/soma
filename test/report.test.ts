@@ -1,6 +1,15 @@
+import { marked } from "marked";
 import { expect, test } from "vitest";
 import { HUMAN_CHOSEN } from "../src/core/domain/dispatch.ts";
-import { digestPrompt, outcomeOf, resultNotice, TOUCHED_MS, urgent, withCardLines } from "../src/core/domain/report.ts";
+import {
+	digestPrompt,
+	outcomeOf,
+	resultNotice,
+	screenBlock,
+	TOUCHED_MS,
+	urgent,
+	withCardLines,
+} from "../src/core/domain/report.ts";
 
 test.each([
 	["結果：完成\n\n三個驗收項目都通過。", "完成"],
@@ -113,4 +122,18 @@ test("a hand-off job's 完成 is told at once, untouched; its reply with no resu
 	expect(urgent("完成", job, now)).toBe(true);
 	expect(urgent("未知", job, now)).toBe(false);
 	expect(urgent("完成", { decisions: [] }, now)).toBe(false);
+});
+
+test.each([
+	[
+		"dashed rules around a command",
+		`Bash command\n${"-".repeat(40)}\nset -e; rm -rf /tmp/x\n  cd /repo | tar -x\n${"-".repeat(40)}\n1. Yes\n2. No`,
+	],
+	["a table row and a heading", "| a | b |\n|---|---|\n# not a heading\n* not a list"],
+	["a fence of its own", "run this:\n```\nls\n```\nand ````four"],
+])("a screen in a notice is one code block holding its text as it was (%s)", (_name, screen) => {
+	const tokens = marked.lexer(`要你決定：agent 卡住了。\n畫面：\n${screenBlock(screen)}`);
+
+	expect(tokens.map((token) => token.type)).toEqual(["paragraph", "code"]);
+	expect(tokens[1]).toMatchObject({ type: "code", text: screen });
 });

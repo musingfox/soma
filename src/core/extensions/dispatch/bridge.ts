@@ -15,7 +15,7 @@ import {
 	turning,
 	unfinished,
 } from "../../domain/reconcile.ts";
-import { clip, resultNotice, urgent } from "../../domain/report.ts";
+import { clip, resultNotice, screenBlock, urgent } from "../../domain/report.ts";
 import { dispatchSignal, reblockSignal } from "../../domain/signal.ts";
 import { noticeEntry } from "../../notice.ts";
 import { askForJob } from "../ask/index.ts";
@@ -140,7 +140,7 @@ export function eventBridge(conversation: Conversation, agents: AgentPort, conte
 					reason: "kind=auth 一律轉給人，事件橋沒有叫醒模型",
 				};
 				doc.jobs[index] = { ...written, decisions: [...kept.decisions, decision] };
-				const msg = event.status.msg ? `\n${event.status.msg}` : "";
+				const msg = event.status.msg ? `\n${screenBlock(event.status.msg)}` : "";
 				await tx.appendEntry(
 					conversation.id,
 					noticeEntry(

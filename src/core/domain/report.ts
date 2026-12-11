@@ -63,6 +63,17 @@ const RESULT_LIMIT = 600;
 export const clip = (result: string) => (result.length > RESULT_LIMIT ? `${result.slice(0, RESULT_LIMIT)}…` : result);
 
 /**
+ * A terminal screen's text as a fenced code block, for a notice. The interfaces show a notice as markdown, where a
+ * screen's lines would run together as one paragraph and its dashed rules read as headings or table rows. The fence is
+ * longer than any run of backticks on the screen, so nothing there closes it.
+ */
+export function screenBlock(screen: string): string {
+	const longest = Math.max(0, ...[...screen.matchAll(/`+/g)].map(([run]) => run.length));
+	const fence = "`".repeat(Math.max(3, longest + 1));
+	return `${fence}\n${screen}\n${fence}`;
+}
+
+/**
  * The notice of a turn told to the human at once. It carries the worker's own reply, result line first, so they can
  * answer it directly; an urgent turn always has one, since its outcome was read off it.
  */

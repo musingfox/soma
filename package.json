@@ -28,6 +28,7 @@
 		"smoke:digest": "node smoke/digest.ts",
 		"smoke:telegram-outage": "node smoke/telegram-outage.ts",
 		"smoke:telegram-multipart-recovery": "node smoke/telegram-multipart-recovery.ts",
+		"smoke:telegram-redelivery": "node smoke/telegram-redelivery.ts",
 		"smoke:memory": "node smoke/memory.ts",
 		"smoke:inspect": "node smoke/inspect.ts",
 		"smoke:signals": "node smoke/signals.ts",

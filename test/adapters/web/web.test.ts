@@ -752,17 +752,22 @@ test("closing the server completes while a page stays open and answers nothing",
 
 test("a page that stops answering pings is closed and unsubscribed; one that answers stays", async () => {
 	const { human, subscribers } = countingHuman();
-	const { server } = await serve(human, 50);
+	// An event-loop stall longer than the interval leaves a pong unread at the next ping and drops the page that answers
+	// too: on a loaded machine this file's stalls reach 137 ms.
+	const { server } = await serve(human, 250);
 	const url = `ws://${HOST}:${server.port}/socket`;
 	const answering = new WsClient(url);
+	const pings: number[] = [];
+	answering.on("ping", () => pings.push(Date.now()));
 	const silent = new WsClient(url, { autoPong: false });
 	const silentClosed = new Promise((resolve) => silent.once("close", resolve));
 	await Promise.all([answering, silent].map((client) => new Promise((resolve) => client.once("open", resolve))));
 	expect(subscribers.live).toBe(2);
 	await silentClosed;
 	await vi.waitFor(() => expect(subscribers.live).toBe(1));
-	// Several more intervals on: the page that answers is still there.
-	await new Promise((resolve) => setTimeout(resolve, 300));
+	// Three more pings on: the page that answers is still there.
+	const seen = pings.length;
+	await vi.waitFor(() => expect(pings.length).toBeGreaterThanOrEqual(seen + 3), { timeout: 2_000 });
 	expect(answering.readyState).toBe(WsClient.OPEN);
 	expect(subscribers.live).toBe(1);
 	answering.close();

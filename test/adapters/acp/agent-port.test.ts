@@ -622,8 +622,10 @@ test("a dormant agent whose session cannot be loaded refuses the prompt with the
 		["card-c", "error"],
 	]);
 	expect((await spawned(second)).map(([name]) => name).sort()).toEqual(["card-a", "card-b"]);
-	await sleep(200);
-	expect((await spawned(second)).filter(([, pid]) => alive(pid))).toEqual([]);
+	// Killed without waiting for the exit, which a loaded machine may take a while to deliver.
+	const left = async () => (await spawned(second)).filter(([, pid]) => alive(pid));
+	for (const deadline = Date.now() + 5_000; (await left()).length > 0 && Date.now() < deadline; ) await sleep(10);
+	expect(await left()).toEqual([]);
 }, 15_000);
 
 test("readResult, readScreen and stop of a dormant agent read its transcript and record the stop without a process", async () => {

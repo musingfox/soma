@@ -9,7 +9,6 @@ import type { TelegramConfig } from "./adapters/telegram/index.ts";
 import { SERVE_HOST, type WebConfig } from "./adapters/web/index.ts";
 import { POLICIES, type PolicyTable, PRESETS } from "./core/domain/push.ts";
 import { MESSAGE_CLASSES } from "./ports/human.ts";
-import { zod3Wording } from "./zod-wording.ts";
 
 /** The canonical form of a BCP 47 language tag, or undefined when it is not one. */
 function canonicalLanguage(tag: string): string | undefined {
@@ -242,7 +241,7 @@ export function serveOrigin(value: string): string | undefined {
 
 /** `value` parsed, else a ConfigError naming the config path and each field at fault, under `prefix`. */
 function parseOrThrow<T>(schema: z.ZodType<T>, value: unknown, path: string, prefix: readonly string[] = []): T {
-	const parsed = schema.safeParse(value, { error: zod3Wording });
+	const parsed = schema.safeParse(value);
 	if (parsed.success) return parsed.data;
 	const issues = parsed.error.issues.map((issue) => {
 		const at = [...prefix, ...issue.path];

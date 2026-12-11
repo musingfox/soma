@@ -2,7 +2,6 @@
 // API revision 7, then requests matched to responses by id and events pushed in between.
 import { join } from "node:path";
 import type { ZodType } from "zod";
-import { zod3Wording } from "../../zod-wording.ts";
 import {
 	API_REVISION,
 	AttachResultSchema,
@@ -152,7 +151,7 @@ export function createRexClient(options: RexClientOptions): RexClient {
 		const timer = setTimeout(() => failed(new RexTransportError("rex sent no welcome")), HELLO_TIMEOUT_MS);
 		try {
 			ws.send(JSON.stringify({ type: "hello", api_revision: API_REVISION, client: { kind: "agent", name: "soma" } }));
-			const parsed = WelcomeSchema.safeParse(await welcome, { error: zod3Wording });
+			const parsed = WelcomeSchema.safeParse(await welcome);
 			if (!parsed.success) throw new RexTransportError(`rex sent no welcome: ${parsed.error.message}`);
 			if (parsed.data.api_revision !== API_REVISION) {
 				throw new RexTransportError(`rex speaks API revision ${parsed.data.api_revision}, soma needs ${API_REVISION}`);
@@ -183,7 +182,7 @@ export function createRexClient(options: RexClientOptions): RexClient {
 	function receive(conn: Connection, message: unknown): void {
 		const type = (message as { type?: unknown } | null)?.type;
 		if (type === "response") {
-			const parsed = ResponseSchema.safeParse(message, { error: zod3Wording });
+			const parsed = ResponseSchema.safeParse(message);
 			if (!parsed.success) {
 				onError(new Error(`rex sent a malformed response: ${parsed.error.message}`));
 				return;
@@ -201,7 +200,7 @@ export function createRexClient(options: RexClientOptions): RexClient {
 		if (type !== "event") return;
 		const event = EventSchema.safeParse(message);
 		if (!event.success || event.data.payload.type !== "session_event") return;
-		const inner = SessionEventSchema.safeParse(event.data.payload.payload, { error: zod3Wording });
+		const inner = SessionEventSchema.safeParse(event.data.payload.payload);
 		if (!inner.success) {
 			onError(new Error(`rex sent a malformed session event: ${inner.error.message}`));
 			return;
@@ -251,7 +250,7 @@ export function createRexClient(options: RexClientOptions): RexClient {
 	async function attachOn(conn: Connection, sessionId: string): Promise<void> {
 		if (conn.attached.has(sessionId)) return;
 		const result = await send(conn, "session.attach", { session_id: sessionId });
-		AttachResultSchema.parse(result, { error: zod3Wording });
+		AttachResultSchema.parse(result);
 		conn.attached.add(sessionId);
 	}
 
@@ -268,7 +267,7 @@ export function createRexClient(options: RexClientOptions): RexClient {
 		async call<T>(method: string, payload: unknown, schema: ZodType<T>, options?: CallOptions): Promise<T> {
 			const conn = await ensure();
 			await options?.sending?.();
-			return schema.parse(await send(conn, method, payload), { error: zod3Wording });
+			return schema.parse(await send(conn, method, payload));
 		},
 
 		async attach(sessionId: string): Promise<void> {

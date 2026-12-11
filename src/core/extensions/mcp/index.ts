@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from "node:fs";
 import { defineExtension, defineTool, type Extension } from "@earendil-works/pi-durable";
 import { McpClient, StdioTransport, toLlmContent } from "@earendil-works/pi-mcp";
 import { z } from "zod";
-import { zod3Wording } from "../../../zod-wording.ts";
 
 const StdioServer = z.object({
 	command: z.string(),
@@ -15,9 +14,7 @@ const McpConfig = z.object({ servers: z.record(z.string(), StdioServer) });
 
 /** `{ "servers": { "<name>": { "command", "args", "env" } } }`; a missing file means no MCP servers. */
 export function loadMcpConfig(path: string): Record<string, StdioServer> {
-	return existsSync(path)
-		? McpConfig.parse(JSON.parse(readFileSync(path, "utf8")), { error: zod3Wording }).servers
-		: {};
+	return existsSync(path) ? McpConfig.parse(JSON.parse(readFileSync(path, "utf8"))).servers : {};
 }
 
 export async function connectStdio(server: StdioServer): Promise<McpClient> {

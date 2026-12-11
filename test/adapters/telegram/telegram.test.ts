@@ -752,8 +752,8 @@ test("a getUpdates answer of an unexpected shape is reported once per attempt, a
 	await vi.waitFor(() => expect(human.inputs.map((input) => input.content)).toEqual(["你好"]));
 	expect(human.inputs[0]?.requestId).toBe(`telegram:${message.message_id}`);
 	expect(onError.mock.calls.map(([error]) => (error as Error).message)).toEqual([
-		"getUpdates: the response (200) has an unexpected shape: ok: Invalid discriminator value. Expected true | false",
-		"getUpdates: the result has an unexpected shape: (root): Expected array, received object",
+		"getUpdates: the response (200) has an unexpected shape: ok: Invalid discriminator value. Expected 'true' | 'false'",
+		"getUpdates: the result has an unexpected shape: (root): Invalid input: expected array, received object",
 		expect.stringMatching(/^getUpdates: the response \(200\) is not JSON: /),
 	]);
 });
@@ -780,7 +780,8 @@ test("an ok answer without a result has the shape of a response, and to getUpdat
 
 	await vi.waitFor(() => expect(onError).toHaveBeenCalled());
 	expect(onError.mock.calls[0]?.[0]).toMatchObject({
-		message: "getUpdates: the result has an unexpected shape: (root): Required",
+		message:
+			"getUpdates: the result has an unexpected shape: (root): Invalid input: expected array, received undefined",
 	});
 });
 
@@ -984,7 +985,7 @@ test("a getUpdates result that is not a list counts as a failed poll", async () 
 	await vi.waitFor(() => expect(alert).toHaveBeenCalledOnce());
 	expect(onError).toHaveBeenCalledWith(
 		expect.objectContaining({
-			message: "getUpdates: the result has an unexpected shape: (root): Expected array, received object",
+			message: "getUpdates: the result has an unexpected shape: (root): Invalid input: expected array, received object",
 		}),
 	);
 });
@@ -1003,7 +1004,7 @@ test("an update that does not parse is reported and skipped, the rest of its bat
 	expect(onError).toHaveBeenCalledOnce();
 	expect(onError).toHaveBeenCalledWith(
 		expect.objectContaining({
-			message: `getUpdates: update ${bad.update_id} skipped, unexpected shape: message.message_id: Expected number, received string`,
+			message: `getUpdates: update ${bad.update_id} skipped, unexpected shape: message.message_id: Invalid input: expected number, received string`,
 		}),
 	);
 });

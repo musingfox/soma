@@ -3,7 +3,6 @@ import { Writable } from "node:stream";
 import { expect, test } from "vitest";
 import { z } from "zod";
 import { installErrorPrinting } from "../src/error-printing.ts";
-import { zod3Wording } from "../src/zod-wording.ts";
 
 /** A console whose error output is kept, with soma's error printing in place. */
 function capture() {
@@ -26,7 +25,7 @@ test("a ZodError prints as its issues, each naming its path, and its stack frame
 	// Thrown by parse: zod 4 leaves the stack of a safeParse error without frames.
 	const thrown = (() => {
 		try {
-			Update.parse({ update_id: 1, message: { chat: { id: "42" } } }, { error: zod3Wording });
+			Update.parse({ update_id: 1, message: { chat: { id: "42" } } });
 		} catch (error) {
 			return error;
 		}
@@ -38,26 +37,26 @@ test("a ZodError prints as its issues, each naming its path, and its stack frame
 	const lines = output().split("\n");
 	expect(lines.slice(0, 2)).toEqual([
 		"[soma] telegram: ZodError: 1 issue",
-		"  message.chat.id: Expected number, received string",
+		"  message.chat.id: Invalid input: expected number, received string",
 	]);
 	expect(lines[2]).toMatch(/^ {4}at /);
 });
 
 test("a ZodError as an error's cause prints as its issues too", () => {
 	const { target, output } = capture();
-	const failed = Update.safeParse({ message: { chat: { id: 42 } } }, { error: zod3Wording });
+	const failed = Update.safeParse({ message: { chat: { id: 42 } } });
 	if (failed.success) throw new Error("expected the update not to parse");
 
 	expect(() => target.error("[soma] telegram:", new Error("getUpdates", { cause: failed.error }))).not.toThrow();
 
-	expect(output()).toMatch(/\[cause\]: ZodError: 1 issue\n +update_id: Required\n/);
+	expect(output()).toMatch(
+		/\[cause\]: ZodError: 1 issue\n +update_id: Invalid input: expected number, received undefined\n/,
+	);
 });
 
 test("a union's failing branches are listed under it", () => {
 	const { target, output } = capture();
-	const failed = z
-		.union([z.object({ ok: z.literal(true) }), z.object({ ok: z.literal(false) })])
-		.safeParse({ ok: 1 }, { error: zod3Wording });
+	const failed = z.union([z.object({ ok: z.literal(true) }), z.object({ ok: z.literal(false) })]).safeParse({ ok: 1 });
 	if (failed.success) throw new Error("expected the response not to parse");
 
 	target.error(failed.error);
@@ -66,9 +65,9 @@ test("a union's failing branches are listed under it", () => {
 		"ZodError: 1 issue",
 		"  (root): Invalid input",
 		"    branch 1:",
-		"      ok: Invalid literal value, expected true",
+		"      ok: Invalid input: expected true",
 		"    branch 2:",
-		"      ok: Invalid literal value, expected false",
+		"      ok: Invalid input: expected false",
 	]);
 });
 

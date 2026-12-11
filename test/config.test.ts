@@ -418,7 +418,9 @@ describe("the config file", () => {
 	test("a field of the wrong type throws with the path and the field", () => {
 		const path = write(JSON.stringify({ hangarCap: "4", telegram: { chatId: "me" } }));
 		expect(() => loadConfig(path, {}, HOME)).toThrow(path);
-		expect(() => loadConfig(path, {}, HOME)).toThrow(/hangarCap: Expected number.*telegram\.chatId: Expected number/);
+		expect(() => loadConfig(path, {}, HOME)).toThrow(
+			/hangarCap: Invalid input: expected number.*telegram\.chatId: Invalid input: expected number/,
+		);
 	});
 	test.each([0, -1, 1.5, "100000"])("a compactAt of %j throws with the path and the field", (compactAt) => {
 		const path = write(JSON.stringify({ compactAt }));
@@ -430,7 +432,7 @@ describe("the config file", () => {
 		expect(loadConfig(big, {}, HOME)).toMatchObject({ hangarCap: 2 ** 60, compactAt: 2 ** 60 });
 		const path = write(JSON.stringify({ compactAt: -1.5 }));
 		expect(() => loadConfig(path, {}, HOME)).toThrow(
-			`${path}: compactAt: Expected integer, received float; compactAt: Number must be greater than 0`,
+			`${path}: compactAt: Expected integer, received float; compactAt: Too small: expected number to be >0`,
 		);
 	});
 	test("telegram.apiBase is any value that parses as a URL, kept as written", () => {
@@ -491,7 +493,7 @@ describe("the agent-side adapter", () => {
 		const path = write(JSON.stringify({ agentAdapter: adapter }));
 		expect(() => loadConfig(path, {}, HOME)).toThrow(ConfigError);
 		expect(() => loadConfig(path, {}, HOME)).toThrow(
-			`${path}: agentAdapter: Invalid enum value. Expected 'rex' | 'acp', received '${adapter}'`,
+			`${path}: agentAdapter: Invalid option: expected one of "rex"|"acp"`,
 		);
 		expect(() => resolveConfig(undefined, { SOMA_AGENT_ADAPTER: adapter }, HOME)).toThrow(
 			`SOMA_AGENT_ADAPTER must be "rex" or "acp", got "${adapter}"`,
@@ -500,9 +502,7 @@ describe("the agent-side adapter", () => {
 	test("herdrSocket, which soma no longer reads, is refused naming the key", () => {
 		const path = write(JSON.stringify({ agentAdapter: "acp", herdrSocket: "/tmp/herdr.sock" }));
 		expect(() => loadConfig(path, {}, HOME)).toThrow(ConfigError);
-		expect(() => loadConfig(path, {}, HOME)).toThrow(
-			`${path}: herdrSocket: Unrecognized key(s) in object: 'herdrSocket'`,
-		);
+		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: herdrSocket: Unrecognized key: "herdrSocket"`);
 	});
 	test("acp needs no settings of its own, from the file or the environment", () => {
 		expect(resolveConfig({ agentAdapter: "acp" }, {}, HOME)).toMatchObject({ agentAdapter: "acp" });
@@ -532,7 +532,7 @@ describe("the agent-side adapter", () => {
 	test("an unknown one in the file throws with the path and the field", () => {
 		const path = write(JSON.stringify({ agentAdapter: "tmux" }));
 		expect(() => loadConfig(path, {}, HOME)).toThrow(ConfigError);
-		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: agentAdapter: Invalid enum value`);
+		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: agentAdapter: Invalid option`);
 	});
 	test("rex without the hangar's session id throws with the path and the field", () => {
 		const path = write(JSON.stringify({ agentAdapter: "rex", rex: { socket: "/tmp/rex.sock" } }));
@@ -555,10 +555,10 @@ describe("the agent-side adapter", () => {
 		expect(() => resolveConfig(undefined, { SOMA_AGENT_ADAPTER: "rex" }, HOME)).toThrow(ConfigError);
 	});
 	test.each([
-		["an empty session id", { sessionId: "" }, "rex.sessionId: String must contain at least 1 character(s)"],
-		["a socket that is not a string", { socket: 7 }, "rex.socket: Expected string, received number"],
+		["an empty session id", { sessionId: "" }, "rex.sessionId: Too small: expected string to have >=1 characters"],
+		["a socket that is not a string", { socket: 7 }, "rex.socket: Invalid input: expected string, received number"],
 		["an unknown key", { session: "session:hangar" }, "rex.session: Unrecognized key"],
-		["a block that is not an object", "session:hangar", "rex: Expected object, received string"],
+		["a block that is not an object", "session:hangar", "rex: Invalid input: expected object, received string"],
 	])("a rex block with %s names the field under rex, and under an unset adapter", (_, rex, field) => {
 		for (const file of [{ agentAdapter: "rex", rex }, { rex }]) {
 			const path = write(JSON.stringify(file));
@@ -657,13 +657,13 @@ describe("push policies", () => {
 			{ terminal: { action: "loud", outcome: "ring", ambient: "log" } },
 			'push.terminal.action: Unknown policy "loud"; expected "ring", "quiet", "hold", "log"',
 		],
-		[{ summary: { idleMinutes: 0 } }, "push.summary.idleMinutes: Number must be greater than 0"],
-		[{ summary: { idleMinutes: "30" } }, "push.summary.idleMinutes: Expected number"],
+		[{ summary: { idleMinutes: 0 } }, "push.summary.idleMinutes: Too small: expected number to be >0"],
+		[{ summary: { idleMinutes: "30" } }, "push.summary.idleMinutes: Invalid input: expected number"],
 		[{ summary: { at: "08:00" } }, "push.summary.at: Unrecognized key"],
-		[{ summary: 30 }, "push.summary: Expected object"],
+		[{ summary: 30 }, "push.summary: Invalid input: expected object"],
 		[{ terminal: { action: "ring", outcome: "ring" } }, "push.terminal.ambient: Required: a table sets"],
 		[{ terminal: { ...INSTANT, urgent: "ring" } }, "push.terminal.urgent: Unrecognized key"],
-		[{ terminal: { ...INSTANT, action: 1 } }, "push.terminal.action: Expected string"],
+		[{ terminal: { ...INSTANT, action: 1 } }, "push.terminal.action: Invalid input: expected string"],
 	])("%j is a config error naming its path", (push, message) => {
 		const path = write(JSON.stringify({ push }));
 		expect(() => loadConfig(path, {}, HOME)).toThrow(ConfigError);
@@ -672,6 +672,6 @@ describe("push policies", () => {
 
 	test("a push that is not an object is a config error", () => {
 		const path = write(JSON.stringify({ push: "ask" }));
-		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: push: Expected object`);
+		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: push: Invalid input: expected object`);
 	});
 });

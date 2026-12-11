@@ -395,7 +395,7 @@ test("a /clear in a moved job's window ends it error, with no notice and no turn
 	expect((await soma.job())?.status).toEqual({ state: "error", msg: LEFT_SESSION });
 	expect(await soma.turns()).toEqual(turns);
 	soma.off();
-}, 15_000);
+});
 
 test("a restart with a moved job's window /clear-ed since reports it error again, telling nothing and starting nothing", async () => {
 	const first = await core();
@@ -517,7 +517,7 @@ test("while the core still holds a /clear-ed job idle, its deferral's reclaim cl
 	expect(soma.blocks).toHaveLength(1);
 	expect(await soma.turns()).toEqual(turns);
 	soma.off();
-}, 15_000);
+});
 
 test("a restart after a re-check went out above the window's record, /clear-ed with no record since, tells nothing", async () => {
 	const first = await core();
@@ -1854,7 +1854,7 @@ test("a deferral cancelled by the move sends nothing when it falls due, restarts
 	expect(await soma.pids()).toEqual(pids);
 	expect((await soma.job())?.reclaim).toBeUndefined();
 	soma.off();
-}, 15_000);
+});
 
 test("a deferral whose prompt is going out as the move commits is cancelled too", async () => {
 	const { from, arm } = heldCut();
@@ -1948,7 +1948,7 @@ test("a listing as the move is being recorded holds no status of the window, and
 	expect(soma.hangar.methods()).not.toContain("block.close");
 	expect((await soma.job())?.reclaim).toBeUndefined();
 	soma.off();
-}, 15_000);
+});
 
 test("a deferral armed during the cut of a job killed with its window open: the next soma cancels it, tells it, and stops nothing", async () => {
 	const first = await core();

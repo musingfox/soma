@@ -201,7 +201,7 @@ test("an agent that deferred in its turn is stopped once the turn is done and re
 	await soma.dispatch("card-b");
 	await soma.until((found) => found?.status.state === "done", "card-b");
 	soma.off();
-}, 15_000);
+});
 
 test("an agent already idle when it defers is stopped at once, and that records no turn", async () => {
 	const soma = await core("CANCEL");
@@ -244,7 +244,7 @@ test("at fire time a reclaimed agent is resumed in its session and answers the i
 	expect(await soma.notices()).toEqual([]);
 	expect(soma.calls()).toBe(calls);
 	soma.off();
-}, 15_000);
+});
 
 test("across a restart a reclaimed agent stays stopped, not gone and not dormant, and the deferral resumes it on the new soma", async () => {
 	const first = await core(BRIEF);
@@ -272,7 +272,7 @@ test("across a restart a reclaimed agent stays stopped, not gone and not dormant
 	expect(await second.notices()).toEqual([]);
 	expect(second.calls()).toBe(0);
 	second.off();
-}, 15_000);
+});
 
 test("an agent stopped idle is not taken for gone at the restart, and its next turn is the only one recorded", async () => {
 	const first = await core("CANCEL the word is KIWI");
@@ -296,7 +296,7 @@ test("an agent stopped idle is not taken for gone at the restart, and its next t
 	expect(await second.turns()).toHaveLength(turns.length + 1);
 	expect(await second.notices()).toEqual([]);
 	second.off();
-}, 15_000);
+});
 
 test("an agent the restart caught before its stop is dormant, holds no process, and the deferral wakes it in its session", async () => {
 	const first = await core("the word is KIWI HANG");
@@ -319,7 +319,7 @@ test("an agent the restart caught before its stop is dormant, holds no process, 
 	expect((await second.acp.port.readResult("card-a"))?.text).toMatch(/^recall: .*the word is KIWI HANG$/s);
 	expect(await second.pids()).toHaveLength(1);
 	second.off();
-}, 15_000);
+});
 
 test("a resume sends no brief the job still holds, and the stop and the resume record no turn", async () => {
 	const soma = await core("hello");
@@ -344,7 +344,7 @@ test("a resume sends no brief the job still holds, and the stop and the resume r
 	expect(await soma.turns()).toEqual(turns);
 	expect((await soma.job())?.launch).toBeUndefined();
 	soma.off();
-}, 15_000);
+});
 
 test("a deferral whose agent has no transcript ends gone, with the old notice, and the job stays stopped", async () => {
 	const first = await core(BRIEF);
@@ -363,7 +363,7 @@ test("a deferral whose agent has no transcript ends gone, with the old notice, a
 	expect((await second.job())?.reclaim).toEqual({ phase: "stopped" });
 	expect(await second.pids()).toEqual([]);
 	second.off();
-}, 15_000);
+});
 
 test("a deferral whose agent has no recorded entry ends gone too", async () => {
 	const first = await core(BRIEF);
@@ -376,7 +376,7 @@ test("a deferral whose agent has no recorded entry ends gone too", async () => {
 	expect((await second.notices())[0]).toMatch(/no longer listed when it fell due/);
 	expect((await second.job())?.reclaim).toEqual({ phase: "stopped" });
 	second.off();
-}, 15_000);
+});
 
 test("a deferral whose agent's session/load fails ends unresumed, naming why, with the job stopped and no process left", async () => {
 	const first = await core(BRIEF);
@@ -393,7 +393,7 @@ test("a deferral whose agent's session/load fails ends unresumed, naming why, wi
 	expect((await second.sessions())["card-a"]?.stopped).toBe(true);
 	for (const pid of await second.pids()) expect(alive(pid)).toBe(false);
 	second.off();
-}, 15_000);
+});
 
 const HANDED = "7e33597b-e33d-4c6d-a700-e21b2f54223e";
 

@@ -156,7 +156,7 @@ test("a job blocked on a login, never prompted or with its window name taken is 
 	for (const pid of running) expect(alive(pid)).toBe(true);
 	for (const name of ["login", "fresh", "taken"]) expect((await both.entry(name)).handedOver).toBeUndefined();
 	await both.acp.port.prompt("taken", "still here");
-}, 15_000);
+});
 
 async function until(ok: () => boolean) {
 	for (const deadline = Date.now() + 5_000; !ok(); await sleep(5)) expect(Date.now()).toBeLessThan(deadline);

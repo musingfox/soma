@@ -1,6 +1,7 @@
 // Push-target smoke: two interfaces on one core, the terminal on the child's stdin and Telegram on a local fake
 // Bot API, with the presence and escalation windows cut to a few seconds:
-//   1. after the human typed on the terminal, a report rings there and reaches Telegram without a sound;
+//   1. the answer to what the human typed on the terminal never reaches Telegram; after that typing, a report rings
+//      there and reaches Telegram without a sound;
 //   2. once the window passed, a report reaches Telegram with a sound;
 //   3. a blocked agent's question goes to the terminal and, unheeded, reaches Telegram once more with a sound;
 //      answered on the terminal, its buttons on Telegram give way to 「已在別處處理」;
@@ -77,6 +78,9 @@ try {
 	log("1 report", { telegram: r1 });
 
 	await delay(WINDOW_MS + 500);
+	const leaked = [...sent("好。"), ...bot.drafts.filter((draft) => draft.text?.includes("好。"))];
+	check(leaked.length === 0, `the terminal answer reached Telegram: ${JSON.stringify(leaked)}`);
+	log("1 answer", { telegram: leaked.length });
 	send(first, "!report r2 報告");
 	const [r2] = await until(first, "r2 on Telegram", () => (sent("r2 報告").length > 0 ? sent("r2 報告") : undefined));
 	check(r2?.disable_notification === undefined, "r2 was silent though the human typed nowhere lately");

@@ -78,7 +78,7 @@ async function watching(screen: string) {
 	open.push(harness);
 	const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
 	harness.resume();
-	const bridge = foreignBridge(root, agents, context);
+	const bridge = foreignBridge(root, agents, context, { judge: async () => '{"option": "1", "reason": "可以。"}' });
 	const events: ForeignStatusEvent[] = [];
 	const handled: Promise<void>[] = [];
 	const off = agents.onForeignStatus((event) => {

@@ -7,8 +7,13 @@ import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/provid
 import type { Conversation, Harness, Tx } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";
-import { foreignKey, observeForeign, type Recommender, stubRecommender } from "../src/core/domain/foreign.ts";
-import { ForeignPrompts, foreignBridge } from "../src/core/extensions/dispatch/foreign.ts";
+import { foreignKey, type Judge, observeForeign } from "../src/core/domain/foreign.ts";
+import {
+	type ForeignBridgeOptions,
+	ForeignPrompts,
+	foreignBridge,
+	NO_RECOMMENDATION,
+} from "../src/core/extensions/dispatch/foreign.ts";
 import { dispatchExtension } from "../src/core/extensions/dispatch/index.ts";
 import { openHarness } from "../src/core/harness.ts";
 import { openHumanPort } from "../src/core/human-port.ts";
@@ -31,12 +36,20 @@ async function database() {
 	return join(directory, "soma.sqlite");
 }
 
-/** One core process over `db`, with a faux model whose request count is the model-call count. */
+const REASON = "只是建立一個空檔案，沒有風險。";
+/** A judgement that recommends the first option. */
+const wise: Judge = async () => `{"option": "1", "reason": "${REASON}"}`;
+
+/**
+ * One core process over `db`, with a faux root model whose request count is the root's model-call count, and the
+ * bridge judging with `judge`; what it logs is kept.
+ */
 async function core(
 	db: string,
 	agents: FakeAgentPort,
 	failing?: { next: () => boolean },
-	recommend: Recommender = stubRecommender,
+	judge: Judge = wise,
+	options: Omit<ForeignBridgeOptions, "judge" | "log"> = {},
 ) {
 	const faux = fauxProvider();
 	faux.setResponses(Array.from({ length: 20 }, () => fauxAssistantMessage("好。")));
@@ -67,13 +80,15 @@ async function core(
 				}, ctx);
 		},
 	});
-	const bridge = foreignBridge(flaky, agents, context, recommend);
+	const logged: string[] = [];
+	const bridge = foreignBridge(flaky, agents, context, { judge, log: (line) => logged.push(line), ...options });
 	const handled: Promise<void>[] = [];
 	const unlisten = agents.onForeignStatus((event) => handled.push(bridge.handle(event).catch(() => {})));
 	return {
 		harness,
 		root,
 		bridge,
+		logged,
 		calls: () => faux.state.callCount,
 		settle: async () => {
 			await Promise.all(handled);
@@ -81,6 +96,7 @@ async function core(
 		},
 		stop: async () => {
 			unlisten();
+			bridge.stop();
 			await harness.close(context);
 			open.splice(open.indexOf(harness), 1);
 		},
@@ -111,8 +127,7 @@ const bash: AgentState = {
 	],
 };
 
-const ITEM =
-	"要你決定：外部 agent Window 1（session work）在等你核准權限：「approve Bash: touch probe.txt」。\n建議選「Yes」，理由：（stub）尚未判斷";
+const ITEM = `要你決定：外部 agent Window 1（session work）在等你核准權限：「approve Bash: touch probe.txt」。\n建議選「Yes」，理由：${REASON}`;
 
 test("a blocked foreign agent the human is away from is told once as a decision item, and the model is not woken", async () => {
 	const agents = new FakeAgentPort();
@@ -147,14 +162,14 @@ test("a blocked foreign agent the human is away from is told once as a decision 
 	expect(await soma.told()).toEqual({ "pane-1": { fingerprint: "f00d", msg: "approve Bash: touch probe.txt" } });
 });
 
-test("the recommended option leads the item's options, marked, and the others follow in screen order", async () => {
+test("the judgement's option leads the item's options, marked, with its reason, and it read the prompt and the agent", async () => {
 	const agents = new FakeAgentPort();
 	const seen: unknown[] = [];
-	const recommend: Recommender = (agent, status) => {
-		seen.push([agent.id, status.fingerprint]);
-		return { option: "2", reason: "它只建立一個空檔案" };
+	const judge: Judge = async (input) => {
+		seen.push(input);
+		return '好的。\n{"option": "2", "reason": "它只建立一個空檔案。"}';
 	};
-	const soma = await core(await database(), agents, undefined, recommend);
+	const soma = await core(await database(), agents, undefined, judge);
 	const three: AgentState = {
 		...bash,
 		msg: "Bash command\ntouch probe.txt\n1. Yes\n2. Yes, and don't ask again\n3. No",
@@ -164,48 +179,283 @@ test("the recommended option leads the item's options, marked, and the others fo
 			{ id: "3", label: "No" },
 		],
 	};
+	agents.foreign.push({
+		agent: { ...PANE, cwd: "/repo", status: three },
+		result: { id: "r9", text: "I will create probe.txt." },
+	});
 
-	agents.emitForeign(PANE, three, 10);
+	agents.emitForeign({ ...PANE, cwd: "/repo" }, three, 10);
 	await soma.settle();
 
 	const [notice] = (await entriesOf(soma.root, NOTICE)).map(
 		(entry) => entry.data as { content: string; choices: { options: unknown } },
 	);
-	expect(seen).toEqual([["pane-1", "f00d"]]);
+	expect(seen).toEqual([
+		{
+			where: "外部 agent Window 1（session work）",
+			cwd: "/repo",
+			kind: "permission",
+			screen: three.msg,
+			options: three.state === "blocked" ? three.options : [],
+			lastReply: "I will create probe.txt.",
+		},
+	]);
 	expect(notice?.content).toBe(
 		"要你決定：外部 agent Window 1（session work）在等你核准權限：「Bash command touch probe.txt」。\n" +
-			"建議選「Yes, and don't ask again」，理由：它只建立一個空檔案",
+			"建議選「Yes, and don't ask again」，理由：它只建立一個空檔案。",
 	);
 	expect(notice?.choices.options).toEqual([
 		{ id: "2", label: "建議：Yes, and don't ask again" },
 		{ id: "1", label: "Yes" },
 		{ id: "3", label: "No" },
 	]);
+	expect(soma.logged).toEqual([]);
 });
 
-test("with no recommendation the item still offers every option, in screen order, unmarked", async () => {
-	const agents = new FakeAgentPort();
-	const soma = await core(await database(), agents, undefined, () => undefined);
+const UNAVAILABLE = `要你決定：外部 agent Window 1（session work）在等你核准權限：「approve Bash: touch probe.txt」。\n${NO_RECOMMENDATION}`;
 
+/** The one notice told for `bash` with `judge`, and what the bridge logged. */
+async function itemWith(judge: Judge, options: Omit<ForeignBridgeOptions, "judge" | "log"> = {}) {
+	const agents = new FakeAgentPort();
+	const soma = await core(await database(), agents, undefined, judge, options);
 	agents.emitForeign(PANE, bash, 10);
 	await soma.settle();
-
-	const [notice] = (await entriesOf(soma.root, NOTICE)).map(
+	const notices = (await entriesOf(soma.root, NOTICE)).map(
 		(entry) => entry.data as { content: string; choices: { options: unknown } },
 	);
-	expect(notice?.content).toBe(
-		"要你決定：外部 agent Window 1（session work）在等你核准權限：「approve Bash: touch probe.txt」。",
-	);
-	expect(notice?.choices.options).toEqual(bash.state === "blocked" ? bash.options : []);
+	return { notices, logged: soma.logged, soma, agents };
+}
+
+describe("a judgement that gives nothing leaves the item without a recommendation, its options in screen order", () => {
+	const unmarked = bash.state === "blocked" ? bash.options : [];
+	test.each([
+		["an option not offered", '{"option": "3", "reason": "可以。"}'],
+		["an empty reason", '{"option": "1", "reason": "  "}'],
+		["no reason", '{"option": "1"}'],
+		["no option", '{"reason": "可以。"}'],
+		["unparsable text", "I think you should press Yes."],
+		["broken JSON", '{"option": "1", "reason": "可以'],
+		["a reason past the limit", `{"option": "1", "reason": "${"很長".repeat(101)}"}`],
+		["nothing", ""],
+	])("%s", async (_name, said) => {
+		const { notices, logged } = await itemWith(async () => said);
+		expect(notices).toHaveLength(1);
+		expect(notices[0]?.content).toBe(UNAVAILABLE);
+		expect(notices[0]?.choices.options).toEqual(unmarked);
+		expect(logged).toHaveLength(1);
+	});
+
+	test("a failure, logged once", async () => {
+		const { notices, logged } = await itemWith(async () => {
+			throw new Error("401 invalid x-api-key");
+		});
+		expect(notices.map((notice) => notice.content)).toEqual([UNAVAILABLE]);
+		expect(notices[0]?.choices.options).toEqual(unmarked);
+		expect(logged).toEqual(["pane-1: 401 invalid x-api-key"]);
+	});
+
+	test("a timeout, which aborts the judgement and is logged once", async () => {
+		let aborted: AbortSignal | undefined;
+		const started = Date.now();
+		const { notices, logged } = await itemWith(
+			(_input, signal) => {
+				aborted = signal;
+				return new Promise(() => {});
+			},
+			{ judgeMs: 100 },
+		);
+		expect(Date.now() - started).toBeLessThan(2_000);
+		expect(notices.map((notice) => notice.content)).toEqual([UNAVAILABLE]);
+		expect(notices[0]?.choices.options).toEqual(unmarked);
+		expect(aborted?.aborted).toBe(true);
+		expect(logged).toEqual(["pane-1: timed out after 100 ms"]);
+	});
+
+	test("an agent whose last reply cannot be read is judged all the same", async () => {
+		const agents = new FakeAgentPort();
+		const seen: unknown[] = [];
+		const soma = await core(await database(), agents, undefined, async (input) => {
+			seen.push(input);
+			return '{"option": "1", "reason": "可以。"}';
+		});
+		agents.readForeignResult = async () => {
+			throw new Error("no transcript");
+		};
+		agents.emitForeign(PANE, bash, 10);
+		await soma.settle();
+		expect(seen).toEqual([expect.not.objectContaining({ lastReply: expect.anything() })]);
+		expect((await entriesOf(soma.root, NOTICE)).map((entry) => (entry.data as { content: string }).content)).toEqual([
+			ITEM.replace(REASON, "可以。"),
+		]);
+	});
 });
 
-test("the stub recommends the first option, unjudged, and nothing for a prompt with no options", () => {
-	const blocked = { ...PANE, status: bash };
-	expect(stubRecommender(blocked, bash as Extract<AgentState, { state: "blocked" }>)).toEqual({
-		option: "1",
-		reason: "（stub）尚未判斷",
+/** A judgement held until the test lets it answer, with the signal it was given. */
+function heldJudgement(answer = `{"option": "1", "reason": "${REASON}"}`) {
+	const calls: { signal: AbortSignal; release: () => void }[] = [];
+	const judge: Judge = (_input, signal) =>
+		new Promise((resolve) => {
+			calls.push({ signal, release: () => resolve(answer) });
+		});
+	return { judge, calls };
+}
+
+test("a status re-sent while the prompt is judged, and a retry after a failed commit, tell it once", async () => {
+	const agents = new FakeAgentPort();
+	let failures = 0;
+	const held = heldJudgement();
+	const soma = await core(await database(), agents, { next: () => failures-- > 0 }, held.judge);
+	const contents = async () =>
+		(await entriesOf(soma.root, NOTICE)).map((entry) => (entry.data as { content: string }).content);
+
+	agents.emitForeign(PANE, bash, 10);
+	await vi.waitFor(() => expect(held.calls).toHaveLength(1));
+	agents.emitForeign(PANE, bash, 10);
+	agents.emitForeign(PANE, bash, 11);
+	held.calls[0]?.release();
+	await soma.settle();
+	expect(await contents()).toEqual([ITEM]);
+	expect(held.calls).toHaveLength(1);
+
+	// Past it, then a new block whose judged item fails to commit: nothing is stored, the event is kept for the retry.
+	agents.emitForeign(PANE, { state: "working" }, 12);
+	failures = 1;
+	agents.emitForeign(PANE, bash, 13);
+	await vi.waitFor(() => expect(held.calls).toHaveLength(2));
+	held.calls[1]?.release();
+	await soma.settle();
+	expect(await contents()).toEqual([ITEM]);
+
+	const retried = soma.bridge.retry();
+	await vi.waitFor(() => expect(held.calls).toHaveLength(3));
+	// Re-sent while the retry judges.
+	agents.emitForeign(PANE, bash, 13);
+	held.calls[2]?.release();
+	expect(await retried).toEqual([]);
+	await soma.settle();
+
+	expect(await contents()).toEqual([ITEM, ITEM]);
+	expect(held.calls).toHaveLength(3);
+	expect(await soma.bridge.retry()).toEqual([]);
+	expect(await contents()).toEqual([ITEM, ITEM]);
+});
+
+test("an event that fails after a newer report of its agent came is not retried", async () => {
+	const agents = new FakeAgentPort();
+	let failures = 1;
+	const soma = await core(await database(), agents, { next: () => failures-- > 0 });
+
+	agents.emitForeign(PANE, { state: "blocked", kind: "permission", msg: "approve?" }, 10);
+	agents.emitForeign(PANE, { state: "working" }, 11);
+	await soma.settle();
+
+	expect(await soma.bridge.retry()).toEqual([]);
+	expect(await entriesOf(soma.root, NOTICE)).toEqual([]);
+});
+
+test("a restart while the prompt is judged tells it once, by the judgement made after the restart", async () => {
+	const db = await database();
+	const agents = new FakeAgentPort();
+	const held = heldJudgement('{"option": "2", "reason": "重啟前的判斷。"}');
+	const first = await core(db, agents, undefined, held.judge);
+	agents.emitForeign(PANE, bash, 10);
+	await vi.waitFor(() => expect(held.calls).toHaveLength(1));
+	await first.stop();
+	expect(held.calls[0]?.signal.aborted).toBe(true);
+
+	const second = await core(db, agents);
+	agents.emitForeign(PANE, bash, 10);
+	await second.settle();
+	// The judgement from before the restart answers late, into a stopped bridge.
+	held.calls[0]?.release();
+	await new Promise((resolve) => setTimeout(resolve, 50));
+
+	expect((await entriesOf(second.root, NOTICE)).map((entry) => (entry.data as { content: string }).content)).toEqual([
+		ITEM,
+	]);
+});
+
+describe("an agent seen past its prompt while it is judged", () => {
+	test.each([
+		["working", { state: "working" } as AgentState, []],
+		[
+			"on another prompt",
+			{ ...bash, fingerprint: "beef", msg: "approve Bash: rm probe.txt" } as AgentState,
+			[{ fingerprint: "beef", msg: "approve Bash: rm probe.txt" }],
+		],
+	])("%s: no notice for the old prompt", async (_name, next, toldAfter) => {
+		const agents = new FakeAgentPort();
+		const held = heldJudgement();
+		const soma = await core(await database(), agents, undefined, held.judge);
+
+		agents.emitForeign(PANE, bash, 10);
+		await vi.waitFor(() => expect(held.calls).toHaveLength(1));
+		agents.emitForeign(PANE, next, 11);
+		expect(held.calls[0]?.signal.aborted).toBe(true);
+		held.calls[0]?.release();
+		await vi.waitFor(() => expect(held.calls.length).toBe(toldAfter.length + 1));
+		held.calls[1]?.release();
+		await soma.settle();
+
+		const notices = (await entriesOf(soma.root, NOTICE)).map(
+			(entry) => (entry.data as { foreign: { told: unknown } }).foreign.told,
+		);
+		expect(notices).toEqual(toldAfter);
+		expect(soma.logged).toEqual([]);
+		expect(Object.values((await soma.told()) ?? {})).toEqual(toldAfter);
 	});
-	expect(stubRecommender(blocked, { state: "blocked", kind: "question", options: [] })).toBeUndefined();
+
+	test("one only looked at since, on the same prompt, is not past it", async () => {
+		const agents = new FakeAgentPort();
+		const held = heldJudgement();
+		const soma = await core(await database(), agents, undefined, held.judge);
+
+		agents.emitForeign(PANE, bash, 10);
+		await vi.waitFor(() => expect(held.calls).toHaveLength(1));
+		agents.emitForeign(PANE, bash, 10, true);
+		expect(held.calls[0]?.signal.aborted).toBe(false);
+		held.calls[0]?.release();
+		await soma.settle();
+		expect(await entriesOf(soma.root, NOTICE)).toHaveLength(1);
+	});
+});
+
+test("one agent's slow judgement holds up no other agent's event, on the retry or on its report", async () => {
+	const agents = new FakeAgentPort();
+	const OTHER = { id: "pane-2", session: "other", label: "Window 2" };
+	const slow = heldJudgement();
+	let fails = 2;
+	const judge: Judge = (input, signal) =>
+		input.where.includes("Window 1") ? slow.judge(input, signal) : wise(input, signal);
+	const soma = await core(await database(), agents, { next: () => fails-- > 0 }, judge, { judgeMs: 10_000 });
+	const told = async () => (await soma.told()) ?? {};
+
+	// pane-1's item, then pane-2's, fail to commit, so the retry handles both, pane-1 first.
+	agents.emitForeign(PANE, bash, 10);
+	await vi.waitFor(() => expect(slow.calls).toHaveLength(1));
+	slow.calls[0]?.release();
+	await vi.waitFor(() => expect(fails).toBe(1));
+	agents.emitForeign(OTHER, bash, 20);
+	await soma.settle();
+	expect(await told()).toEqual({});
+
+	const retried = soma.bridge.retry();
+	await vi.waitFor(() => expect(slow.calls).toHaveLength(2));
+	await vi.waitFor(async () => expect(Object.keys(await told())).toEqual(["pane-2"]), { timeout: 1_000 });
+
+	// While pane-1 is still judged, pane-2 moves on to another prompt: told at once.
+	agents.emitForeign(OTHER, { ...bash, fingerprint: "beef", msg: "approve Bash: ls" }, 21);
+	await vi.waitFor(
+		async () => expect((await told())["pane-2"]).toEqual({ fingerprint: "beef", msg: "approve Bash: ls" }),
+		{ timeout: 1_000 },
+	);
+	expect(await entriesOf(soma.root, NOTICE)).toHaveLength(2);
+
+	slow.calls[1]?.release();
+	expect(await retried).toEqual([]);
+	await soma.settle();
+	expect(Object.keys(await told()).sort()).toEqual(["pane-1", "pane-2"]);
+	expect(await entriesOf(soma.root, NOTICE)).toHaveLength(3);
 });
 
 test("a blocked foreign agent whose screen gave no options keeps today's notice: its screen, no buttons", async () => {

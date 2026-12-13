@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import type { AgentState, Choice, ForeignAgent } from "../../ports/agent.ts";
+import type { AgentState, Choice } from "../../ports/agent.ts";
 import type { HandedOver } from "./dispatch.ts";
 
 /**
@@ -51,16 +51,85 @@ export const foreignKey = (id: string) => createHash("sha256").update(id, "utf8"
 /** The option of a blocked prompt to recommend to the human, by its id, and why. */
 export type Recommendation = { readonly option: string; readonly reason: string };
 
-/** Picks the option to recommend for a blocked foreign agent's prompt; undefined recommends none. */
-export type Recommender = (agent: ForeignAgent, status: Blocked) => Recommendation | undefined;
-
-export const STUB_REASON = "（stub）尚未判斷";
-
-/** Recommends the first option without judging it, until the model's judgement replaces it (card decision-items). */
-export const stubRecommender: Recommender = (_agent, { options }) => {
-	const first = options?.[0];
-	return first === undefined ? undefined : { option: first.id, reason: STUB_REASON };
+/** What the judgement of a blocked foreign prompt reads: where the agent is, what it last said, and the prompt. */
+export type JudgementInput = {
+	/** `where(agent)`, as the item names the agent. */
+	readonly where: string;
+	readonly cwd?: string;
+	readonly kind: Blocked["kind"];
+	readonly screen: string;
+	readonly options: readonly Choice[];
+	/** The agent's last assistant reply, when its transcript could be read. */
+	readonly lastReply?: string;
 };
+
+/**
+ * Asks the model to judge a blocked foreign prompt and resolves to its text, which `parseJudgement` reads. It only
+ * recommends: whatever it returns reaches the human's item and nothing else, and it can act on no agent.
+ */
+export type Judge = (input: JudgementInput, signal: AbortSignal) => Promise<string>;
+
+// Room for the two sentences the prompt asks for; a longer reason is not the answer asked for.
+export const REASON_LIMIT = 200;
+// The screen and the reply as the judgement reads them, past which their start is cut: their end is what matters.
+const SCREEN_LIMIT = 3_000;
+const REPLY_LIMIT = 2_000;
+
+const tail = (text: string, limit: number) => (text.length > limit ? `…${text.slice(-limit)}` : text);
+
+/** The judgement's instructions and its one user message. */
+export function judgementPrompt({ where, cwd, kind, screen, options, lastReply }: JudgementInput): {
+	system: string;
+	user: string;
+} {
+	const system = [
+		"A coding agent (Claude Code) running in a terminal is stopped on a prompt and waits for a human.",
+		"You advise that human: recommend the one option they should pick, from the options listed.",
+		"You cannot answer the prompt or act on the agent; the human decides.",
+		"Judge from what the agent was doing and what the prompt asks: favour what is plainly part of its task and",
+		"harmless, and decline what is destructive, irreversible, outside its task or unclear.",
+		'Reply with one JSON object and nothing else: {"option": "<the option\'s id>", "reason": "<why, in one or two',
+		'short sentences of Traditional Chinese (zh-TW)>"}.',
+	].join(" ");
+	const user = [
+		`Agent: ${where}`,
+		...(cwd === undefined ? [] : [`Working directory: ${cwd}`]),
+		`Prompt kind: ${kind}`,
+		...(lastReply === undefined || lastReply.trim() === ""
+			? ["The agent's last reply could not be read."]
+			: ["The agent's last reply before the prompt:", "<<<", tail(lastReply.trim(), REPLY_LIMIT), ">>>"]),
+		"The screen:",
+		"<<<",
+		tail(screen, SCREEN_LIMIT),
+		">>>",
+		"Options:",
+		...options.map(({ id, label }) => `${id}: ${label}`),
+	].join("\n");
+	return { system, user };
+}
+
+/**
+ * The recommendation the model's text gives: the first JSON object in it, naming one of `options` by its id and a
+ * reason of at most `REASON_LIMIT` characters. Anything else is no recommendation.
+ */
+export function parseJudgement(text: string, options: readonly Choice[]): Recommendation | undefined {
+	const start = text.indexOf("{");
+	const end = text.lastIndexOf("}");
+	if (start === -1 || end < start) return undefined;
+	let value: unknown;
+	try {
+		value = JSON.parse(text.slice(start, end + 1));
+	} catch {
+		return undefined;
+	}
+	if (typeof value !== "object" || value === null) return undefined;
+	const { option, reason } = value as Record<string, unknown>;
+	const id = typeof option === "number" ? String(option) : option;
+	if (typeof id !== "string" || !options.some((each) => each.id === id)) return undefined;
+	if (typeof reason !== "string") return undefined;
+	const said = reason.trim();
+	return said === "" || said.length > REASON_LIMIT ? undefined : { option: id, reason: said };
+}
 
 export const RECOMMENDED = "建議：";
 

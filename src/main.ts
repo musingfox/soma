@@ -30,6 +30,7 @@ import { DIGEST_PERIOD_MS, digest } from "./core/extensions/digest/index.ts";
 import { eventBridge, handoverBridge, reconcileDispatches } from "./core/extensions/dispatch/bridge.ts";
 import { foreignBridge } from "./core/extensions/dispatch/foreign.ts";
 import { hostDispatcher } from "./core/extensions/dispatch/host.ts";
+import { modelJudge } from "./core/extensions/dispatch/judge.ts";
 import { reclaimer, releaser } from "./core/extensions/dispatch/reclaim.ts";
 import { keepJobsFile } from "./core/extensions/dispatch/sidecar.ts";
 import { inspectExtension } from "./core/extensions/inspect/index.ts";
@@ -210,7 +211,9 @@ await reconcileDispatches(root, agents, context, await dormant());
 reconciled();
 const unlisten = eventBridge(root, agents, context).listen((error) => console.error("[soma] event bridge:", error));
 // Its first look at the foreign agents is at once, so a prompt that appeared while soma was down is pushed now.
-const unlistenForeign = foreignBridge(root, agents, context).listen((error) =>
+// The judgement of a decision item's prompt is a direct request to the root's model, outside every conversation.
+const judge = modelJudge(models, models.getModel("anthropic", config.model), config.model);
+const unlistenForeign = foreignBridge(root, agents, context, { judge }).listen((error) =>
 	console.error("[soma] foreign bridge:", error),
 );
 // Served after the reconcile, so a defer is checked against a dispatch list caught up with the hangar, and a dispatch

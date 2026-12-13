@@ -44,7 +44,7 @@ const BLOCKED: AgentState = {
 };
 const ITEM =
 	"[問題] 要你決定：外部 agent Window 2（session pm-review）在等你核准權限：「Bash command touch probe.txt」。\n" +
-	"建議選「Yes」，理由：（stub）尚未判斷";
+	"建議選「Yes」，理由：只是建立一個空檔案。";
 const KEYBOARD = {
 	inline_keyboard: [
 		[{ text: "建議：Yes", callback_data: `fa/1/${FINGERPRINT}/${KEY}` }],
@@ -77,7 +77,9 @@ async function itemCore(preset: Preset) {
 		storage,
 	});
 	cleanup.push(() => human.close());
-	const bridge = foreignBridge(root, agents, context);
+	const bridge = foreignBridge(root, agents, context, {
+		judge: async () => '{"option": "1", "reason": "只是建立一個空檔案。"}',
+	});
 	const handled: Promise<void>[] = [];
 	agents.onForeignStatus((event) => handled.push(bridge.handle(event)));
 

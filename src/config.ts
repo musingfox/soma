@@ -130,6 +130,7 @@ const FileConfig = z
 				chatId: integer().min(Number.MIN_SAFE_INTEGER).max(Number.MAX_SAFE_INTEGER),
 				// zod 3's url(): zod 4's also trims the value and takes out tabs and line breaks.
 				apiBase: z.string().refine((value) => URL.canParse(value), "Invalid url"),
+				voice: z.boolean(),
 			})
 			.partial()
 			.strict(),
@@ -355,7 +356,15 @@ export function resolveConfig(file: FileConfig | undefined, env: Env, home: stri
 		...(programStatus !== undefined && { programStatus }),
 		...(anthropicApiKey !== undefined && { anthropicApiKey }),
 		...(exaApiKey !== undefined && { exaApiKey }),
-		...(token !== undefined && chatId !== undefined && { telegram: { token, chatId, apiBase } }),
+		...(token !== undefined &&
+			chatId !== undefined && {
+				telegram: {
+					token,
+					chatId,
+					apiBase,
+					...(file?.telegram?.voice !== undefined && { voice: file.telegram.voice }),
+				},
+			}),
 		...(web !== undefined && { web }),
 		...(file?.vault?.name !== undefined && { vault: { name: file.vault.name, deny: file.vault.deny ?? [] } }),
 		skillsDir: resolve(fromEnv("SOMA_SKILLS_DIR") ?? file?.skillsDir ?? join(home, ".config/soma/skills")),

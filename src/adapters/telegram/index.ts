@@ -14,12 +14,15 @@ import {
 } from "../../ports/human.ts";
 import type { Outbox } from "../../ports/outbox.ts";
 import { escapeHtml, htmlToPlain, markdownToHtml, splitHtml } from "./html.ts";
+import { renderWithSay, speechText, type VoiceRenderer } from "./voice.ts";
 
 export interface TelegramConfig {
 	readonly token: string;
 	/** The one chat soma takes inputs from and sends to: anyone else who finds the bot could dispatch agents. */
 	readonly chatId: number;
 	readonly apiBase: string;
+	/** Each ringing notice is also sent as a voice message; in the config file only, off unless `true`. */
+	readonly voice?: boolean;
 }
 
 export interface TelegramOptions extends TelegramConfig {
@@ -52,6 +55,8 @@ export interface TelegramOptions extends TelegramConfig {
 	 * recorded, so a restart smoke can kill the process there. None in prod.
 	 */
 	readonly afterPart?: (index: number) => void;
+	/** Renders the text of a voice message as OGG/Opus; `say` and `ffmpeg` on this Mac by default. Used only with `voice`. */
+	readonly renderVoice?: VoiceRenderer;
 }
 
 /** What goes with a message's parts, kept in its delivery record so that a restart sends the rest the same way. */
@@ -317,17 +322,19 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
  * once; the update offset only lives in memory. A round's draft offers a stop button; a press from that chat asks the
  * core to stop the round, which ends with only a 🫡 reaction. Polling that fails for `outageAlertMs` calls `alert` once,
  * and the poll that then succeeds tells the chat when Telegram was unreachable. A message sent in parts is recorded in
- * `outbox`, and the next start sends what a stop or a crash left unsent before anything else. Resolves when `signal`
- * aborts.
+ * `outbox`, and the next start sends what a stop or a crash left unsent before anything else. With `voice`, each
+ * ringing notice is also sent as a voice message, on a queue of its own. Resolves when `signal` aborts.
  */
 export async function runTelegram(options: TelegramOptions): Promise<void> {
 	const { human, chatId, signal } = options;
 	const onError = options.onError ?? ((error) => console.error("[soma] telegram:", error));
-	const call = async (method: string, body: object, callSignal = signal): Promise<unknown> => {
+	// A FormData body goes as multipart, which fetch labels itself, boundary included.
+	const call = async (method: string, body: object | FormData, callSignal = signal): Promise<unknown> => {
 		const response = await fetch(`${options.apiBase}/bot${options.token}/${method}`, {
 			method: "POST",
-			headers: { "content-type": "application/json" },
-			body: JSON.stringify(body),
+			...(body instanceof FormData
+				? { body }
+				: { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
 			signal: callSignal,
 		});
 		let answer: unknown;
@@ -376,8 +383,12 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			cancel = setTimer(done, ms);
 		});
 	// A message call flood control refuses waits its retry_after and goes again, within SEND_RETRIES and FLOOD_WAIT_MS;
-	// each such refusal is reported. Past them it throws as any refusal.
-	const patiently = async (method: string, body: object): Promise<unknown> => {
+	// each such refusal is reported, as `report` makes it. Past them it throws as any refusal.
+	const patiently = async (
+		method: string,
+		body: object | FormData,
+		report: (error: unknown) => void = onError,
+	): Promise<unknown> => {
 		let waited = 0;
 		for (let retries = 0; ; retries++) {
 			try {
@@ -386,7 +397,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 				if (!(error instanceof Refused) || error.retryAfter === undefined || signal.aborted) throw error;
 				const wait = error.retryAfter * 1000;
 				if (retries >= SEND_RETRIES || waited + wait > FLOOD_WAIT_MS) throw error;
-				onError(error);
+				report(error);
 				waited += wait;
 				await pause(wait);
 			}
@@ -530,6 +541,28 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 				await sendParts(parts, 0, extra, id);
 			})
 			.catch(reported);
+	};
+	// The voice messages of ringing notices, one at a time and in order, on a queue of their own: rendering and a wait for
+	// flood control never hold a text back, and a voice may arrive after later texts. A failure is reported as
+	// `voice: ...` and the voice is dropped.
+	let voicing = Promise.resolve();
+	const render = options.renderVoice ?? ((text: string) => renderWithSay(text, signal));
+	const voiceFailed = (error: unknown) =>
+		new Error(`voice: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+	const speak = (content: string) => {
+		const text = speechText(content);
+		if (text === "") return;
+		voicing = voicing.then(async () => {
+			if (signal.aborted) return;
+			try {
+				const form = new FormData();
+				form.set("chat_id", String(chatId));
+				form.set("voice", new Blob([new Uint8Array(await render(text))], { type: "audio/ogg" }), "voice.ogg");
+				await patiently("sendVoice", form, (error) => onError(voiceFailed(error)));
+			} catch (error) {
+				if (!signal.aborted) onError(voiceFailed(error));
+			}
+		});
 	};
 	// Telegram refuses to answer a query that is too old or to edit or react to a deleted message; none may stop the polling.
 	const quietly = (method: string, body: object) =>
@@ -719,7 +752,11 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		if (event.type === "notice") {
 			if (event.kind === "forwarded") {
 				if (mine) react(event.requestId, "forwarded");
-			} else push(label(event.kind, event.content), deliveryTo(event, ENTRY_KIND), event.choices);
+			} else {
+				const delivery = deliveryTo(event, ENTRY_KIND);
+				push(label(event.kind, event.content), delivery, event.choices);
+				if (options.voice === true && delivery === "ring") speak(event.content);
+			}
 		} else if (event.type === "said") {
 			// Pressed here or elsewhere: every message here offering that question shows the choice. Queued behind the
 			// sends, so it sees them.
@@ -960,6 +997,6 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		outage?.cancel();
 		unsubscribe();
 		for (const round of drafts.values()) close(round);
-		await Promise.all([sending, reacting]);
+		await Promise.all([sending, reacting, voicing]);
 	}
 }

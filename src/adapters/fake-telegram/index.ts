@@ -53,6 +53,41 @@ export interface SentMessage {
 	readonly rich?: true;
 }
 
+/** A voice message the fake accepted: https://core.telegram.org/bots/api#sendvoice */
+export interface SentVoice {
+	readonly chat_id: number;
+	/** The size of the uploaded file. */
+	readonly bytes: number;
+	/** The content type the file part was uploaded with. */
+	readonly contentType: string;
+}
+
+/** A multipart/form-data body as its text fields and its file parts, each file with its content type and bytes. */
+function parseMultipart(body: Buffer, boundary: string) {
+	const fields: Record<string, string> = {};
+	const files: Record<string, { contentType: string; data: Buffer }> = {};
+	const delimiter = Buffer.from(`--${boundary}`);
+	let from = body.indexOf(delimiter);
+	while (from !== -1) {
+		const start = from + delimiter.length;
+		const next = body.indexOf(delimiter, start);
+		if (next === -1) break;
+		// Each part is `\r\n headers \r\n\r\n data \r\n` between two delimiters.
+		const part = body.subarray(start + 2, next - 2);
+		const split = part.indexOf("\r\n\r\n");
+		const headers = part.subarray(0, split).toString("utf8");
+		const data = part.subarray(split + 4);
+		const name = /name="([^"]*)"/.exec(headers)?.[1];
+		if (name !== undefined) {
+			if (/filename="/.test(headers))
+				files[name] = { contentType: /content-type:\s*([^\r\n]+)/i.exec(headers)?.[1] ?? "", data };
+			else fields[name] = data.toString("utf8");
+		}
+		from = next;
+	}
+	return { fields, files };
+}
+
 // A rich message takes up to 32768 UTF-8 characters: https://core.telegram.org/bots/api#rich-message-formatting-options
 const RICH_LIMIT = 32768;
 
@@ -123,7 +158,8 @@ const badButtonData = (markup: InlineKeyboard | undefined) =>
 
 /**
  * A local stand-in for the Telegram Bot API (getUpdates long polling, sendMessage and sendRichMessage with inline buttons, and the
- * answerCallbackQuery and editMessageReplyMarkup calls a button press leads to, setMessageReaction, sendMessageDraft and sendRichMessageDraft) for one bot token, so the
+ * answerCallbackQuery and editMessageReplyMarkup calls a button press leads to, setMessageReaction, sendMessageDraft and sendRichMessageDraft,
+ * and sendVoice, which takes multipart/form-data) for one bot token, so the
  * client runs over real HTTP without a bot. A draft's stop button is pressed with `stopGeneration`; getUpdates delivers
  * only the update types its `allowed_updates` names. An update stays queued until a getUpdates offset above its id
  * confirms it, as Telegram does; `redeliver` puts one back, as Telegram does when a confirmation was lost.
@@ -151,6 +187,8 @@ export class FakeBotApi {
 		readonly can_stop?: true;
 		readonly keep_on_stop?: true;
 	}[] = [];
+	/** Each sendVoice it accepted, in the order they came. */
+	readonly voices: SentVoice[] = [];
 	/** Refuse every message that asks for a parse mode, as Telegram does for entities it cannot place. */
 	refuseEntities = false;
 	/** Methods answered with a 400, as Telegram answers a callback query that is too old. */
@@ -193,14 +231,22 @@ export class FakeBotApi {
 	/** Listen on a free local port; resolves to the base URL for `TELEGRAM_API_BASE`. */
 	async listen(): Promise<string> {
 		const server = createServer(async (request, response) => {
-			let body = "";
-			for await (const chunk of request) body += chunk;
+			const chunks: Buffer[] = [];
+			for await (const chunk of request) chunks.push(chunk as Buffer);
+			const raw = Buffer.concat(chunks);
 			const reply = (status: number, value: object) => {
 				response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
 			};
 			const [, token, method] = /^\/bot([^/]+)\/(\w+)$/.exec(request.url ?? "") ?? [];
 			if (token !== this.#token) return reply(401, { ok: false, error_code: 401, description: "Unauthorized" });
-			const params = JSON.parse(body || "{}") as Record<string, unknown>;
+			const boundary = /^multipart\/form-data;\s*boundary=(?:"([^"]+)"|([^;]+))/i.exec(
+				request.headers["content-type"] ?? "",
+			);
+			const form = boundary === null ? undefined : parseMultipart(raw, boundary[1] ?? boundary[2] ?? "");
+			const params = (form === undefined ? JSON.parse(raw.toString("utf8") || "{}") : form.fields) as Record<
+				string,
+				unknown
+			>;
 			if (method !== undefined && method !== "getUpdates") this.methods.push(method);
 			if (method !== undefined && this.dropping.has(method)) return void response.destroy();
 			if (method !== undefined && this.stalling.has(method)) {
@@ -289,6 +335,16 @@ export class FakeBotApi {
 				this.receipts.push({ message_id: messageId, text: message.text });
 				if (markup !== undefined) this.#markups.set(messageId, markup);
 				return reply(200, { ok: true, result: { message_id: messageId, chat: { id: message.chat_id } } });
+			}
+			// chat_id and a voice file, as multipart/form-data. The docs ask for OGG encoded with OPUS; the content type is
+			// recorded, not judged.
+			if (method === "sendVoice") {
+				const chatId = Number(params.chat_id);
+				const voice = form?.files.voice;
+				if (!Number.isInteger(chatId) || voice === undefined || voice.data.length === 0)
+					return reply(400, { ok: false, error_code: 400, description: "Bad Request: wrong file or chat_id" });
+				this.voices.push({ chat_id: chatId, bytes: voice.data.length, contentType: voice.contentType });
+				return reply(200, { ok: true, result: { message_id: this.#nextMessage++, chat: { id: chatId } } });
 			}
 			if (method === "answerCallbackQuery" || method === "editMessageReplyMarkup") {
 				this.calls.push({ method, params });

@@ -441,6 +441,21 @@ describe("the config file", () => {
 		const bad = write(JSON.stringify({ telegram: { apiBase: "file" } }));
 		expect(() => loadConfig(bad, {}, HOME)).toThrow(`${bad}: telegram.apiBase: Invalid url`);
 	});
+	test("telegram.voice is a boolean of the file only: off unless set, and no environment variable turns it on", () => {
+		const base = TELEGRAM_FILE.telegram;
+		expect(resolveConfig({ telegram: base }, {}, HOME).telegram).toEqual({
+			token: "file-token",
+			chatId: 7,
+			apiBase: "https://api.telegram.org",
+		});
+		expect(resolveConfig({ telegram: { ...base, voice: true } }, {}, HOME).telegram?.voice).toBe(true);
+		expect(resolveConfig({ telegram: { ...base, voice: false } }, {}, HOME).telegram?.voice).toBe(false);
+		expect(
+			resolveConfig({ telegram: base }, { TELEGRAM_VOICE: "1", SOMA_TELEGRAM_VOICE: "1" }, HOME).telegram?.voice,
+		).toBeUndefined();
+		const bad = write(JSON.stringify({ telegram: { ...base, voice: "yes" } }));
+		expect(() => loadConfig(bad, {}, HOME)).toThrow(`${bad}: telegram.voice: Invalid input: expected boolean`);
+	});
 	test("a language that is not a BCP 47 tag throws with the field", () => {
 		const path = write(JSON.stringify({ language: "繁體中文" }));
 		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: language: Expected a BCP 47 language tag`);

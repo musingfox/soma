@@ -1,0 +1,119 @@
+import { execFile } from "node:child_process";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+
+/** Turns the text to speak into an OGG/Opus file, the format a Telegram voice message takes. */
+export type VoiceRenderer = (text: string) => Promise<Uint8Array>;
+
+/** The most characters a voice message speaks: a phone listener wants the point, not the whole report. */
+export const SPEECH_LIMIT = 300;
+// A cut counts as near when it keeps at least this much of the limit.
+const NEAR = SPEECH_LIMIT / 2;
+// Half a second of speech at 32 kbit/s is about 2000 bytes; an encoded file with no audio is under 200.
+const MIN_VOICE_BYTES = 500;
+// Each of `say` and `ffmpeg` ends after this long, so a stuck process cannot hold the voice queue.
+const RENDER_TIMEOUT_MS = 60_000;
+
+/** The text of each line outside every fenced code block; a fence left open runs to the end. */
+function withoutFences(markdown: string): string[] {
+	const kept: string[] = [];
+	let closing: RegExp | undefined;
+	for (const line of markdown.split(/\r?\n/)) {
+		if (closing !== undefined) {
+			if (closing.test(line)) closing = undefined;
+			continue;
+		}
+		const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+		if (open?.[1] === undefined) {
+			kept.push(line);
+			continue;
+		}
+		const [mark] = open[1];
+		closing = new RegExp(`^ {0,3}\\${mark}{${open[1].length},}\\s*$`);
+	}
+	return kept;
+}
+
+/** One line of markdown as the text it shows. */
+function plainLine(line: string): string {
+	if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) return "";
+	// A table's separator row.
+	if (/^\s*\|?[\s:|-]*-[\s:|-]*\|?\s*$/.test(line) && line.includes("|")) return "";
+	return line
+		.replace(/^ {0,3}#{1,6}\s+/, "")
+		.replace(/^\s*>+\s?/, "")
+		.replace(/^\s*[-*+]\s+/, "")
+		.replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+		.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
+		.replace(/<\/?[a-zA-Z][^>]*>/g, "")
+		.replace(/`+([^`]+)`+/g, "$1")
+		.replace(/(\*\*|__)(.+?)\1/g, "$2")
+		.replace(/~~(.+?)~~/g, "$1")
+		.replace(/\*(.+?)\*/g, "$1")
+		.replace(/(?<![\p{L}\p{N}])_(.+?)_(?![\p{L}\p{N}])/gu, "$1")
+		.replace(/\|/g, " ")
+		.replace(/\\([\\`*_{}[\]()#+\-.!|>~])/g, "$1")
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+/** A sentence's end: always for a CJK mark, for `.`, `!` and `?` only before a space or the end, as in "v1.2". */
+const endsSentence = (chars: readonly string[], at: number) => {
+	const char = chars[at] ?? "";
+	if ("。！？；".includes(char)) return true;
+	return ".!?".includes(char) && (chars[at + 1] === undefined || /\s/.test(chars[at + 1] ?? ""));
+};
+
+/** `text` cut to `limit` characters after a sentence or at a line end when one is near, else at `limit`. */
+function cut(text: string, limit: number): string {
+	const chars = [...text];
+	if (chars.length <= limit) return text;
+	let end = chars[limit] === "\n" ? limit : 0;
+	for (let at = limit - 1; end === 0 && at >= NEAR; at--) {
+		if (chars[at] === "\n") end = at;
+		else if (endsSentence(chars, at)) end = at + 1;
+	}
+	return chars
+		.slice(0, end === 0 ? limit : end)
+		.join("")
+		.trim();
+}
+
+/**
+ * What a notice says aloud: its markdown as plain text, with every fenced code block left out (a blocked agent's
+ * screen capture is no use to the ear) and the rest cut to `SPEECH_LIMIT` characters. Empty when nothing is left.
+ */
+export function speechText(content: string): string {
+	const lines = withoutFences(content)
+		.map(plainLine)
+		.filter((line) => line !== "");
+	return cut(lines.join("\n"), SPEECH_LIMIT);
+}
+
+/**
+ * Renders `text` on this Mac: `say` with the system's default voice writes an AIFF, which `ffmpeg` encodes as Opus in
+ * an OGG container. The files live in a temp directory that is removed afterwards; aborting `signal` ends the
+ * processes.
+ */
+export async function renderWithSay(text: string, signal?: AbortSignal): Promise<Uint8Array> {
+	const dir = await mkdtemp(join(tmpdir(), "soma-voice-"));
+	try {
+		const aiff = join(dir, "voice.aiff");
+		const ogg = join(dir, "voice.ogg");
+		const options = { timeout: RENDER_TIMEOUT_MS, ...(signal !== undefined && { signal }) };
+		// `--` so that a text starting with a dash is not read as an option.
+		await run("say", ["-o", aiff, "--", text], options);
+		await run("ffmpeg", ["-loglevel", "error", "-i", aiff, "-c:a", "libopus", "-b:a", "32k", ogg], options);
+		const voice = await readFile(ogg);
+		// `say` exits 0 and writes an AIFF with no audio when it cannot speak (seen in a sandboxed session), and ffmpeg then
+		// encodes that without an error into a file of about 140 bytes: a voice message with nothing in it.
+		if (voice.length < MIN_VOICE_BYTES) throw new Error("say rendered no audio");
+		return voice;
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+}

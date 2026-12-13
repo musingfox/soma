@@ -97,7 +97,11 @@ const held = async () => ({
 	listed: await agents.list(),
 	dormant: await agents.dormant(),
 	done: (await entries(JOB_DONE)).map((entry) => entry.data),
-	notices: (await entries(NOTICE)).map((entry) => (entry.data as { content: string }).content),
+	// Without the event bridge's notice of each turn recorded, which every turn has.
+	notices: (await entries(NOTICE))
+		.map((entry) => entry.data as { class: string; content: string })
+		.filter((notice) => !(notice.class === "outcome" && notice.content.includes("這一輪結束了")))
+		.map((notice) => notice.content),
 	modelCalls: faux.state.callCount,
 });
 

@@ -15,7 +15,7 @@ import {
 	turning,
 	unfinished,
 } from "../../domain/reconcile.ts";
-import { clip, resultDetail, resultNotice, screenBlock, urgent } from "../../domain/report.ts";
+import { clip, judgementLines, resultDetail, resultNotice, screenBlock, silentNotice } from "../../domain/report.ts";
 import { dispatchSignal, reblockSignal } from "../../domain/signal.ts";
 import { noticeEntry, withDetail } from "../../notice.ts";
 import { askForJob } from "../ask/index.ts";
@@ -55,7 +55,7 @@ function wakeContent(job: Job, status: Extract<AgentState, { state: "blocked" }>
 /**
  * Host-side rules over agent status, outside the model loop (ARCHITECTURE.md "Event bridge").
  * A finished turn is committed to the dispatch list and the transcript with the outcome its
- * reply's first line states, which starts no run, and an urgent one with a notice to the human; only a blocked agent submits an input, and a
+ * reply's first line states, which starts no run, and with a notice to the human; only a blocked agent submits an input, and a
  * kind=auth block not even that: it is committed as a notice to the human together with the
  * decision, so the model never sees it to answer. The input's requestId carries the observation's
  * seq, so a resent event, from a repeated snapshot or a restarted core, is admitted once. A turn is
@@ -123,12 +123,19 @@ export function eventBridge(conversation: Conversation, agents: AgentPort, conte
 			const current = doc.jobs[index];
 			if (current === undefined || current.seq === event.seq) return false;
 			// Decisions come from the current job, not the one read above: a respond tool may have added one since, and
-			// so may the reclaim, which a defer may have armed since, and the time of a return or the id of a refusal told
-			// since. A job that moved since is the window's: of what was read, only that a turn finished is still true of
-			// it, and its reply cannot be told from what a turn cut since left, so it says nothing.
+			// so may the reclaim, which a defer may have armed since, and the time of a return, the id of a refusal or the
+			// judgements told since. A job that moved since is the window's: of what was read, only that a turn finished is
+			// still true of it, and its reply cannot be told from what a turn cut since left, so it says nothing.
 			const moved = current.sessionId !== job.sessionId;
 			const { launch: _held, handedOver: _handed, resultUnread: _unread, ...kept } = current;
-			const { decisions: _read, reclaim: _armed, toldBack: _told, toldRefusal: _refused, ...fields } = next;
+			const {
+				decisions: _read,
+				reclaim: _armed,
+				toldBack: _told,
+				toldRefusal: _refused,
+				toldDecisions: _listed,
+				...fields
+			} = next;
 			const outcome = moved ? "未知" : (next.outcome ?? "未知");
 			const written = moved ? { ...current, ...(action === "complete" ? { outcome } : {}) } : { ...kept, ...fields };
 			doc.jobs[index] = written;
@@ -165,10 +172,14 @@ export function eventBridge(conversation: Conversation, agents: AgentPort, conte
 				);
 			}
 			if (action === "complete") {
-				// Told now, in the commit of its seq, so a resent event or a restart tells it once; the report skips it.
-				const notified = reply !== undefined && urgent(outcome, current, Date.now());
+				// Told now, in the commit of its seq, so a resent event or a restart tells it once. A moved job's reply is
+				// not its turn's.
+				const read = moved ? undefined : reply;
+				// With the judgements made on the job since its last result notice, so the human can check them afterwards.
+				const judged = judgementLines(current.decisions.slice(current.toldDecisions ?? 0));
+				doc.jobs[index] = { ...(doc.jobs[index] as Job), toldDecisions: current.decisions.length };
 				// Options a 需要你 reply lists in the launch rules' form go as the question's buttons, and out of its text.
-				const listed = notified && outcome === "需要你" ? listedOptions(reply) : undefined;
+				const listed = read !== undefined && outcome === "需要你" ? listedOptions(read) : undefined;
 				if (listed !== undefined && next.resultId !== undefined) {
 					const text = clip(listed.text.trim());
 					const asked = { card: next.card, turn: next.resultId, at: new Date().toISOString(), text };
@@ -176,31 +187,26 @@ export function eventBridge(conversation: Conversation, agents: AgentPort, conte
 					await tx.appendEntry(
 						conversation.id,
 						withDetail(
-							noticeEntry("question", "action", resultNotice(next, listed.text), choices),
-							resultDetail(next, reply ?? listed.text),
+							noticeEntry("question", "action", resultNotice(next, listed.text) + judged, choices),
+							resultDetail(next, read ?? listed.text) + judged,
 						),
 					);
-				} else if (notified) {
+				} else {
 					await tx.appendEntry(
 						conversation.id,
-						withDetail(
-							outcome === "需要你"
-								? noticeEntry("question", "action", resultNotice(next, reply))
-								: noticeEntry("report", "outcome", resultNotice(next, reply)),
-							resultDetail(next, reply),
-						),
+						read === undefined
+							? noticeEntry("report", "outcome", silentNotice(next) + judged)
+							: withDetail(
+									outcome === "需要你"
+										? noticeEntry("question", "action", resultNotice(next, read) + judged)
+										: noticeEntry("report", "outcome", resultNotice(next, read) + judged),
+									resultDetail(next, read) + judged,
+								),
 					);
 				}
 				const done = await tx.appendEntry(conversation.id, {
 					kind: JOB_DONE,
-					data: {
-						agent: next.agent,
-						card: next.card,
-						state: next.status.state,
-						outcome,
-						seq: event.seq,
-						notified,
-					},
+					data: { agent: next.agent, card: next.card, state: next.status.state, outcome, seq: event.seq },
 				});
 				const signal = dispatchSignal(next, outcome, event.seq, done.id, Date.now());
 				if (signal !== undefined) await recordFact(tx, signal);
@@ -333,13 +339,15 @@ export async function reconcileDispatches(
 		// Told in the commit that marks it, so a restart finds the job already failed and tells it no more.
 		for (const [index, job] of doc.jobs.entries()) {
 			if (job.status.state !== "error" || before[index] === "error" || before[index] === "done") continue;
+			const judged = judgementLines(job.decisions.slice(job.toldDecisions ?? 0));
+			doc.jobs[index] = { ...job, toldDecisions: job.decisions.length };
 			await tx.appendEntry(
 				conversation.id,
-				noticeEntry("report", "outcome", `agent ${job.agent}（卡片 ${job.card}）不見了，這件工作沒有做完。`),
+				noticeEntry("report", "outcome", `agent ${job.agent}（卡片 ${job.card}）不見了，這件工作沒有做完。${judged}`),
 			);
 			await tx.appendEntry(conversation.id, {
 				kind: JOB_DONE,
-				data: { agent: job.agent, card: job.card, state: "error", outcome: "失敗", notified: true },
+				data: { agent: job.agent, card: job.card, state: "error", outcome: "失敗" },
 			});
 		}
 		// In the same commit, so the restart tells it once, and the next one finds the cut turn over and records no more.
@@ -354,7 +362,7 @@ export async function reconcileDispatches(
 			// Told by the notice below, which names it cut.
 			await tx.appendEntry(conversation.id, {
 				kind: JOB_DONE,
-				data: { agent, card, state: "done", outcome: "未知", notified: true },
+				data: { agent, card, state: "done", outcome: "未知" },
 			});
 		}
 		if (asleep.length > 0) {

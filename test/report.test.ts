@@ -1,13 +1,11 @@
 import { marked } from "marked";
 import { expect, test } from "vitest";
-import { HUMAN_CHOSEN } from "../src/core/domain/dispatch.ts";
 import {
-	digestPrompt,
+	judgementLines,
 	outcomeOf,
 	resultNotice,
 	screenBlock,
-	TOUCHED_MS,
-	urgent,
+	silentNotice,
 	withCardLines,
 } from "../src/core/domain/report.ts";
 
@@ -36,64 +34,20 @@ test("blank lines and surrounding spaces before the result line are tolerated", 
 	expect(outcomeOf("\n  結果：完成  \r\n細節")).toBe("完成");
 });
 
-test("the digest prompt names its source and lists every job, unknown outcomes and judgments included", () => {
-	const prompt = digestPrompt({
-		since: "2026-10-18T00:00:00.000Z",
-		until: "2026-10-18T00:10:00.000Z",
-		jobs: [
-			{ card: "a", agent: "a", outcome: "完成", result: "結果：完成\n三項都過。", decisions: [] },
-			{
-				card: "b",
-				agent: "b",
-				outcome: "未知",
-				result: "x".repeat(700),
-				decisions: [{ at: "2026-10-18T00:05:00.000Z", kind: "permission", action: "answered", reason: "只讀" }],
-			},
-		],
-	});
-	expect(prompt.startsWith("[digest 2026-10-18T00:00:00.000Z ~ 2026-10-18T00:10:00.000Z]")).toBe(true);
-	expect(prompt).toContain("- 卡片 a（agent a）結果：完成\n  回覆：結果：完成\n三項都過。");
-	expect(prompt).toContain(
-		`- 卡片 b（agent b）結果：未知\n  回覆：${"x".repeat(600)}…\n  判斷（permission，answered）：只讀`,
-	);
-	const instruction = prompt.slice(prompt.lastIndexOf("寫一份給人看的短報告"));
-	expect(instruction.indexOf("要你注意：")).toBeLessThan(instruction.indexOf("僅供參考："));
-	expect(instruction).toContain("不要貼表格");
+test("judgements are listed one line each, a reason's line breaks folded into one line", () => {
+	const lines = judgementLines([
+		{ at: "2026-10-18T00:05:00.000Z", kind: "permission", action: "answered", reason: "只讀" },
+		{ at: "2026-10-18T00:06:00.000Z", kind: "question", action: "escalated", reason: " 要人決定\n\n用哪個   server " },
+	]);
+	expect(lines).toBe("\n判斷（permission，answered）：只讀\n判斷（question，escalated）：要人決定 用哪個 server");
+	expect(judgementLines([])).toBe("");
 });
 
-const NOW = Date.parse("2026-10-23T01:00:00.000Z");
-const ago = (ms: number) => new Date(NOW - ms).toISOString();
-
-test.each(["需要你", "失敗"] as const)("%s is told at once, touched or not", (outcome) => {
-	expect(urgent(outcome, { decisions: [] }, NOW)).toBe(true);
+test("a turn with no reply read says so", () => {
+	expect(silentNotice({ card: "c", agent: "a" })).toBe("agent a（卡片 c）這一輪結束了，沒有讀到回覆。");
 });
 
-test("完成 and 未知 wait for the report when nobody touched the job", () => {
-	expect(urgent("完成", { decisions: [] }, NOW)).toBe(false);
-	expect(urgent("未知", { decisions: [] }, NOW)).toBe(false);
-});
-
-test.each([
-	["an option the human pressed", { action: "answered", reason: HUMAN_CHOSEN }],
-	["a reply the human sent", { action: "replied", reason: "人回答了" }],
-] as const)("完成 is told at once after %s within the window", (_label, decision) => {
-	const touched = { kind: "question", ...decision } as const;
-	expect(urgent("完成", { decisions: [{ ...touched, at: ago(TOUCHED_MS) }] }, NOW)).toBe(true);
-	expect(urgent("完成", { decisions: [{ ...touched, at: ago(TOUCHED_MS + 1) }] }, NOW)).toBe(false);
-});
-
-test("an option the model chose does not count as the human touching the job", () => {
-	const decision = { at: ago(1_000), kind: "permission", action: "answered", reason: "只讀" } as const;
-	expect(urgent("完成", { decisions: [decision] }, NOW)).toBe(false);
-});
-
-test("a ticket's 完成 is told at once, however long ago the human asked: its reply names the card", () => {
-	const ticket = { decisions: [], ticket: "幫 soma 開一張卡：digest 太長" };
-	expect(urgent("完成", ticket, NOW)).toBe(true);
-	expect(urgent("未知", ticket, NOW)).toBe(false);
-});
-
-test("the notice carries the worker's reply, clipped like the report's", () => {
+test("the notice carries the worker's reply, clipped", () => {
 	const notice = resultNotice({ card: "c", agent: "c" }, `結果：需要你\n${"x".repeat(700)}`);
 	expect(notice).toMatch(/^agent c（卡片 c）這一輪結束了：\n結果：需要你\nx+…$/);
 	expect(notice.length).toBeLessThan(700);
@@ -113,15 +67,6 @@ test("a summary gets each 卡片： line of what it covers that it lacks, once, 
 	expect(withCardLines("卡片：soma-a-2", covered.slice(0, 1))).toBe("卡片：soma-a-2\n卡片：soma-a");
 	expect(withCardLines("", covered.slice(0, 2))).toBe("卡片：soma-a\n卡片：soma-b");
 	expect(withCardLines("摘要", covered.slice(3))).toBe("摘要");
-});
-
-test("a hand-off job's 完成 is told at once, untouched; its reply with no result line waits for the digest", () => {
-	const now = Date.parse("2026-11-23T10:00:00Z");
-	const job = { decisions: [], handoff: true as const };
-
-	expect(urgent("完成", job, now)).toBe(true);
-	expect(urgent("未知", job, now)).toBe(false);
-	expect(urgent("完成", { decisions: [] }, now)).toBe(false);
 });
 
 test.each([

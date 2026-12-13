@@ -338,7 +338,7 @@ test("a deferral that ends as soma starts reaches the human through the HumanPor
 	);
 	open.push(harness);
 	const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
-	// Stands in for main's digest and reflection starts, each a commit that may take a while.
+	// Stands in for main's reflection and dream starts, each a commit that may take a while.
 	const slowStart = () => new Promise<void>((resolve) => setTimeout(resolve, 50));
 
 	const human = await startCore(harness, () => openHumanPort(harness, root, agents, context), [slowStart]);

@@ -341,7 +341,7 @@ test("the answer of a turn another interface started is not sent; a scheduled tu
 	human.emit({ type: "answer", requestId: "telegram:42", content: "for the phone chat" });
 	human.emit({ type: "answer", requestId: "terminal:1793000000000", content: "for the terminal" });
 	human.emit({ type: "failure", requestId: "telegram:43", reason: "theirs" });
-	human.emit({ type: "answer", requestId: "digest:2026-10-27T10:00:00Z", content: "a digest, noticed apart" });
+	human.emit({ type: "answer", requestId: "agent:a:3", content: "a wake's answer, pushed by no one" });
 	human.emit({ type: "notice", kind: "forwarded", requestId: `web:${ID}` });
 	human.emit({ type: "answer", requestId: "schedule:7", content: "記得喝水", class: "outcome" });
 	expect(await page.next()).toEqual({ type: "notice", kind: "report", text: "記得喝水", loud: true });

@@ -453,7 +453,11 @@ try {
 	const handed = await job();
 	const listed = (await agents.list()).find(({ name }) => name === card);
 	const screen = await agents.readScreen(card);
-	const notices = await entries(NOTICE);
+	// Without the event bridge's notice of each turn recorded, which every turn has.
+	const notices = (await entries(NOTICE)).filter((each) => {
+		const notice = each.data as { class: string; content: string };
+		return !(notice.class === "outcome" && notice.content.includes("這一輪結束了"));
+	});
 	const turnsAfter = await entries(JOB_DONE);
 	await say("工作");
 	const jobs = results.at(-1) as { card: string; status: { state: string } }[];

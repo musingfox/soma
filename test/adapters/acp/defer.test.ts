@@ -11,6 +11,7 @@ import { Dispatches, dispatchExtension } from "../../../src/core/extensions/disp
 import { reclaimer } from "../../../src/core/extensions/dispatch/reclaim.ts";
 import { openHarness } from "../../../src/core/harness.ts";
 import { NOTICE } from "../../../src/core/notice.ts";
+import { turnNotice } from "../../turn-notice.ts";
 import { harness as acpHarness, cleanUp, codeMode, codeModeOff, sleep } from "./fake.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -134,7 +135,11 @@ async function core(
 				if (Date.now() > deadline) throw new Error(`no ${count} turns: ${JSON.stringify(await turns())}`);
 			}
 		},
-		notices: async () => (await entries(NOTICE)).map((entry) => (entry.data as { content: string }).content),
+		// Without the outcome notice of each turn recorded, which the event bridge's tests are about.
+		notices: async () =>
+			(await entries(NOTICE))
+				.filter((entry) => !turnNotice(entry.data))
+				.map((entry) => (entry.data as { content: string }).content),
 		calls: () => faux.state.callCount,
 		off,
 		/** soma's exit: the bridge stops, the db closes, and the agents end, recording nothing. */

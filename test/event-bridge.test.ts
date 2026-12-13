@@ -9,7 +9,7 @@ import { afterEach, expect, test } from "vitest";
 import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";
 import { createRexAgentPort } from "../src/adapters/rex/agent-port.ts";
 import { RexRpcError } from "../src/adapters/rex/client.ts";
-import { HUMAN_CHOSEN, type Job } from "../src/core/domain/dispatch.ts";
+import type { Job } from "../src/core/domain/dispatch.ts";
 import { Questions } from "../src/core/extensions/ask/index.ts";
 import {
 	AGENT_BLOCKED,
@@ -216,6 +216,7 @@ test("a finished turn re-reported under new seqs is recorded once, and a new rep
 	agents.emit("card-a", { state: "idle" });
 	await soma.settle();
 	expect(await entriesOf(soma.root, JOB_DONE)).toHaveLength(1);
+	expect(await entriesOf(soma.root, NOTICE)).toHaveLength(1);
 	const first = (await soma.job("card-a"))?.resultId;
 	expect(first).toEqual(expect.any(String));
 
@@ -226,6 +227,7 @@ test("a finished turn re-reported under new seqs is recorded once, and a new rep
 
 	const outcomes = (await entriesOf(soma.root, JOB_DONE)).map((entry) => (entry.data as { outcome: string }).outcome);
 	expect(outcomes.sort()).toEqual(["完成", "需要你"].sort());
+	expect(await entriesOf(soma.root, NOTICE)).toHaveLength(2);
 	expect((await soma.job("card-a"))?.resultId).not.toBe(first);
 });
 
@@ -271,9 +273,8 @@ test("an agent gone at a restart is told to the human once, however often soma r
 		await soma.settle();
 		expect(await soma.job("card-a")).toMatchObject({ status: { state: "error", msg: "agent is gone" } });
 		expect(await entriesOf(soma.root, NOTICE)).toMatchObject([{ data: { kind: "report", class: "outcome" } }]);
-		// notified, so the digest does not report it a second time.
 		expect(await entriesOf(soma.root, JOB_DONE)).toMatchObject([
-			{ data: { agent: "card-a", state: "error", outcome: "失敗", notified: true } },
+			{ data: { agent: "card-a", state: "error", outcome: "失敗" } },
 		]);
 		expect(soma.calls()).toBe(0);
 		await stop(soma);
@@ -409,8 +410,10 @@ test("a turn whose last message has no text is recorded once, as unknown", async
 	agents.emit("card-a", { state: "idle" });
 	await soma.settle();
 
-	expect(await entriesOf(soma.root, JOB_DONE)).toMatchObject([{ data: { outcome: "未知", notified: false } }]);
-	expect(await entriesOf(soma.root, NOTICE)).toEqual([]);
+	expect(await entriesOf(soma.root, JOB_DONE)).toMatchObject([{ data: { outcome: "未知" } }]);
+	expect(await entriesOf(soma.root, NOTICE)).toMatchObject([
+		{ data: { kind: "report", class: "outcome", content: "agent card-a（卡片 card-a）這一輪結束了，沒有讀到回覆。" } },
+	]);
 });
 
 test("an agent soma did not dispatch is ignored", async () => {
@@ -447,7 +450,7 @@ test("需要你 is told to the human at once, without a model call, and once how
 			},
 		},
 	]);
-	expect(await entriesOf(soma.root, JOB_DONE)).toMatchObject([{ data: { outcome: "需要你", notified: true } }]);
+	expect(await entriesOf(soma.root, JOB_DONE)).toMatchObject([{ data: { outcome: "需要你" } }]);
 });
 
 test("a 失敗 reply longer than the notice keeps the whole reply as the notice's detail, for the summary", async () => {
@@ -514,30 +517,65 @@ test("a 需要你 reply listing options in the launch rules' form becomes a ques
 	});
 });
 
-test("完成 waits for the report, unless the human touched the job just before", async () => {
+test("every finished turn is an outcome notice, listing the judgements made on the job since its previous one", async () => {
 	const agents = new FakeAgentPort();
 	const soma = await dispatched(await database(), agents, "card-a");
 	agents.emit("card-a", { state: "idle" });
 	await soma.settle();
+	const judge = (reason: string) =>
+		soma.root.commit(async (tx) => {
+			const doc = await tx.doc(Dispatches, soma.root.id);
+			doc.jobs = doc.jobs.map((job) => ({
+				...job,
+				decisions: [
+					...job.decisions,
+					{ at: new Date().toISOString(), kind: "permission", action: "answered", reason } as const,
+				],
+			}));
+		}, context);
 
+	const before = soma.calls();
+	await judge("只讀");
 	agents.finish("card-a", "結果：完成");
 	await soma.settle();
-	expect(await entriesOf(soma.root, NOTICE)).toEqual([]);
-
-	await soma.root.commit(async (tx) => {
-		const doc = await tx.doc(Dispatches, soma.root.id);
-		doc.jobs = doc.jobs.map((job) => ({
-			...job,
-			decisions: [{ at: new Date().toISOString(), kind: "permission", action: "answered", reason: HUMAN_CHOSEN }],
-		}));
-	}, context);
+	await judge("跑測試\n不改檔");
 	agents.emit("card-a", { state: "working" });
 	agents.finish("card-a", "結果：完成\n改好了。");
 	await soma.settle();
+	agents.emit("card-a", { state: "working" });
+	agents.finish("card-a", "結果：完成\n又改好了。");
+	await soma.settle();
+	await judge("要人選");
+	agents.emit("card-a", { state: "working" });
+	agents.finish("card-a", "結果：需要你\n選 A 還是 B？\n選項：\n1. A\n2. B");
+	await soma.settle();
 
-	expect(await entriesOf(soma.root, NOTICE)).toMatchObject([{ data: { kind: "report", class: "outcome" } }]);
-	const notified = (await entriesOf(soma.root, JOB_DONE)).map(
-		(entry) => (entry.data as { notified: boolean }).notified,
-	);
-	expect(notified.sort()).toEqual([false, true]);
+	expect(soma.calls() - before).toBe(0);
+	// Latest first.
+	expect((await entriesOf(soma.root, NOTICE)).map((entry) => entry.data).reverse()).toEqual([
+		{
+			kind: "report",
+			class: "outcome",
+			content: "agent card-a（卡片 card-a）這一輪結束了：\n結果：完成\n判斷（permission，answered）：只讀",
+		},
+		{
+			kind: "report",
+			class: "outcome",
+			content:
+				"agent card-a（卡片 card-a）這一輪結束了：\n結果：完成\n改好了。\n判斷（permission，answered）：跑測試 不改檔",
+		},
+		{ kind: "report", class: "outcome", content: "agent card-a（卡片 card-a）這一輪結束了：\n結果：完成\n又改好了。" },
+		{
+			kind: "question",
+			class: "action",
+			content:
+				"agent card-a（卡片 card-a）這一輪結束了：\n結果：需要你\n選 A 還是 B？\n判斷（permission，answered）：要人選",
+			// The whole reply, options included, with the same judgements, for the summary.
+			detail:
+				"agent card-a（卡片 card-a）這一輪結束了：\n結果：需要你\n選 A 還是 B？\n選項：\n1. A\n2. B\n判斷（permission，answered）：要人選",
+			choices: expect.objectContaining({
+				options: [expect.objectContaining({ id: "1" }), expect.objectContaining({ id: "2" })],
+			}),
+		},
+	]);
 });

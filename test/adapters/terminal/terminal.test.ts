@@ -111,7 +111,7 @@ test("each line is an input with a fresh terminal requestId; only this client's 
 	human.emit({ type: "answer", requestId: "terminal:1", content: "another terminal's answer" });
 	human.emit({ type: "answer", requestId: "telegram:7", content: "telegram's answer" });
 	human.emit({ type: "answer", requestId: "schedule:3", content: "提醒：喝水", class: "outcome" });
-	human.emit({ type: "answer", requestId: "digest:1", content: "報告的那一輪" });
+	human.emit({ type: "answer", requestId: "agent:a:1", content: "叫醒模型的那一輪" });
 	human.emit({ type: "notice", kind: "report", class: "outcome", content: "報告" });
 	human.emit({ type: "notice", kind: "forwarded", requestId: first });
 
@@ -154,7 +154,7 @@ test("a failed round of this client or of the core is printed and turns the root
 
 	human.emit({ type: "failure", requestId: "telegram:7", reason: "模型出錯：x" });
 	human.emit({ type: "failure", requestId: "terminal:1", reason: "模型出錯：x" });
-	human.emit({ type: "failure", requestId: "digest:1", reason: "模型出錯：x" });
+	human.emit({ type: "failure", requestId: "agent:a:1", reason: "模型出錯：x" });
 	expect(take()).toBe("");
 	human.emit({ type: "failure", requestId: mine, reason: "模型出錯：Provider is not configured: anthropic" });
 	expect(take()).toBe(

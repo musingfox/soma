@@ -303,7 +303,7 @@ test("a working job's cut turn is recorded over once, an idle one comes back too
 	expect((await second.entries(JOB_DONE)).map((entry) => entry.data)).toEqual([
 		expect.objectContaining({ agent: "card-c" }),
 		expect.objectContaining({ agent: "card-d" }),
-		{ agent: "card-a", card: "card-a", state: "done", outcome: "未知", notified: true },
+		{ agent: "card-a", card: "card-a", state: "done", outcome: "未知" },
 	]);
 	const [told, ...more] = await restartNotices(second);
 	expect(more).toEqual([]);
@@ -356,7 +356,7 @@ test("a job blocked on a permission request at the restart has its cut turn reco
 	expect(job).toMatchObject({ status: { state: "done" }, outcome: "未知" });
 	expect(job?.handedOver).toBeUndefined();
 	expect((await second.entries(JOB_DONE)).map((entry) => entry.data)).toEqual([
-		{ agent: "card-b", card: "card-b", state: "done", outcome: "未知", notified: true },
+		{ agent: "card-b", card: "card-b", state: "done", outcome: "未知" },
 	]);
 	const [told, ...more] = await restartNotices(second);
 	expect(more).toEqual([]);
@@ -419,8 +419,9 @@ test("an unfinished job whose brief never ran is reported gone, as before, and n
 
 	const second = await core("hello", {}, 0, first.acp.cwd);
 	expect(await second.job()).toMatchObject({ status: { state: "error", msg: "agent is gone" } });
+	// With the judgement made on the job, which no result notice of it listed.
 	expect((await second.entries(NOTICE)).map(contentOf).at(-1)).toBe(
-		"agent card-a（卡片 card-a）不見了，這件工作沒有做完。",
+		"agent card-a（卡片 card-a）不見了，這件工作沒有做完。\n判斷（auth，escalated）：kind=auth 一律轉給人，事件橋沒有叫醒模型",
 	);
 	expect(await restartNotices(second)).toEqual([]);
 	expect(second.acp.errors.map((error) => error.message)).toEqual([

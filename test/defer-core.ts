@@ -14,6 +14,7 @@ import { Dispatches, dispatchExtension } from "../src/core/extensions/dispatch/i
 import { reclaimer } from "../src/core/extensions/dispatch/reclaim.ts";
 import { openHarness } from "../src/core/harness.ts";
 import { NOTICE } from "../src/core/notice.ts";
+import { turnNotice } from "./turn-notice.ts";
 
 // One core process as main.ts starts it, for the deferral and reclaim tests.
 export const context = BACKGROUND_CONTEXT;
@@ -113,13 +114,14 @@ export async function core(
 			defers.defer(root, { agent: card, at, instruction: "run the tests" }, context),
 		job: async (card: string) =>
 			(await harness.snapshot(Dispatches, root.id, context))?.jobs.find((each) => each.card === card),
+		// Without the outcome notice of each turn recorded, which the event bridge's tests are about.
 		notices: async () =>
 			(await root.entries({ order: "ascending" }, 1000, undefined, context)).items
-				.filter((entry) => entry.kind === NOTICE)
+				.filter((entry) => entry.kind === NOTICE && !turnNotice(entry.data))
 				.map((entry) => (entry.data as { content: string }).content),
 		noticeClasses: async () =>
 			(await root.entries({ order: "ascending" }, 1000, undefined, context)).items
-				.filter((entry) => entry.kind === NOTICE)
+				.filter((entry) => entry.kind === NOTICE && !turnNotice(entry.data))
 				.map((entry) => (entry.data as { class: string }).class),
 		outcome: async (id: string) => (await harness.waitForTask(Number(id) as TaskId, context)).state.outcome,
 	};

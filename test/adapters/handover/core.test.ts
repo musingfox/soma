@@ -10,6 +10,7 @@ import type { AcpAgentPort } from "../../../src/adapters/acp/agent-port.ts";
 import { HANDOVER_GRACE_MS } from "../../../src/adapters/handover/agent-port.ts";
 import { type createRexAgentPort, LEFT_SESSION, seqOf } from "../../../src/adapters/rex/agent-port.ts";
 import { RexRpcError, RexTransportError } from "../../../src/adapters/rex/client.ts";
+import { silentNotice } from "../../../src/core/domain/report.ts";
 import { Deferrals, deferExtension } from "../../../src/core/extensions/defer/index.ts";
 import {
 	AGENT_BLOCKED,
@@ -24,6 +25,7 @@ import { openHarness } from "../../../src/core/harness.ts";
 import { NOTICE } from "../../../src/core/notice.ts";
 import type { AgentState } from "../../../src/ports/agent.ts";
 import type { AgentHandover, HandoverSettling, Settled } from "../../../src/ports/handover.ts";
+import { turnNotice } from "../../turn-notice.ts";
 import { cleanUp } from "../acp/fake.ts";
 import { type Block, fixture, HANGAR } from "../rex/fake.ts";
 import { AT_IDLE, alive, fakeClock, sides, sleep } from "./fake.ts";
@@ -137,12 +139,18 @@ async function core(
 		bridge,
 		wakes: async () => (await entries(AGENT_BLOCKED)).length,
 		// Without the question soma hands the human for each wake the model leaves alone, as this model leaves every one:
-		// it lands once the wake's round is over, at no fixed point among the notices these tests are about.
+		// it lands once the wake's round is over, at no fixed point among the notices these tests are about. Without the
+		// outcome notice of each turn recorded too, which `turnNotices` lists: a 需要你 question stays.
 		notices: async () =>
 			(await entries(NOTICE))
+				.filter((entry) => !turnNotice(entry.data))
 				.map((entry) => (entry.data as { content: string }).content)
 				.filter((content) => !content.includes("soma 的模型沒有決定")),
-		turns: async () => (await entries(JOB_DONE)).map((entry) => entry.data as { outcome: string; notified: boolean }),
+		turnNotices: async () =>
+			(await entries(NOTICE))
+				.filter((entry) => turnNotice(entry.data))
+				.map((entry) => (entry.data as { content: string }).content),
+		turns: async () => (await entries(JOB_DONE)).map((entry) => entry.data as { outcome: string }),
 		say: async (content: string) => {
 			const submission = await root.submit({ type: "input", content, requestId: `t:${said++}` }, context);
 			expect((await submission.wait(context)).status).toBe("done");
@@ -878,7 +886,7 @@ async function needsYou(soma: Soma, turns: number, notices: number) {
 	await soma.say("回覆 card-a go on");
 	await turn(soma, "結果：需要你\nwhich one do you want");
 	await soma.until(async () => (await soma.job())?.outcome === "需要你", "the window's turn");
-	expect((await soma.turns()).slice(turns)).toMatchObject([{ outcome: "需要你", notified: true }]);
+	expect((await soma.turns()).slice(turns)).toMatchObject([{ outcome: "需要你" }]);
 	expect((await soma.notices()).slice(notices)).toEqual([expect.stringContaining("which one do you want")]);
 	expect((await soma.job())?.resultUnread).toBeUndefined();
 }
@@ -1186,7 +1194,7 @@ test.each([
 		await turn(soma, "結果：需要你\nwhich one do you want");
 
 		await soma.until(async () => (await soma.job())?.outcome === "需要你", "the window's turn");
-		expect((await soma.turns()).slice(turns)).toMatchObject([{ outcome: "需要你", notified: true }]);
+		expect((await soma.turns()).slice(turns)).toMatchObject([{ outcome: "需要你" }]);
 		expect((await soma.notices()).slice(notices.length)).toEqual([expect.stringContaining("which one do you want")]);
 		expect((await soma.job())?.resultId).not.toBe(resultId);
 
@@ -1442,8 +1450,9 @@ test("a bridge apply in flight across a move leaves the move's session id, and t
 	expect(job?.status.state).toBe("idle");
 	expect(job?.seq).toBe(seqOf(AT_IDLE));
 	expect(job?.outcome).toBe("未知");
-	expect((await soma.turns()).slice(turns)).toMatchObject([{ outcome: "未知", notified: false }]);
+	expect((await soma.turns()).slice(turns)).toMatchObject([{ outcome: "未知" }]);
 	expect(await soma.notices()).toEqual([expect.stringContaining(onRex)]);
+	expect((await soma.turnNotices()).at(-1)?.split("\n")[0]).toBe(silentNotice({ agent: "card-a", card: "card-a" }));
 
 	const next = await again(soma);
 	await sleep(50);
@@ -1476,8 +1485,9 @@ test("a turn's end in flight across a move tells nothing read off what a turn cu
 	expect(job?.seq).toBe(moved?.seq);
 	const seq = settles(soma, "09");
 	await soma.until(async () => (await soma.job())?.seq === seq, "the window's idle");
-	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知", notified: false }]);
+	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知" }]);
 	expect(await soma.notices()).toEqual([expect.stringContaining(cutTurn)]);
+	expect((await soma.turnNotices()).at(-1)?.split("\n")[0]).toBe(silentNotice({ agent: "card-a", card: "card-a" }));
 	soma.off();
 });
 
@@ -1591,7 +1601,7 @@ test("a cancelled turn that stops after the refusal: idle, recorded with no outc
 
 	await soma.until(async () => (await soma.job())?.status.state === "idle", "the turn to stop");
 	await soma.until(async () => (await soma.turns()).length > turns.length, "the turn's end");
-	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知", notified: false }]);
+	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知" }]);
 	expect((await soma.job())?.outcome).toBe("未知");
 	expect(await soma.notices()).toEqual(told);
 	soma.off();
@@ -1692,7 +1702,7 @@ test("a job whose process exited mid-turn and a window rex refuses: the turn is 
 	expect(notices).toEqual([expect.stringContaining("no window for you")]);
 	expect(notices[0]).toContain(cutTurn);
 	expect(await soma.job()).toMatchObject({ status: { state: "done", msg: expect.any(String) }, outcome: "未知" });
-	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知", notified: true }]);
+	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知" }]);
 
 	await soma.say("看 card-a");
 	expect(soma.results.at(-1)).toMatchObject({ handedOver: false, refusal: "cannot_resume" });
@@ -1991,7 +2001,7 @@ test("a turn cut and a window rex refuses: the turn is over, told once with why,
 	expect(notices[0]).toContain("no window for you");
 	expect(notices[0]).toContain("stays on ACP");
 	expect(await soma.job()).toMatchObject({ status: { state: "done", msg: expect.any(String) }, outcome: "未知" });
-	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知", notified: true }]);
+	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知" }]);
 	await soma.say("回覆 card-a RECALL");
 	expect(soma.results.at(-1)).toEqual({ sent: true });
 
@@ -2040,7 +2050,7 @@ test("a turn cut and a mark that will not write: the turn is over, told once wit
 	expect(notices[0]).toContain("could not be recorded");
 	expect(alive(pid as number)).toBe(true);
 	expect(await soma.closed()).toBe("");
-	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知", notified: true }]);
+	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知" }]);
 	await soma.until(async () => (await soma.job())?.status.state === "idle", "the idle the turn ended on");
 	await sleep(50);
 	expect(await soma.notices()).toEqual(notices);
@@ -2068,7 +2078,7 @@ test("a job whose process exited mid-turn and a mark that will not write: told o
 	expect(notices[0]).toContain(cutTurn);
 	expect(notices[0]).toContain("its next prompt starts it again in its session");
 	expect(soma.windowsOpened()).toEqual([]);
-	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知", notified: true }]);
+	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知" }]);
 	await rmdir(`${soma.acp.sessionsFile}.tmp`);
 
 	await soma.say("回覆 card-a RECALL");
@@ -2108,7 +2118,7 @@ test("a turn cut, a window rex refuses and a record that fails, then a commit: t
 		outcome: "未知",
 		toldBack: outcome.handedOver ? undefined : outcome.back,
 	});
-	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知", notified: true }]);
+	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知" }]);
 	await soma.say("回覆 card-a RECALL");
 	expect(soma.results.at(-1)).toEqual({ sent: true });
 
@@ -2138,7 +2148,7 @@ test("a turn cut, a mark that will not write and a record that fails: the human 
 	expect(notices).toEqual([expect.stringContaining("could not be recorded")]);
 	expect(notices[0]).toContain(cutTurn);
 	expect(alive(pid as number)).toBe(true);
-	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知", notified: true }]);
+	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知" }]);
 	await rmdir(`${soma.acp.sessionsFile}.tmp`);
 	soma.off();
 });
@@ -2214,7 +2224,7 @@ test("a refusal held while its retry is under way: no status, every call refused
 	const notices = await soma.notices();
 	expect(notices).toEqual([expect.stringContaining("could not be recorded")]);
 	expect(notices[0]).toContain(cutTurn);
-	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知", notified: true }]);
+	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知" }]);
 	await rmdir(`${soma.acp.sessionsFile}.tmp`);
 	soma.off();
 });
@@ -2247,7 +2257,7 @@ test("a refusal said twice to the handover bridge is told once: the second finds
 	expect(notices).toEqual([expect.stringContaining("no window for you")]);
 	expect(notices[0]).toContain(cutTurn);
 	expect(await soma.job()).toMatchObject({ status: { state: "done" }, outcome: "未知", toldRefusal: "refusal-1" });
-	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知", notified: true }]);
+	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知" }]);
 	await say({ ...refused, id: "refusal-2" });
 	expect(await soma.notices()).toHaveLength(2);
 	soma.off();
@@ -2438,7 +2448,7 @@ test.each([
 		expect(await soma.pids()).toEqual([]);
 		expect(await soma.job()).toMatchObject({ status: { state: "done", msg: expect.any(String) }, outcome: "未知" });
 		expect((await soma.job())?.handedOver).toBeUndefined();
-		expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知", notified: true }]);
+		expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知" }]);
 		expect(soma.windowsOpened()).toEqual([]);
 		await soma.say("回覆 card-a RECALL");
 		expect(soma.results.at(-1)).toEqual({ sent: true });
@@ -2456,7 +2466,7 @@ test("a job killed after the mark with no window, past the grace period: dormant
 
 	expect(await soma.notices()).toEqual([expect.stringContaining(interrupted)]);
 	expect((await soma.entry()).handingOver).toBeUndefined();
-	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知", notified: true }]);
+	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知" }]);
 	const next = await again(soma);
 	await sleep(50);
 	expect(counted(await next.notices(), backOnAcp)).toBe(0);
@@ -2481,7 +2491,7 @@ test("a job killed after the mark with no window, within the grace period: undec
 	expect(notices).toHaveLength(1);
 	expect(notices[0]).toContain(cutTurn);
 	expect(await soma.job()).toMatchObject({ status: { state: "done", msg: expect.any(String) }, outcome: "未知" });
-	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知", notified: true }]);
+	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知" }]);
 	soma.off();
 });
 

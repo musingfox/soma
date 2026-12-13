@@ -131,7 +131,7 @@ test("the bridge takes the resumed window's statuses: its turn is recorded, thou
 	// The idle the resumed claude came up in is no turn: its transcript ends where the launch turn left it.
 	expect(entries.filter((entry) => entry.kind === JOB_DONE).map((entry) => entry.data)).toEqual([
 		expect.objectContaining({ agent: "card-a", outcome: "完成" }),
-		expect.objectContaining({ agent: "card-a", outcome: "需要你", notified: true }),
+		expect.objectContaining({ agent: "card-a", outcome: "需要你" }),
 	]);
 });
 

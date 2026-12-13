@@ -27,7 +27,6 @@ import { directModel } from "./core/direct-model.ts";
 import { askExtension } from "./core/extensions/ask/index.ts";
 import { clock } from "./core/extensions/clock/index.ts";
 import { deferExtension } from "./core/extensions/defer/index.ts";
-import { DIGEST_PERIOD_MS, digest } from "./core/extensions/digest/index.ts";
 import { eventBridge, handoverBridge, reconcileDispatches } from "./core/extensions/dispatch/bridge.ts";
 import { foreignBridge } from "./core/extensions/dispatch/foreign.ts";
 import { hostDispatcher } from "./core/extensions/dispatch/host.ts";
@@ -88,7 +87,6 @@ const context = BACKGROUND_CONTEXT;
 const models = anthropicModels(anthropicAuthContext(config.anthropicApiKey));
 const side = openAgentPort(config);
 const { agents, dormant } = side;
-const digests = digest(agents);
 // A job a deferral's rerun makes due again is reclaimed after the reconcile, which may otherwise skip it while the
 // rerun still has it `sending`, or take that reclaim's `stopping` for one a crash cut short and stop the agent twice.
 let reconciled: () => void = () => {};
@@ -140,7 +138,6 @@ const extensions = [
 	memory,
 	schedule((id, c) => harness.abortTask(id, c)),
 	dispatchOver(side, readCard),
-	digests.extension,
 	defers.extension,
 	...(config.reflection ? [reflections.extension] : []),
 	...dreams.extensions,
@@ -198,7 +195,6 @@ const human = await startCore(
 			storage,
 		}),
 	[
-		() => digests.startDigest(root, DIGEST_PERIOD_MS, context),
 		...(config.reflection ? [() => reflections.startReflection(root, REFLECTION_PERIOD_MS, context)] : []),
 		() => dreams.start(root, context),
 	],

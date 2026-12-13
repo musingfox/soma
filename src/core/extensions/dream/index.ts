@@ -94,7 +94,7 @@ const reasonOf = (record: Extract<SubmissionRecord, { status: "unanswered" }>) =
 };
 
 /**
- * A periodic background review of soma's own records (ARCHITECTURE.md "Dream"), run like the digest and the reflection.
+ * A periodic background review of soma's own records (ARCHITECTURE.md "Dream"), run like the reflection.
  * When its time comes the tick pins the window's end and the last root entry it covers, and makes the conversation the
  * dream model answers in: owned by this task, with no extension, so no tool and no section, and nothing of the root's
  * context. It renders the window from storage, submits it there, and commits the answer as a `notice` to the human on

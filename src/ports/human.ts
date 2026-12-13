@@ -67,7 +67,7 @@ export type SaidOutcome =
 /**
  * requestId prefixes of rounds the core starts itself whose failure no client owns, so every client pushes it:
  * schedule, and the foreign bridge's wake, which it no longer starts (2026-12-13) but a db from before may still hold.
- * A digest round is not among them: on failure the digest task writes a notice with the reason. Nor is the event bridge's wake for a blocked job (`agent:`): the task that looks at the
+ * The event bridge's wake for a blocked job (`agent:`) is not among them: the task that looks at the
  * prompt once that round is over tells its failure, in the question it hands the prompt over with when the job still
  * waits on it, so the human gets one message.
  */

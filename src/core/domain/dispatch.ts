@@ -67,6 +67,8 @@ export type Job = {
 	readonly toldBack?: number;
 	// The id of the refusal the handover bridge last told, for a show_job that could not record it: not told again.
 	readonly toldRefusal?: string;
+	// How many of `decisions` a result notice of the job already listed; absent for none.
+	readonly toldDecisions?: number;
 	readonly decisions: Decision[];
 };
 

@@ -400,7 +400,7 @@ export async function commitCut(
 	doc.jobs[index] = { ...rest, status: HANDOVER_CUT, outcome: "未知" };
 	await tx.appendEntry(conversationId, {
 		kind: JOB_DONE,
-		data: { agent, card, state: "done", outcome: "未知", notified: true },
+		data: { agent, card, state: "done", outcome: "未知" },
 	});
 }
 
@@ -519,7 +519,7 @@ export function dispatchExtension(
 	});
 
 	const card = str({ description: "The blocked job's card" });
-	const reason = str({ description: "Why: written into the dispatch list for the human to check later" });
+	const reason = str({ description: "Why: recorded on the job and shown to the human with its next result" });
 	const respond = defineTool({
 		name: "respond",
 		description:
@@ -600,7 +600,7 @@ export function dispatchExtension(
 		name: "reply",
 		description:
 			"Send the human's answer to an agent whose result was 需要你, as its next prompt. " +
-			"Its next result comes back in the report like any other.",
+			"Its next result reaches the human like any other: a notice of its own, which the push levels may hold for a summary.",
 		parameters: obj({
 			card: str({ description: "The card of the job that asked" }),
 			text: str({ description: "What to send the agent: the human's answer, in their words" }),

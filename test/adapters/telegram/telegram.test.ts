@@ -321,14 +321,14 @@ test("a refused reaction is reported, and the answer and the next message still 
 	);
 });
 
-test("failures of schedule and event-bridge rounds are pushed; digest and other clients' failures are not", async () => {
+test("failures of schedule and event-bridge rounds are pushed; other clients' and a core round's with no class are not", async () => {
 	const human = new FakeHumanPort();
 	const { api, apiBase } = await bot();
 	start(human, apiBase);
 
 	human.emit({ type: "failure", requestId: "terminal:1", reason: "x" });
 	human.emit({ type: "failure", requestId: "schedule:4", reason: "模型出錯：y", class: "outcome" });
-	human.emit({ type: "failure", requestId: "digest:1", reason: "找不到模型" });
+	human.emit({ type: "failure", requestId: "agent:b:1", reason: "找不到模型" });
 
 	human.emit({ type: "failure", requestId: "agent:a:3", reason: "內部錯誤：z", class: "outcome" });
 
@@ -362,7 +362,7 @@ test("only this client's answers, schedule rounds and notices reach the chat", a
 
 	human.emit({ type: "answer", requestId: "terminal:1", content: "terminal answer" });
 	human.emit({ type: "answer", requestId: "agent:a:3", content: "herdr wake" });
-	human.emit({ type: "answer", requestId: "digest:2026-10-18T00:10:00.000Z", content: "digest round" });
+	human.emit({ type: "answer", requestId: "agent:b:1", content: "another wake" });
 	human.emit({ type: "run", state: "working" });
 	human.emit({ type: "job", card: "a", agent: "a", status: { state: "done" } });
 	human.emit({ type: "answer", requestId: "telegram:9", content: "mine" });

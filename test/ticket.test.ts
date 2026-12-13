@@ -110,7 +110,7 @@ test("a ticket the human asks for is dispatched with their request as the brief,
 	agents.finish("ticket-short-digest", `結果：完成\n${TICKET_CARD_LINE}soma-digest-too-long\n寫好了。`);
 	await settle();
 
-	// The card's name goes to the human at once, not at the next digest, nobody having touched the job.
+	// The card's name goes to the human in the turn's notice, nobody having touched the job.
 	const notices = (await entries()).filter((entry) => entry.kind === NOTICE);
 	expect(notices).toHaveLength(1);
 	expect(notices[0]?.data).toMatchObject({
@@ -119,7 +119,7 @@ test("a ticket the human asks for is dispatched with their request as the brief,
 		content: expect.stringContaining(`${TICKET_CARD_LINE}soma-digest-too-long`),
 	});
 	const done = (await entries()).filter((entry) => entry.kind === JOB_DONE);
-	expect(done.map((entry) => entry.data)).toMatchObject([{ outcome: "完成", notified: true }]);
+	expect(done.map((entry) => entry.data)).toMatchObject([{ outcome: "完成" }]);
 });
 
 test("a ticket job is not started twice, and a plain dispatch still reads its card", async () => {

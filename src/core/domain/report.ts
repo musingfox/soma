@@ -1,5 +1,5 @@
 import type { MessageClass, NoticeKind } from "../../ports/human.ts";
-import { type Decision, HUMAN_CHOSEN } from "./dispatch.ts";
+import type { Decision } from "./dispatch.ts";
 import { TICKET_CARD_LINE } from "./launch-prompt.ts";
 
 // The first line of a worker's final reply: 結果：完成／需要你／失敗.
@@ -13,51 +13,7 @@ export function outcomeOf(reply: string | undefined): Outcome | "未知" {
 	return (RESULT_LINE.exec(first)?.[1] as Outcome | undefined) ?? "未知";
 }
 
-// A human who answered or replied to a job this recently is likely still waiting on it.
-export const TOUCHED_MS = 10 * 60_000;
-
-/**
- * Whether a finished turn goes to the human at once instead of waiting for the next report: someone has to act on
- * 需要你 and 失敗, and a 完成 is awaited by a human who touched the job within TOUCHED_MS, who asked for the ticket
- * the job writes (its reply names the card), or who handed the job's session over to soma to go on with later.
- */
-export function urgent(
-	outcome: Outcome | "未知",
-	{
-		decisions,
-		ticket,
-		handoff,
-	}: { readonly decisions: readonly Decision[]; readonly ticket?: string; readonly handoff?: true },
-	now: number,
-): boolean {
-	if (outcome === "需要你" || outcome === "失敗") return true;
-	return (
-		outcome === "完成" &&
-		(ticket !== undefined ||
-			handoff === true ||
-			decisions.some(
-				(decision) =>
-					(decision.action === "replied" || (decision.action === "answered" && decision.reason === HUMAN_CHOSEN)) &&
-					now - Date.parse(decision.at) <= TOUCHED_MS,
-			))
-	);
-}
-
-export interface JobReport {
-	readonly card: string;
-	readonly agent: string;
-	readonly outcome?: Outcome | "未知";
-	readonly result?: string;
-	readonly decisions: readonly Decision[];
-}
-
-export interface Report {
-	readonly since: string;
-	readonly until: string;
-	readonly jobs: readonly JobReport[];
-}
-
-// Long enough for a result line and a few sentences of a worker's reply; the model writes a short report anyway.
+// Long enough for a result line and a few sentences of a worker's reply.
 const RESULT_LIMIT = 600;
 
 export const clip = (result: string) => (result.length > RESULT_LIMIT ? `${result.slice(0, RESULT_LIMIT)}…` : result);
@@ -74,8 +30,8 @@ export function screenBlock(screen: string): string {
 }
 
 /**
- * The notice of a turn told to the human at once. It carries the worker's own reply, result line first, so they can
- * answer it directly; an urgent turn always has one, since its outcome was read off it.
+ * The notice of a finished turn whose reply was read. It carries the worker's own reply, result line first, so the human
+ * can answer it directly.
  */
 export function resultNotice(job: { card: string; agent: string }, reply: string): string {
 	return `agent ${job.agent}（卡片 ${job.card}）這一輪結束了：\n${clip(reply.trim())}`;
@@ -86,31 +42,19 @@ export function resultDetail(job: { card: string; agent: string }, reply: string
 	return `agent ${job.agent}（卡片 ${job.card}）這一輪結束了：\n${reply.trim()}`;
 }
 
+/** The notice of a finished turn with no reply read: none was written, it could not be read, or the job moved since. */
+export function silentNotice(job: { card: string; agent: string }): string {
+	return `agent ${job.agent}（卡片 ${job.card}）這一輪結束了，沒有讀到回覆。`;
+}
+
 /**
- * The input that wakes the model for a report. The model never sees an entry's kind, so the source is stated in the
- * text itself.
+ * The judgements recorded on a job, one line each and each reason on one line, to append to its result notice: the
+ * human checks the model's judgements afterwards there. Empty when there are none.
  */
-export function digestPrompt(report: Report): string {
-	const lines = report.jobs.map((job) => {
-		const result = job.result?.trim();
-		const decisions = job.decisions.map(
-			(decision) => `\n  判斷（${decision.kind}，${decision.action}）：${decision.reason}`,
-		);
-		return (
-			`- 卡片 ${job.card}（agent ${job.agent}）結果：${job.outcome ?? "未知"}` +
-			(result ? `\n  回覆：${clip(result)}` : "") +
-			decisions.join("")
-		);
-	});
-	return (
-		`[digest ${report.since} ~ ${report.until}] 這段時間做完的工作：\n${lines.join("\n")}\n\n` +
-		"寫一份給人看的短報告，分成兩段，沒有內容的段落就不寫：\n" +
-		"要你注意：\n" +
-		"- 結果不是「完成」的工作，和人該回頭檢查的判斷，每件寫一行，寫出卡片和要人注意什麼。\n" +
-		"僅供參考：\n" +
-		"- 其他工作每件寫一行，寫出卡片和結果。\n" +
-		"結果是「未知」的也要列出。每句只講一件事，句子要短。不要貼表格、整段文件或其他長篇內容。"
-	);
+export function judgementLines(decisions: readonly Decision[]): string {
+	return decisions
+		.map((decision) => `\n判斷（${decision.kind}，${decision.action}）：${decision.reason.replace(/\s+/g, " ").trim()}`)
+		.join("");
 }
 
 // A character that would go on naming a card, so a line the summary holds only as the start of a longer name is missing.

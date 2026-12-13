@@ -895,7 +895,7 @@ test("readResult of a closed window reads the transcript its session left, and i
 	});
 	expect(await port.readResult("card-k")).toEqual({ id: "a-msg_1", text: "結果：完成" });
 
-	// A reclaim closes the window once its turn was read; the digest reads the turn again later.
+	// A reclaim closes the window once its turn was read; a read after it, as a `show_job` move's, reads the turn again.
 	blocks.splice(0);
 	expect(await port.readResult("card-k")).toEqual({ id: "a-msg_1", text: "結果：完成" });
 	// As after a restart: this process never saw the window.

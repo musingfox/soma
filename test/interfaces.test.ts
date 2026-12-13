@@ -79,12 +79,12 @@ test("a round no interface started is told the texts of the interfaces on, and o
 	expect(scheduled).toContain(WEB_ABILITIES);
 	expect(scheduled).not.toContain(TERMINAL_ABILITIES);
 
-	// After a Telegram round, so the digest round's section is its own and not the schedule round's left in place.
+	// After a Telegram round, so the wake round's section is its own and not the schedule round's left in place.
 	await round({ content: "hi", entry: { kind: TELEGRAM_KIND }, requestId: "telegram:1" });
-	const digest = (await round({ content: "digest", requestId: "digest:1" })).prompt;
-	expect(digest).toContain(TELEGRAM_ABILITIES);
-	expect(digest).toContain(WEB_ABILITIES);
-	expect(digest).not.toContain(TERMINAL_ABILITIES);
+	const wake = (await round({ content: "blocked", requestId: "agent:a:1" })).prompt;
+	expect(wake).toContain(TELEGRAM_ABILITIES);
+	expect(wake).toContain(WEB_ABILITIES);
+	expect(wake).not.toContain(TERMINAL_ABILITIES);
 });
 
 test("a round with no interface on still has the section, so no section is ever removed", async () => {

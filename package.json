@@ -25,7 +25,6 @@
 		"smoke:acp-handover-busy": "node smoke/acp-handover-busy.ts",
 		"smoke:push": "node smoke/push.ts",
 		"smoke:push-summary": "node smoke/push-summary.ts",
-		"smoke:digest": "node smoke/digest.ts",
 		"smoke:telegram-outage": "node smoke/telegram-outage.ts",
 		"smoke:telegram-multipart-recovery": "node smoke/telegram-multipart-recovery.ts",
 		"smoke:telegram-redelivery": "node smoke/telegram-redelivery.ts",

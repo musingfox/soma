@@ -149,6 +149,8 @@ export function escalation(
 /** A push some interfaces hold, kept with everything its summary and its re-sent question need. */
 export type HeldPush = Omit<PendingPush, "class"> & {
 	readonly class: MessageClass;
+	/** The full material the content was cut from, which the summary reads; none on one held before it was kept. */
+	readonly detail?: string;
 	/** The entry kinds of the interfaces holding it. */
 	readonly to: string[];
 };

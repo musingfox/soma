@@ -13,7 +13,7 @@ import {
 	summaryDue,
 	summaryRings,
 } from "../src/core/domain/push.ts";
-import { summaryPrompt } from "../src/core/domain/report.ts";
+import { cutAtLine, ITEM_LIMIT, summaryInput, TOTAL_LIMIT } from "../src/core/domain/report.ts";
 
 const MIN = 60_000;
 
@@ -221,8 +221,11 @@ test("a summary rings once per idle stretch: again only after the human typed si
 	expect(summaryRings({ [TERMINAL]: 10 * MIN, [TELEGRAM]: 41 * MIN }, 40 * MIN)).toBe(true);
 });
 
+const prompted = (held: { kind: "question" | "report"; class: "action" | "outcome" | "ambient"; content: string }[]) =>
+	summaryInput(held.map((push, index) => ({ key: `notice:${index}`, ...push }))).user;
+
 test("the summary's input lists the questions first, each push with its class", () => {
-	const prompt = summaryPrompt([
+	const prompt = prompted([
 		{ kind: "report", class: "outcome", content: "card a 完成" },
 		{ kind: "question", class: "action", content: "要讓 b 執行嗎？" },
 		{ kind: "report", class: "ambient", content: "記憶改了" },
@@ -231,14 +234,65 @@ test("the summary's input lists the questions first, each push with its class", 
 	expect(prompt).toContain("（工作結果）card a 完成");
 	expect(prompt).toContain("（soma 自己做的事）記憶改了");
 	expect(prompt).toMatch(/^\[summary\]/);
-	expect(summaryPrompt([{ kind: "report", class: "outcome", content: "x" }])).not.toContain("等人回答的問題：");
+	expect(prompted([{ kind: "report", class: "outcome", content: "x" }])).not.toContain("等人回答的問題：");
 	expect(prompt).toContain("只寫上面列出的訊息");
 });
 
 test("the summary keeps what waits on the human apart from what is only told, and leaves a question's options to the message that follows", () => {
-	const prompt = summaryPrompt([{ kind: "question", class: "action", content: "要讓 b 執行嗎？\n1. 是\n2. 否" }]);
+	const prompt = prompted([{ kind: "question", class: "action", content: "要讓 b 執行嗎？\n1. 是\n2. 否" }]);
 	const instruction = prompt.slice(prompt.lastIndexOf("寫一份給人看的摘要"));
 	expect(instruction.indexOf("要你決定：")).toBeLessThan(instruction.indexOf("僅供參考："));
 	expect(instruction).toContain("不要寫選項、編號或畫面內容");
 	expect(instruction).toContain("不要貼表格");
+});
+
+const lines = (prefix: string, count: number, width = 99) =>
+	Array.from({ length: count }, (_, index) => `${prefix}${index}`.padEnd(width, "x")).join("\n");
+
+test("a cut keeps whole lines within the limit, and a text within it whole", () => {
+	expect(cutAtLine("abc\ndef", 10)).toEqual({ text: "abc\ndef", cut: 0 });
+	expect(cutAtLine("abc\ndef\nghi", 9)).toEqual({ text: "abc\ndef", cut: 4 });
+	// One line longer than the limit is cut inside it.
+	expect(cutAtLine("abcdefgh", 5)).toEqual({ text: "abcde", cut: 3 });
+});
+
+test("the summary reads each push's full material, not its clipped notice, a long one cut at a line end", () => {
+	const reply = lines("reply line ", 30);
+	const long = lines("long line ", 60);
+	const { user, covered } = summaryInput([
+		{ key: "notice:1", kind: "report", class: "outcome", content: "clipped…", detail: reply },
+		{ key: "notice:2", kind: "report", class: "outcome", content: "no detail kept" },
+		{ key: "notice:3", kind: "report", class: "outcome", content: "clipped too…", detail: long },
+	]);
+	expect(user).toContain(reply);
+	expect(user).not.toContain("clipped…");
+	expect(user).toContain("no detail kept");
+	// 40 lines of 99 characters and their line ends fit in 4000; the 41st does not.
+	expect(user).toContain(lines("long line ", 40));
+	expect(user).not.toContain("long line 40");
+	expect(user).toContain(`（這則太長，後面 ${long.length - (40 * 100 - 1)} 字沒有列出）`);
+	expect(covered).toEqual(["notice:1", "notice:2", "notice:3"]);
+});
+
+test("past the total, a push is listed by its notice alone, or left for the next summary when even that does not fit", () => {
+	const full = (index: number) => lines(`push ${index} line `, 40);
+	const pushes = Array.from({ length: 12 }, (_, index) => ({
+		key: `notice:${index}`,
+		kind: "report" as const,
+		class: "outcome" as const,
+		content: `notice ${index}`,
+		detail: full(index),
+	}));
+	const { user, covered } = summaryInput(pushes);
+	// Ten full ones take 39990 characters; the eleventh fits by its notice, the twelfth not even so.
+	for (const index of Array.from({ length: 10 }, (_, each) => each)) expect(user).toContain(full(index));
+	expect(user).not.toContain("push 10 line");
+	expect(user).toContain("notice 10\n  （完整內容超過這份摘要的總長度上限，只列出通知本身）");
+	expect(user).not.toContain("notice 11");
+	expect(user).toContain("（另有 1 則訊息超過這份摘要的長度上限，沒有列出，留到下一份摘要。）");
+	expect(covered).toEqual(pushes.slice(0, 11).map((push) => push.key));
+	const listed = user.slice(user.indexOf("其他："), user.indexOf("（另有"));
+	expect(listed.length).toBeLessThan(TOTAL_LIMIT + 1_000);
+	expect(ITEM_LIMIT).toBe(4_000);
+	expect(TOTAL_LIMIT).toBe(40_000);
 });

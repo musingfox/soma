@@ -155,6 +155,7 @@ test("a blocked foreign agent the human is away from is told once as a decision 
 				],
 			},
 			foreign: { id: "pane-1", told: { fingerprint: "f00d", msg: "approve Bash: touch probe.txt" } },
+			detail: `${ITEM}\n\n畫面全文：\n\`\`\`\napprove Bash: touch probe.txt\n\`\`\``,
 		},
 	]);
 	expect(await soma.inputs()).toEqual([]);
@@ -188,7 +189,7 @@ test("the judgement's option leads the item's options, marked, with its reason, 
 	await soma.settle();
 
 	const [notice] = (await entriesOf(soma.root, NOTICE)).map(
-		(entry) => entry.data as { content: string; choices: { options: unknown } },
+		(entry) => entry.data as { content: string; choices: { options: unknown }; detail?: string },
 	);
 	expect(seen).toEqual([
 		{
@@ -209,7 +210,28 @@ test("the judgement's option leads the item's options, marked, with its reason, 
 		{ id: "1", label: "Yes" },
 		{ id: "3", label: "No" },
 	]);
+	// The summary reads the whole screen and the reply the judgement read, kept with the item.
+	expect(notice?.detail).toBe(
+		`${notice?.content}\n\n畫面全文：\n\`\`\`\n${three.msg}\n\`\`\`\n\n它上一輪的回覆：\nI will create probe.txt.`,
+	);
 	expect(soma.logged).toEqual([]);
+});
+
+test("a prompt with no options read keeps its whole screen as the notice's detail when the notice clips it", async () => {
+	const agents = new FakeAgentPort();
+	const soma = await core(await database(), agents);
+	const msg = `${"line of a long screen\n".repeat(40)}the end of the screen`;
+
+	agents.emitForeign(PANE, { state: "blocked", kind: "permission", msg, fingerprint: "f00d" }, 10);
+	await soma.settle();
+
+	const [notice] = (await entriesOf(soma.root, NOTICE)).map(
+		(entry) => entry.data as { content: string; detail?: string },
+	);
+	expect(notice?.content).not.toContain("the end of the screen");
+	expect(notice?.detail).toBe(
+		`要你決定：外部 agent Window 1（session work）卡住了，kind=permission，你不在它的畫面前。\n畫面：\n\`\`\`\n${msg}\n\`\`\``,
+	);
 });
 
 const UNAVAILABLE = `要你決定：外部 agent Window 1（session work）在等你核准權限：「approve Bash: touch probe.txt」。\n${NO_RECOMMENDATION}`;

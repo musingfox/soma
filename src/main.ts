@@ -23,6 +23,7 @@ import { SERVE_HOST, startWeb, ABILITIES as WEB_ABILITIES, ENTRY_KIND as WEB_KIN
 import { liveSession } from "./agent-cli/process-session.ts";
 import { dispatchOver, openAgentPort } from "./agent-side.ts";
 import { anthropicAuthContext, type Config, ConfigError, configPath, loadConfig } from "./config.ts";
+import { directModel } from "./core/direct-model.ts";
 import { askExtension } from "./core/extensions/ask/index.ts";
 import { clock } from "./core/extensions/clock/index.ts";
 import { deferExtension } from "./core/extensions/defer/index.ts";
@@ -53,6 +54,7 @@ import {
 	openStorage,
 	rootCompaction,
 } from "./core/harness.ts";
+import { SUMMARY_TOKENS } from "./core/hold.ts";
 import { openHumanPort } from "./core/human-port.ts";
 import { openOutbox } from "./core/outbox.ts";
 import { startCore } from "./core/startup.ts";
@@ -178,6 +180,13 @@ const policies = {
 	[TERMINAL_KIND]: config.push.terminal,
 	[WEB_KIND]: config.push.web,
 };
+// A summary is written by a direct request to the root's model, outside every conversation, so it has no tool; its text
+// then joins the root's context as that model's own message.
+const rootModel = models.getModel("anthropic", config.model);
+const summarizer = {
+	complete: directModel(models, rootModel, config.model, SUMMARY_TOKENS),
+	model: { api: rootModel?.api ?? "anthropic-messages", provider: "anthropic", id: config.model },
+};
 const human = await startCore(
 	harness,
 	() =>
@@ -185,6 +194,7 @@ const human = await startCore(
 			policies,
 			...(config.telegram && { defaultTarget: TELEGRAM_KIND }),
 			summaryIdleMs: config.summaryIdleMs,
+			summarizer,
 			storage,
 		}),
 	[
@@ -212,7 +222,7 @@ reconciled();
 const unlisten = eventBridge(root, agents, context).listen((error) => console.error("[soma] event bridge:", error));
 // Its first look at the foreign agents is at once, so a prompt that appeared while soma was down is pushed now.
 // The judgement of a decision item's prompt is a direct request to the root's model, outside every conversation.
-const judge = modelJudge(models, models.getModel("anthropic", config.model), config.model);
+const judge = modelJudge(models, rootModel, config.model);
 const unlistenForeign = foreignBridge(root, agents, context, { judge }).listen((error) =>
 	console.error("[soma] foreign bridge:", error),
 );

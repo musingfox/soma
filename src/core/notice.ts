@@ -34,6 +34,16 @@ export function noticeEntry(
 	return { kind: NOTICE, data };
 }
 
+/**
+ * A notice with `detail`, the full material its content was cut from (a job's whole reply, a foreign prompt's screen and
+ * the last reply judged), which the summary reads in its place. None when it says no more than the content.
+ */
+export function withDetail(entry: ReturnType<typeof noticeEntry>, detail: string) {
+	return detail.trim() === String(entry.data.content).trim()
+		? entry
+		: { kind: entry.kind, data: { ...entry.data, detail } };
+}
+
 // Durable spec 8.3: the reasons an input settles unanswered with; model_error and faulted carry the error text.
 const REASONS: Record<string, string> = {
 	model_error: "模型出錯",

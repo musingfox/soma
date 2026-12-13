@@ -22,9 +22,11 @@ import { runTelegram, ENTRY_KIND as TELEGRAM_KIND } from "../src/adapters/telegr
 import { runTerminal, ENTRY_KIND as TERMINAL_KIND } from "../src/adapters/terminal/index.ts";
 import { ENTRY_KIND as WEB_KIND } from "../src/adapters/web/index.ts";
 import { resolveConfig } from "../src/config.ts";
+import { directModel } from "../src/core/direct-model.ts";
 import { eventBridge, reconcileDispatches } from "../src/core/extensions/dispatch/bridge.ts";
 import { dispatchExtension } from "../src/core/extensions/dispatch/index.ts";
 import { openHarness, openStorage } from "../src/core/harness.ts";
+import { SUMMARY_TOKENS } from "../src/core/hold.ts";
 import { openHumanPort } from "../src/core/human-port.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -93,6 +95,11 @@ const human = await openHumanPort(harness, root, agents, context, {
 	checkMs: 200,
 	summaryIdleMs,
 	storage,
+	// The summary's own direct call, to the same faux model, as main.ts makes it to the root's.
+	summarizer: {
+		complete: directModel(models, faux.getModel(), "faux-1", SUMMARY_TOKENS),
+		model: { api: faux.getModel().api, provider: "faux", id: "faux-1" },
+	},
 });
 await reconcileDispatches(root, agents, context);
 eventBridge(root, agents, context).listen((error) => emit({ event: "bridge_error", error: String(error) }));

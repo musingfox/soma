@@ -14,7 +14,7 @@ import {
 	toldOf,
 } from "../../domain/foreign.ts";
 import { clip, screenBlock } from "../../domain/report.ts";
-import { noticeEntry } from "../../notice.ts";
+import { noticeEntry, withDetail } from "../../notice.ts";
 
 /** By foreign agent id, the prompt last told to the human; see `observeForeign`. */
 export const ForeignPrompts = defineDoc<{ told: Told }>({
@@ -39,8 +39,9 @@ export const JUDGE_MS = 30_000;
 /** The item's line when the judgement gave nothing: its options are then in screen order, none marked. */
 export const NO_RECOMMENDATION = "這次無法提供建議，選項依畫面順序列出。";
 
-function noticeContent(agent: ForeignAgent, { kind, msg }: Blocked): string {
-	const screen = msg ? `\n畫面：\n${screenBlock(clip(msg))}` : "";
+/** The notice of a prompt that is no decision item; `full` keeps its whole screen, for the summary. */
+function noticeContent(agent: ForeignAgent, { kind, msg }: Blocked, full = false): string {
+	const screen = msg ? `\n畫面：\n${screenBlock(full ? msg : clip(msg))}` : "";
 	return kind === "auth"
 		? `要你處理：${where(agent)}在等登入或憑證。${screen}`
 		: `要你決定：${where(agent)}卡住了，kind=${kind}，你不在它的畫面前。${screen}`;
@@ -70,6 +71,13 @@ function itemContent(agent: ForeignAgent, status: Answerable, recommendation: Re
 	return chosen === undefined || recommendation === undefined
 		? `${head}\n${NO_RECOMMENDATION}`
 		: `${head}\n建議選「${chosen.label}」，理由：${recommendation.reason}`;
+}
+
+/** A decision item's full material for the summary: its text, the whole screen and the last reply the judgement read. */
+function itemDetail(content: string, { msg }: Blocked, lastReply?: string): string {
+	const screen = msg ? `\n\n畫面全文：\n${screenBlock(msg)}` : "";
+	const reply = lastReply?.trim() ? `\n\n它上一輪的回覆：\n${lastReply.trim()}` : "";
+	return `${content}${screen}${reply}`;
 }
 
 function itemChoices(agent: ForeignAgent, status: Answerable, recommendation: Recommendation | undefined) {
@@ -134,18 +142,22 @@ export function foreignBridge(
 		return result;
 	}
 
-	/** The model's recommendation, or none when the judgement failed, timed out, was aborted or said anything else. */
+	/**
+	 * The model's recommendation, or none when the judgement failed, timed out, was aborted or said anything else, and
+	 * the agent's last reply it read, if it got that far.
+	 */
 	async function recommend(
 		agent: ForeignAgent,
 		status: Answerable,
 		signal: AbortSignal,
-	): Promise<Recommendation | undefined> {
+	): Promise<{ recommendation?: Recommendation; lastReply?: string }> {
+		let lastReply: string | undefined;
 		const bound = AbortSignal.any([signal, AbortSignal.timeout(judgeMs)]);
 		const gaveUp = new Promise<never>((_, reject) =>
 			bound.addEventListener("abort", () => reject(bound.reason), { once: true }),
 		);
 		const judged = (async () => {
-			const lastReply = (await agents.readForeignResult(agent.id).catch(() => undefined))?.text;
+			lastReply = (await agents.readForeignResult(agent.id).catch(() => undefined))?.text;
 			return judge(
 				{
 					where: where(agent),
@@ -162,16 +174,16 @@ export function foreignBridge(
 			const text = await Promise.race([judged, gaveUp]);
 			const recommendation = parseJudgement(text, status.options ?? []);
 			if (recommendation === undefined) log(`${agent.id}: no recommendation in ${JSON.stringify(text.slice(0, 300))}`);
-			return recommendation;
+			return { ...(recommendation && { recommendation }), ...(lastReply !== undefined && { lastReply }) };
 		} catch (error) {
 			if (!signal.aborted) log(`${agent.id}: ${bound.aborted ? `timed out after ${judgeMs} ms` : messageOf(error)}`);
-			return undefined;
+			return lastReply === undefined ? {} : { lastReply };
 		}
 	}
 
 	async function apply({ agent, watched }: ForeignStatusEvent, signal: AbortSignal): Promise<void> {
 		const { status } = agent;
-		let recommendation: Recommendation | undefined;
+		let judged: { recommendation?: Recommendation; lastReply?: string } = {};
 		if (status.state === "blocked" && answerable(status)) {
 			const told = await serially(() =>
 				conversation.commit(async (tx) => {
@@ -181,7 +193,7 @@ export function foreignBridge(
 			);
 			if (observeForeign(told, status, watched) === "push") {
 				if (signal.aborted) return;
-				recommendation = await recommend(agent, status, signal);
+				judged = await recommend(agent, status, signal);
 				// The agent moved past the prompt, or the bridge stopped, while it was judged: nothing is told of it.
 				if (signal.aborted) return;
 			}
@@ -209,18 +221,20 @@ export function foreignBridge(
 				if (!answerable(status)) {
 					await tx.appendEntry(
 						conversation.id,
-						noticeEntry("question", "action", noticeContent(agent, status), undefined, foreign),
+						withDetail(
+							noticeEntry("question", "action", noticeContent(agent, status), undefined, foreign),
+							noticeContent(agent, status, true),
+						),
 					);
 					return;
 				}
+				const { recommendation, lastReply } = judged;
+				const content = itemContent(agent, status, recommendation);
 				await tx.appendEntry(
 					conversation.id,
-					noticeEntry(
-						"question",
-						"action",
-						itemContent(agent, status, recommendation),
-						itemChoices(agent, status, recommendation),
-						foreign,
+					withDetail(
+						noticeEntry("question", "action", content, itemChoices(agent, status, recommendation), foreign),
+						itemDetail(content, status, lastReply),
 					),
 				);
 			}, context),

@@ -14,6 +14,7 @@ import { Holds } from "../src/core/hold.ts";
 import { openHumanPort } from "../src/core/human-port.ts";
 import { NOTICE } from "../src/core/notice.ts";
 import type { AgentState, AnswerRefusal } from "../src/ports/agent.ts";
+import { fauxSummarizer } from "./faux-summarizer.ts";
 
 const context = BACKGROUND_CONTEXT;
 const TOKEN = "123:test";
@@ -75,6 +76,7 @@ async function itemCore(preset: Preset) {
 		checkMs: 10,
 		summaryIdleMs: 30 * MIN,
 		storage,
+		summarizer: fauxSummarizer(models, faux),
 	});
 	cleanup.push(() => human.close());
 	const bridge = foreignBridge(root, agents, context, {

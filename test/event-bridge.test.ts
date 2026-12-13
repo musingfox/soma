@@ -450,6 +450,23 @@ test("需要你 is told to the human at once, without a model call, and once how
 	expect(await entriesOf(soma.root, JOB_DONE)).toMatchObject([{ data: { outcome: "需要你", notified: true } }]);
 });
 
+test("a 失敗 reply longer than the notice keeps the whole reply as the notice's detail, for the summary", async () => {
+	const agents = new FakeAgentPort();
+	const soma = await dispatched(await database(), agents, "card-a");
+	agents.emit("card-a", { state: "idle" });
+	await soma.settle();
+
+	const reply = `結果：失敗\n${"測試沒有過，原因如下。\n".repeat(60)}最後一行。`;
+	agents.finish("card-a", reply);
+	await soma.settle();
+
+	const [notice] = (await entriesOf(soma.root, NOTICE)).map(
+		(entry) => entry.data as { content: string; detail?: string },
+	);
+	expect(notice?.content).not.toContain("最後一行。");
+	expect(notice?.detail).toBe(`agent card-a（卡片 card-a）這一輪結束了：\n${reply}`);
+});
+
 test("a 需要你 reply listing options in the launch rules' form becomes a question offering them; one without offers none", async () => {
 	const agents = new FakeAgentPort();
 	const soma = await dispatched(await database(), agents, "card-a");
@@ -477,7 +494,9 @@ test("a 需要你 reply listing options in the launch rules' form becomes a ques
 			],
 			job: "card-a",
 		},
+		detail: "agent card-a（卡片 card-a）這一輪結束了：\n結果：需要你\n選 A 還是 B？\n選項：\n1. A\n2. B",
 	});
+	// A reply the notice holds whole keeps no detail.
 	expect(plain?.data).toEqual({
 		kind: "question",
 		class: "action",

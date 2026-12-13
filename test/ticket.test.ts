@@ -12,6 +12,7 @@ import { reflection } from "../src/core/extensions/reflection/index.ts";
 import { openHumanPort } from "../src/core/human-port.ts";
 import { NOTICE } from "../src/core/notice.ts";
 import type { SomaEvent } from "../src/ports/human.ts";
+import { fauxSummarizer } from "./faux-summarizer.ts";
 
 const context = BACKGROUND_CONTEXT;
 const open: Harness[] = [];
@@ -67,7 +68,7 @@ async function core() {
 	};
 	const entries = async () => (await root.entries({ order: "ascending" }, 1000, undefined, context)).items;
 	const jobs = async () => (await harness.snapshot(Dispatches, root.id, context))?.jobs ?? [];
-	return { agents, faux, harness, storage, root, reads, created, settle, entries, jobs };
+	return { agents, faux, models, harness, storage, root, reads, created, settle, entries, jobs };
 }
 
 test("a ticket the human asks for is dispatched with their request as the brief, not opened with open_card", async () => {
@@ -143,7 +144,7 @@ test.each([
 ] as const)(
 	"a ticket job's 完成 held for a summary-mode Telegram reaches it with the card's name once when the summary's model %s it",
 	async (_label, kept) => {
-		const { agents, faux, harness, storage, root, settle } = await core();
+		const { agents, faux, models, harness, storage, root, settle } = await core();
 		const TELEGRAM = "chat.telegram";
 		const human = await openHumanPort(harness, root, agents, context, {
 			defaultTarget: TELEGRAM,
@@ -151,6 +152,7 @@ test.each([
 			checkMs: 10,
 			summaryIdleMs: 0,
 			storage,
+			summarizer: fauxSummarizer(models, faux),
 		});
 		const seen: SomaEvent[] = [];
 		human.subscribe((event) => seen.push(event));

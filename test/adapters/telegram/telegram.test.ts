@@ -25,6 +25,7 @@ import { openHumanPort } from "../../../src/core/human-port.ts";
 import { Outboxes, openOutbox } from "../../../src/core/outbox.ts";
 import type { HumanPort, SomaEvent } from "../../../src/ports/human.ts";
 import type { DeliveryRecord, Outbox } from "../../../src/ports/outbox.ts";
+import { fauxSummarizer } from "../../faux-summarizer.ts";
 import { steppedModel } from "../../stepped-model.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -92,6 +93,7 @@ async function summaryCore(terminal: Preset = "instant") {
 		checkMs: 10,
 		summaryIdleMs: 30 * MIN,
 		storage,
+		summarizer: fauxSummarizer(models, faux),
 	});
 	cleanup.push(() => human.close());
 	const seen: SomaEvent[] = [];
@@ -138,6 +140,7 @@ async function jobCore({ summary = false } = {}) {
 					checkMs: 10,
 					summaryIdleMs: 30 * MIN,
 					storage,
+					summarizer: fauxSummarizer(models, faux),
 				}
 			: undefined,
 	);
@@ -2084,6 +2087,7 @@ async function reopenable() {
 			checkMs: 10,
 			summaryIdleMs: 30 * MIN,
 			storage,
+			summarizer: fauxSummarizer(models, faux),
 		});
 		cleanup.push(() => human.close());
 		return human;

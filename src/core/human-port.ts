@@ -49,7 +49,16 @@ import { ForeignPrompts } from "./extensions/dispatch/foreign.ts";
 import { answerJob, Dispatches } from "./extensions/dispatch/index.ts";
 import { recordFact } from "./extensions/memory/index.ts";
 import { Stops, settleStops } from "./extensions/stop/index.ts";
-import { forgetHolding, Holds, holding, type Push, summaries, textOf } from "./hold.ts";
+import {
+	forgetHolding,
+	Holds,
+	holding,
+	type Push,
+	retireRootSummary,
+	type Summarizer,
+	summaries,
+	textOf,
+} from "./hold.ts";
 import { failureContent, failureReason, isForwarded, NOTICE, noticeEntry } from "./notice.ts";
 
 /**
@@ -96,6 +105,10 @@ export interface PushOptions {
 	readonly summaryIdleMs?: number;
 	/** The Harness's own storage, read at start for a pushed round a crash left unheld. */
 	readonly storage?: Pick<Storage, "scanSubmissions">;
+	/** The model that writes the summaries; without one, what is held stays held. */
+	readonly summarizer?: Summarizer;
+	/** How long a summary's model call may take; 120 s by default. */
+	readonly summaryMs?: number;
 }
 
 const FIFTEEN_MINUTES = 15 * 60_000;
@@ -113,12 +126,13 @@ type NoticeData = {
 	target?: string;
 	delivery?: Record<string, Delivery>;
 	replyTo?: string[];
+	detail?: string;
 };
 
 /** What a notice entry pushes, when the policies decide on it: an escalation and a summary carry their own delivery. */
 function pushOf(entry: EntryRecord): Push | undefined {
 	if (entry.kind !== NOTICE) return undefined;
-	const { kind, content, choices, foreign, target, delivery, replyTo } = entry.data as NoticeData;
+	const { kind, content, choices, foreign, target, delivery, replyTo, detail } = entry.data as NoticeData;
 	if (target !== undefined || delivery !== undefined) return undefined;
 	const messageClass = classOf(entry.data as { class?: unknown });
 	return {
@@ -128,6 +142,7 @@ function pushOf(entry: EntryRecord): Push | undefined {
 		...(choices && { choices }),
 		...(foreign && { foreign }),
 		...(replyTo && { replyTo }),
+		...(detail !== undefined && { detail }),
 	};
 }
 
@@ -181,6 +196,8 @@ export async function openHumanPort(
 	if (!holds && held?.entry !== undefined) await forgetHolding(root, context);
 	// What is still held when no interface holds any more is summarized all the same.
 	const summarizes = holds || (held?.held.length ?? 0) > 0;
+	// Before the stops are read: a summary round a release before left running is stopped as the human's stop stops one.
+	if (held?.round?.submission !== undefined) await retireRootSummary(harness, root, context, now);
 	const hold = holds
 		? holding({
 				root,
@@ -209,6 +226,19 @@ export async function openHumanPort(
 				context,
 			)
 		: {};
+	// Made before the commits are handled, since the end of a round lets it tell the root model a summary sent.
+	const summary = summarizes
+		? summaries({
+				root,
+				context,
+				policies,
+				now,
+				presence: () => presence,
+				idleMs: push?.summaryIdleMs ?? THIRTY_MINUTES,
+				...(push?.summarizer && { summarizer: push.summarizer }),
+				...(push?.summaryMs !== undefined && { summaryMs: push.summaryMs }),
+			})
+		: undefined;
 	/**
 	 * What each interface does with a push the core starts. One that may escalate is kept as pending first, under the
 	 * key of what it came from, so a crash before it reaches anyone leaves it pending rather than lost; it may only when
@@ -254,6 +284,7 @@ export async function openHumanPort(
 		const before = run;
 		run = next;
 		if (changed && before !== undefined) emit({ type: "run", state: "idle" });
+		if (next === undefined && before !== undefined) void summary?.idle();
 		return changed && next !== undefined;
 	};
 	// requestIds of inputs placed in the running round. A follow-up input, as every input here is, never joins a round
@@ -607,17 +638,6 @@ export async function openHumanPort(
 	const checker =
 		defaultTarget === undefined ? undefined : setInterval(() => void check(defaultTarget), push?.checkMs ?? 30_000);
 	checker?.unref();
-	const summary = summarizes
-		? summaries({
-				harness,
-				root,
-				context,
-				policies,
-				now,
-				presence: () => presence,
-				idleMs: push?.summaryIdleMs ?? THIRTY_MINUTES,
-			})
-		: undefined;
 	const summarizer = summary && setInterval(() => void summary.check(), push?.checkMs ?? 30_000);
 	summarizer?.unref();
 
@@ -783,6 +803,7 @@ export async function openHumanPort(
 		async close() {
 			clearInterval(checker);
 			clearInterval(summarizer);
+			summary?.close();
 			commits.detach();
 			await watch.stop();
 			await live.stop();

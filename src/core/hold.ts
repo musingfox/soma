@@ -1,16 +1,20 @@
 import type { Context } from "@earendil-works/chord/context";
+import type { AssistantMessage } from "@earendil-works/pi-ai";
 import {
 	type Conversation,
 	defineDoc,
 	type EntryId,
 	type EntryRecord,
 	type Harness,
+	InboxDoc,
+	LiveDoc,
 	type Storage,
 	type SubmissionId,
 	type SubmissionRecord,
 	type Tx,
 } from "@earendil-works/pi-durable";
 import { type Delivery, MESSAGE_CLASSES, PUSHED_ANSWERS, PUSHED_FAILURES } from "../ports/human.ts";
+import type { Complete } from "./direct-model.ts";
 import type { Told } from "./domain/foreign.ts";
 import {
 	type HeldPush,
@@ -21,10 +25,11 @@ import {
 	summaryDue,
 	summaryRings,
 } from "./domain/push.ts";
-import { summaryPrompt, withCardLines } from "./domain/report.ts";
+import { SUMMARY_SYSTEM, summaryInput, withCardLines } from "./domain/report.ts";
 import { saidQuestions } from "./extensions/ask/index.ts";
 import { ForeignPrompts } from "./extensions/dispatch/foreign.ts";
 import { Dispatches } from "./extensions/dispatch/index.ts";
+import { Stops } from "./extensions/stop/index.ts";
 import { noticeEntry } from "./notice.ts";
 
 /**
@@ -48,8 +53,13 @@ type HoldState = {
 	rang?: number;
 	/** When the last summary attempt ended, sent or failed; the next waits the idle time from it. */
 	tried?: number;
-	/** The summary under way: its input, admitted in the commit that pinned the pushes it covers. */
-	round?: { requestId: string; submission: number; keys: string[] };
+	/**
+	 * The summary under way and the pushes it covers, pinned before its call. `submission` is only on one a release before
+	 * 2026-12-14 left: the root round it admitted, which `retireRootSummary` takes back.
+	 */
+	round?: { requestId: string; keys: string[]; submission?: number };
+	/** Summaries sent whose text the root model is yet to see, written into its context once it is idle. */
+	said?: { requestId: string; text: string }[];
 	/** Summaries begun so far, which numbers each one's requestId. */
 	begun?: number;
 };
@@ -208,11 +218,20 @@ export async function forgetHolding(root: Conversation, context: Context) {
 	}, context);
 }
 
-/** Entry kind of the input that wakes the model for a summary. */
-export const SUMMARY = "soma.summary";
+/** Entry kind of a summary's text in the root's context, written once the root is idle. */
+export const SUMMARY_SAID = "soma.summary.said";
+/** How long a summary's model call may take; past it the attempt failed. */
+export const SUMMARY_MS = 120_000;
+/** A summary is a few short lines a push; this leaves room for many pushes. */
+export const SUMMARY_TOKENS = 2_000;
+
+/** The model a summary is written by: one direct, tool-free call, and the model its text is told as in the root. */
+export interface Summarizer {
+	readonly complete: Complete;
+	readonly model: { readonly api: string; readonly provider: string; readonly id: string };
+}
 
 export interface SummaryOptions {
-	readonly harness: Harness;
 	readonly root: Conversation;
 	readonly context: Context;
 	readonly policies: Policies;
@@ -221,6 +240,10 @@ export interface SummaryOptions {
 	readonly presence: () => Presence;
 	/** How long the human types nowhere before what is held is summarized. */
 	readonly idleMs: number;
+	/** Without one every attempt fails, and what is held stays held. */
+	readonly summarizer?: Summarizer;
+	readonly summaryMs?: number;
+	readonly log?: (message: string) => void;
 }
 
 const delivered = (entry: ReturnType<typeof noticeEntry>, delivery: Record<string, Delivery>) => ({
@@ -228,27 +251,82 @@ const delivered = (entry: ReturnType<typeof noticeEntry>, delivery: Record<strin
 	data: { ...entry.data, delivery },
 });
 
+const NO_USAGE = {
+	input: 0,
+	output: 0,
+	cacheRead: 0,
+	cacheWrite: 0,
+	totalTokens: 0,
+	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+};
+
+/**
+ * The root model's own message saying what a summary told the human, so it can answer about it on any interface. It
+ * reports no usage: the request that wrote it was not the root's, and compaction measures the root's context by the
+ * usage its newest assistant message reports.
+ */
+function saidEntry(
+	summarizer: Summarizer | undefined,
+	{ requestId, text }: { requestId: string; text: string },
+	at: number,
+) {
+	const message: AssistantMessage = {
+		role: "assistant",
+		content: [{ type: "text", text: `[summary] 你不在時我送出的摘要：\n${text}` }],
+		api: summarizer?.model.api ?? "unknown",
+		provider: summarizer?.model.provider ?? "unknown",
+		model: summarizer?.model.id ?? "unknown",
+		usage: NO_USAGE,
+		stopReason: "stop",
+		timestamp: at,
+	};
+	return { kind: SUMMARY_SAID, data: { requestId }, model: [message] };
+}
+
+/** Whether a write placed now lands between rounds: no run, and nothing queued that the write would start. */
+const between = async (tx: Tx, root: Conversation) =>
+	(await tx.doc(LiveDoc, root.id)).run === undefined && (await tx.doc(InboxDoc, root.id)).items.length === 0;
+
 /**
  * The summary of what interfaces hold (ARCHITECTURE.md "Whom to push to"). Once everything held is past the wait, the
  * held questions whose prompt is gone leave the doc, and they do not count towards what is due: the summary waits for
- * the rest. Once that is due, one commit pins it and admits the input that asks the model for the summary, so a restart
- * waits on the same round. When the round answers, one commit writes the summary, with each `卡片：` line of what it
- * covers that the model left out (`withCardLines`), ringing on the interfaces holding
- * what it covers unless one rang since the human last typed, sends each question still waiting there again with its
- * buttons and no sound, and stops holding what it covered. A round that fails keeps everything held. Either way the
- * end of the attempt is kept, and the next summary waits the idle time from it.
+ * the rest. Once that is due, one commit pins what it covers, and one direct, tool-free model call writes it from each
+ * covered push's full material (`summaryInput`); nothing is admitted to the root, so nothing the summary's model writes
+ * can act on an agent. A restart during the call pins nothing new and calls again. When it answers, one commit writes
+ * the summary, with each `卡片：` line of what it covers that the model left out (`withCardLines`), ringing on the
+ * interfaces holding what it covers unless one rang since the human last typed, sends each question still waiting
+ * there again with its buttons and no sound, and stops holding what it covered. A call that fails or passes
+ * `summaryMs` keeps everything held. Either way the end of the attempt is kept, and the next summary waits the idle time
+ * from it. The summary's text goes into the root's context as the root model's own message once no round runs
+ * (`said`), so it never lands inside a round.
  */
-export function summaries({ harness, root, context, policies, now, presence, idleMs }: SummaryOptions) {
+export function summaries({
+	root,
+	context,
+	policies,
+	now,
+	presence,
+	idleMs,
+	summarizer,
+	summaryMs = SUMMARY_MS,
+	log = (message) => console.error(`[soma] ${message}`),
+}: SummaryOptions) {
 	const prompts = async (tx: Tx) => ({
 		jobs: copy((await tx.doc(Dispatches, root.id)).jobs),
 		told: copy((await tx.doc(ForeignPrompts, root.id)).told) as Told,
 		said: await saidQuestions(tx, root.id),
 	});
 
+	/** The summary to write: one pinned before, a restart having cut its call short, or one pinned now if due. */
 	const pin = () =>
 		root.commit(async (tx) => {
 			const doc = await tx.doc(Holds, root.id);
-			if (doc.round !== undefined) return copy(doc.round);
+			if (doc.round !== undefined) {
+				const keys = doc.round.keys;
+				const { user, covered } = summaryInput(copy(doc.held).filter((push) => keys.includes(push.key)));
+				doc.round = { requestId: doc.round.requestId, keys: covered };
+				return { requestId: doc.round.requestId, keys: covered, user };
+			}
 			const held = copy(doc.held);
 			if (!summaryDue(held, presence(), doc.tried, now(), idleMs)) return undefined;
 			const { jobs, told, said } = await prompts(tx);
@@ -257,20 +335,23 @@ export function summaries({ harness, root, context, policies, now, presence, idl
 			if (!summaryDue(live, presence(), doc.tried, now(), idleMs)) return undefined;
 			const begun = (doc.begun ?? 0) + 1;
 			const requestId = `summary:${begun}`;
-			const keys = live.map((push) => push.key);
-			const submission = await root.admit(tx, {
-				type: "input",
-				content: summaryPrompt(live),
-				entry: { kind: SUMMARY, data: { keys } },
-				requestId,
-				whenBusy: "followUp",
-			});
+			const { user, covered } = summaryInput(live);
 			doc.begun = begun;
-			doc.round = { requestId, submission, keys };
-			return copy(doc.round);
+			doc.round = { requestId, keys: covered };
+			return { requestId, keys: covered, user };
 		}, context);
 
-	const send = (round: NonNullable<HoldState["round"]>, summary: string) =>
+	/** The call, bounded by `summaryMs`; a close aborts it through `stopping`. */
+	async function write(user: string, stopping: AbortSignal): Promise<string> {
+		if (summarizer === undefined) throw new Error("no model to write it");
+		const bound = AbortSignal.any([stopping, AbortSignal.timeout(summaryMs)]);
+		const gaveUp = new Promise<never>((_, reject) =>
+			bound.addEventListener("abort", () => reject(new Error(`timed out after ${summaryMs} ms`)), { once: true }),
+		);
+		return Promise.race([summarizer.complete({ system: SUMMARY_SYSTEM, user }, bound), gaveUp]);
+	}
+
+	const send = (round: { requestId: string; keys: string[] }, summary: string) =>
 		root.commit(async (tx) => {
 			const doc = await tx.doc(Holds, root.id);
 			if (doc.round?.requestId !== round.requestId) return;
@@ -286,13 +367,17 @@ export function summaries({ harness, root, context, policies, now, presence, idl
 				summary,
 				covered.map((push) => push.content),
 			);
+			const said = { requestId: round.requestId, text: content };
+			// Admitted before the commit's table writes, as an admission must be.
+			if (await between(tx, root)) await root.admit(tx, { type: "write", entry: saidEntry(summarizer, said, now()) });
+			else doc.said = [...copy(doc.said ?? []), said];
 			await tx.appendEntry(
 				root.id,
 				delivered(noticeEntry("report", messageClass, content), only(to, rings ? "ring" : "quiet")),
 			);
-			const { jobs, told, said } = await prompts(tx);
+			const { jobs, told, said: answered } = await prompts(tx);
 			for (const push of covered) {
-				if (push.kind !== "question" || promptGone(push, jobs, told, said)) continue;
+				if (push.kind !== "question" || promptGone(push, jobs, told, answered)) continue;
 				const question = noticeEntry("question", push.class, push.content, push.choices, push.foreign);
 				await tx.appendEntry(root.id, delivered(question, only(push.to, "quiet")));
 			}
@@ -302,35 +387,96 @@ export function summaries({ harness, root, context, policies, now, presence, idl
 			if (rings) doc.rang = now();
 		}, context);
 
+	/** Writes the summaries the root model is yet to see into its context, one a commit, while no round runs. */
+	async function tell() {
+		for (;;) {
+			const left = await root.commit(async (tx) => {
+				const doc = await tx.doc(Holds, root.id);
+				const [next, ...rest] = copy(doc.said ?? []);
+				if (next === undefined || !(await between(tx, root))) return 0;
+				await root.admit(tx, { type: "write", entry: saidEntry(summarizer, next, now()) });
+				if (rest.length > 0) doc.said = rest;
+				else delete doc.said;
+				return rest.length;
+			}, context);
+			if (left === 0) return;
+		}
+	}
+
+	const stop = new AbortController();
 	let running = false;
 	return {
 		/** Summarizes what is held once that is due, or finishes a summary a restart cut short. */
 		async check() {
-			if (running) return;
+			if (running || stop.signal.aborted) return;
 			running = true;
 			try {
+				await tell();
 				const round = await pin();
 				if (round === undefined) return;
-				const settled = await (await harness.submission(round.submission as SubmissionId, context))?.wait(context);
-				if (settled?.type === "input" && settled.status === "done") {
-					const range = { minEntryId: settled.answer, maxEntryId: settled.answer };
-					const [answer] = (await root.entries(range, 1, undefined, context)).items;
-					await send(round, answer === undefined ? "" : textOf(answer));
+				let summary: string;
+				try {
+					summary = await write(round.user, stop.signal);
+				} catch (error) {
+					// A close is no failure: the next start calls again.
+					if (stop.signal.aborted) return;
+					log(
+						`summary ${round.requestId} failed (${error instanceof Error ? error.message : String(error)}); what it covers stays held`,
+					);
+					await root.commit(async (tx) => {
+						const doc = await tx.doc(Holds, root.id);
+						if (doc.round?.requestId !== round.requestId) return;
+						delete doc.round;
+						doc.tried = now();
+					}, context);
 					return;
 				}
-				const reason = settled?.type === "input" && settled.status === "unanswered" ? settled.reason : "no round";
-				console.error(`[soma] summary ${round.requestId} failed (${reason}); what it covers stays held`);
-				await root.commit(async (tx) => {
-					const doc = await tx.doc(Holds, root.id);
-					if (doc.round?.requestId !== round.requestId) return;
-					delete doc.round;
-					doc.tried = now();
-				}, context);
+				if (stop.signal.aborted) return;
+				await send(round, summary);
 			} catch (error) {
 				console.error("[soma] summary:", error);
 			} finally {
 				running = false;
 			}
 		},
+		/** Writes what the root model is yet to see of the summaries sent, now that a round may have ended. */
+		async idle() {
+			await tell().catch((error: unknown) => console.error("[soma] summary said:", error));
+		},
+		/** Aborts a call under way; it is made again at the next start. */
+		close() {
+			stop.abort();
+		},
 	};
+}
+
+/**
+ * A summary a release before 2026-12-14 left pinned as a root round (`round.submission`, input `summary:<n>`), which
+ * must never run as a round with tools: a queued one is withdrawn, and a running one is stopped as the human's stop
+ * stops a round, so no tool call starts in it and it is aborted once none runs. What it covered stays pinned, without
+ * the round, so the next check summarizes it by the tool-free call. Run before the HumanPort reads the stops.
+ */
+export async function retireRootSummary(
+	harness: Pick<Harness, "abortSubmission" | "snapshot">,
+	root: Conversation,
+	context: Context,
+	now: () => number,
+) {
+	const pinned = await harness.snapshot(Holds, root.id, context);
+	const submission = pinned?.round?.submission as SubmissionId | undefined;
+	if (submission === undefined) return;
+	const withdrawn = await harness.abortSubmission(submission, context, root.id);
+	await root.commit(async (tx) => {
+		const doc = await tx.doc(Holds, root.id);
+		if (doc.round?.submission !== submission) return;
+		const { run } = await tx.doc(LiveDoc, root.id);
+		const round = run?.inputs[0];
+		if (withdrawn === "already_placed" && run !== undefined && round !== undefined && run.inputs.includes(submission)) {
+			const stops = await tx.doc(Stops, root.id);
+			if (!stops.stops.some((stop) => stop.settled === undefined && stop.round === round))
+				stops.stops.push({ round, inputs: [...run.inputs], at: now() });
+		}
+		const { submission: _gone, ...rest } = copy(doc.round);
+		doc.round = rest;
+	}, context);
 }

@@ -2,15 +2,16 @@ import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import type { AssistantMessage } from "@earendil-works/pi-ai";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
-import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
+import { createRegistry, type EntryRecord, Harness, LiveDoc, MemoryStorage } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";
 import { type Policies, PRESETS } from "../src/core/domain/push.ts";
+import { SUMMARY_SYSTEM } from "../src/core/domain/report.ts";
 import { Questions } from "../src/core/extensions/ask/index.ts";
 import { Dispatches, dispatchExtension } from "../src/core/extensions/dispatch/index.ts";
-import { Holds } from "../src/core/hold.ts";
-import { openHumanPort, Pushes } from "../src/core/human-port.ts";
-import { noticeEntry } from "../src/core/notice.ts";
+import { Holds, SUMMARY_SAID, type Summarizer } from "../src/core/hold.ts";
+import { openHumanPort, Pushes, type PushOptions } from "../src/core/human-port.ts";
+import { noticeEntry, withDetail } from "../src/core/notice.ts";
 import type { AgentState } from "../src/ports/agent.ts";
 import type { SomaEvent } from "../src/ports/human.ts";
 
@@ -30,28 +31,47 @@ const boom = () => {
 	throw new Error("401 invalid x-api-key");
 };
 
-type Model = (prompt: string) => AssistantMessage | Promise<AssistantMessage>;
+type Model = (prompt: string, signal?: AbortSignal) => AssistantMessage | Promise<AssistantMessage>;
 const writes: Model = (prompt) =>
 	fauxAssistantMessage(prompt.startsWith("[summary]") ? "摘要：三件事和一個問題。" : "好。");
 
+const textOf = (content: unknown) =>
+	typeof content === "string"
+		? content
+		: ((content as { type: string; text?: string }[] | undefined) ?? []).map((part) => part.text ?? "").join("");
+
 /**
- * A HumanPort with Telegram as the default target, on a clock the test moves and a model answering each input's text
- * with `model`, every text kept in `prompts`; `open` reopens it on the same store, as a restart does.
+ * A HumanPort with Telegram as the default target, on a clock the test moves. `model` answers each root round's input
+ * and each summary call's input, every one kept in `prompts`; the root's alone are in `rounds`, with the messages each
+ * was sent in `contexts`, and the summary calls' system prompts in `systems`. `open` reopens it on the same store, as a
+ * restart does.
  */
 async function holdingPort(model: Model = writes) {
 	const faux = fauxProvider();
 	const prompts: string[] = [];
+	const rounds: string[] = [];
+	const contexts: { role: string; content: unknown }[][] = [];
+	const systems: string[] = [];
 	faux.setResponses(
-		Array.from({ length: 50 }, () => (transcript: { messages: { role: string; content: unknown }[] }) => {
-			const last = transcript.messages.findLast((message) => message.role === "user")?.content;
-			const prompt =
-				typeof last === "string"
-					? last
-					: ((last as { type: string; text?: string }[] | undefined) ?? []).map((part) => part.text ?? "").join("");
-			prompts.push(prompt);
-			return model(prompt);
-		}),
+		Array.from(
+			{ length: 50 },
+			() => (transcript: { messages: { role: string; content: unknown }[] }, options?: { signal?: AbortSignal }) => {
+				const prompt = textOf(transcript.messages.findLast((message) => message.role === "user")?.content);
+				prompts.push(prompt);
+				rounds.push(prompt);
+				contexts.push([...transcript.messages]);
+				return model(prompt, options?.signal);
+			},
+		),
 	);
+	const summarizer: Summarizer = {
+		async complete({ system, user }) {
+			systems.push(system);
+			prompts.push(user);
+			return textOf((await model(user)).content);
+		},
+		model: { api: "faux", provider: "faux", id: "faux-1" },
+	};
 	const models = createModels();
 	models.setProvider(faux.provider);
 	const registry = createRegistry();
@@ -66,13 +86,15 @@ async function holdingPort(model: Model = writes) {
 	await root.commit(async (tx) => {
 		(await tx.doc(Pushes, root.id)).presence[TERMINAL] = clock;
 	}, context);
-	const open = async (policies: Policies = SUMMARY) => {
+	const open = async (policies: Policies = SUMMARY, options: Partial<PushOptions> = {}) => {
 		const human = await openHumanPort(harness, root, new FakeAgentPort(), context, {
 			defaultTarget: TELEGRAM,
 			policies,
 			now: () => clock,
 			checkMs: 10,
 			storage,
+			summarizer,
+			...options,
 		});
 		cleanup.push(() => human.close());
 		const seen: SomaEvent[] = [];
@@ -88,9 +110,18 @@ async function holdingPort(model: Model = writes) {
 		root.commit(async (tx) => {
 			(await tx.doc(Dispatches, root.id)).jobs = [{ card: "a", agent: "a", sessionId: "s", status, decisions: [] }];
 		}, context);
+	const submissions = async () =>
+		(await storage.scanSubmissions({ conversationId: root.id }, 500, undefined, context)).items;
+	const entries = async () => (await root.entries({ order: "ascending" }, 500, undefined, context)).items;
 	return {
+		harness,
+		submissions,
+		entries,
 		root,
 		prompts,
+		rounds,
+		contexts,
+		systems,
 		job,
 		open,
 		notices,
@@ -627,7 +658,7 @@ describe("summary", () => {
 		expect(summariesOf(second.seen)[0]?.delivery?.[TELEGRAM]).toBe("quiet");
 	});
 
-	test("a summary cut short by a restart is finished by the next start, once", async () => {
+	test("a summary whose call a restart cut short is called again by the next start and sent once", async () => {
 		let release = () => {};
 		const gate = new Promise<void>((resolve) => {
 			release = resolve;
@@ -636,7 +667,7 @@ describe("summary", () => {
 			if (prompt.startsWith("[summary]")) await gate;
 			return writes(prompt);
 		});
-		const { root, open, advance, settle, prompts } = port;
+		const { root, open, advance, settle, prompts, held } = port;
 		const first = await heldFour(port);
 		advance(30 * MIN);
 		await vi.waitFor(async () =>
@@ -649,7 +680,11 @@ describe("summary", () => {
 		await vi.waitFor(() => expect(summariesOf(second.seen)).toHaveLength(1));
 		await settle();
 		expect(summariesOf(second.seen)).toHaveLength(1);
-		expect(prompts.filter((each) => each.startsWith("[summary]"))).toHaveLength(1);
+		// The same pushes, pinned before the first call, are the input of the second.
+		const [cut, again] = prompts.filter((each) => each.startsWith("[summary]"));
+		expect(again).toBe(cut);
+		expect(await held()).toEqual([]);
+		expect(await root.commit(async (tx) => (await tx.doc(Holds, root.id)).begun, context)).toBe(1);
 	});
 
 	test("what is still held when the config stops holding is summarized all the same, and nothing new is held", async () => {
@@ -678,3 +713,228 @@ describe("summary", () => {
 		expect(prompts).toEqual([]);
 	});
 });
+
+describe("a summary by a call of its own", () => {
+	const summariesOf = (events: SomaEvent[]) =>
+		events.flatMap((event) =>
+			event.type === "notice" && event.kind === "report" && event.content.startsWith("摘要") ? [event] : [],
+		);
+	const said = (entries: readonly EntryRecord[]) => entries.filter((entry) => entry.kind === SUMMARY_SAID);
+	const assistantTexts = (messages: readonly { role: string; content: unknown }[]) =>
+		messages.filter((message) => message.role === "assistant").map((message) => textOf(message.content));
+
+	test("is written by one call outside the root: no input is admitted and the root's model is not asked", async () => {
+		const port = await holdingPort();
+		const { open, advance, held, prompts, rounds, systems, submissions } = port;
+		const { human, seen } = await open();
+		await human.notify("card b 完成", "report", "outcome");
+		await vi.waitFor(async () => expect(await held()).toHaveLength(1));
+		const before = (await submissions()).length;
+
+		advance(30 * MIN);
+		await vi.waitFor(() => expect(summariesOf(seen)).toHaveLength(1));
+		expect(prompts.filter((each) => each.startsWith("[summary]"))).toHaveLength(1);
+		expect(rounds).toEqual([]);
+		expect(systems).toEqual([SUMMARY_SYSTEM]);
+		const after = await submissions();
+		expect(after.filter((record) => record.type === "input")).toEqual([]);
+		// The one write that tells the root model what the summary said.
+		expect(after.slice(before).map((record) => [record.type, record.status])).toEqual([["write", "done"]]);
+	});
+
+	test("reads each push's full material: a notice's detail in place of its clipped content", async () => {
+		const port = await holdingPort();
+		const { root, open, advance, held, prompts } = port;
+		const { seen } = await open();
+		const reply = `結果：完成\n${"第一段很長的說明。\n".repeat(80)}最後一行在 600 字之後。`;
+		await root.submit(
+			{ type: "write", entry: withDetail(noticeEntry("report", "outcome", `${reply.slice(0, 600)}…`), reply) },
+			context,
+		);
+		await vi.waitFor(async () => expect(await held()).toHaveLength(1));
+		expect((await held())[0].detail).toBe(reply);
+
+		advance(30 * MIN);
+		await vi.waitFor(() => expect(summariesOf(seen)).toHaveLength(1));
+		const prompt = prompts.find((each) => each.startsWith("[summary]")) ?? "";
+		expect(prompt).toContain("最後一行在 600 字之後。");
+		expect(prompt).not.toContain("…");
+	});
+
+	test("a call past its bound fails: everything stays held, nothing is pushed, and the attempt is recorded", async () => {
+		const port = await holdingPort((prompt) =>
+			prompt.startsWith("[summary]") ? new Promise<AssistantMessage>(() => {}) : writes(prompt),
+		);
+		const { root, open, advance, held, notices } = port;
+		const errors = vi.spyOn(console, "error").mockImplementation(() => {});
+		cleanup.push(async () => errors.mockRestore());
+		const { human, seen } = await open(SUMMARY, { summaryMs: 50 });
+		await human.notify("card b 完成", "report", "outcome");
+		await vi.waitFor(async () => expect(await held()).toHaveLength(1));
+		const before = notices(seen).length;
+
+		advance(30 * MIN);
+		await vi.waitFor(() =>
+			expect(errors).toHaveBeenCalledWith(
+				"[soma] summary summary:1 failed (timed out after 50 ms); what it covers stays held",
+			),
+		);
+		const doc = await root.commit(async (tx) => JSON.parse(JSON.stringify(await tx.doc(Holds, root.id))), context);
+		expect(doc.round).toBeUndefined();
+		expect(doc.tried).toBe(130 * MIN);
+		expect(doc.held).toHaveLength(1);
+		expect(notices(seen)).toHaveLength(before);
+	});
+
+	test("the root model sees what the summary said, as its own message, in its next round", async () => {
+		const port = await holdingPort();
+		const { root, open, advance, held, contexts, entries } = port;
+		const { human, seen } = await open();
+		await human.notify("card b 完成", "report", "outcome");
+		await vi.waitFor(async () => expect(await held()).toHaveLength(1));
+		advance(30 * MIN);
+		await vi.waitFor(() => expect(summariesOf(seen)).toHaveLength(1));
+		await vi.waitFor(async () => expect(said(await entries())).toHaveLength(1));
+
+		await human.submit({ content: "剛剛摘要說了什麼？", entry: { kind: TERMINAL }, requestId: "terminal:1" });
+		await root.waitForIdle(context);
+		expect(assistantTexts(contexts.at(-1) ?? [])).toEqual([
+			"[summary] 你不在時我送出的摘要：\n摘要：三件事和一個問題。",
+		]);
+		expect(said(await entries())[0]?.model?.[0]).toMatchObject({
+			role: "assistant",
+			provider: "faux",
+			model: "faux-1",
+			usage: { input: 0, output: 0, totalTokens: 0 },
+		});
+	});
+
+	test("a summary sent while a root round runs reaches the root's context after that round, across a restart", async () => {
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const port = await holdingPort(async (prompt) => {
+			if (prompt === "慢慢來") await gate;
+			return writes(prompt);
+		});
+		const { root, open, advance, held, contexts, entries, settle } = port;
+		const first = await open();
+		await first.human.notify("card b 完成", "report", "outcome");
+		await vi.waitFor(async () => expect(await held()).toHaveLength(1));
+		// A round no interface started, so the human's presence does not move and the summary is due all the same.
+		await root.submit({ type: "input", content: "慢慢來", entry: { kind: "test" }, requestId: "test:1" }, context);
+		advance(30 * MIN);
+		await vi.waitFor(() => expect(summariesOf(first.seen)).toHaveLength(1));
+		await settle();
+		expect(said(await entries())).toEqual([]);
+		const pending = await root.commit(
+			async (tx) => JSON.parse(JSON.stringify((await tx.doc(Holds, root.id)).said)),
+			context,
+		);
+		expect(pending).toEqual([{ requestId: "summary:1", text: "摘要：三件事和一個問題。" }]);
+		await first.human.close();
+
+		// No check runs on this port's clock: only the end of the round tells the root model.
+		const second = await open(SUMMARY, { checkMs: 60 * MIN });
+		release();
+		await root.waitForIdle(context);
+		await vi.waitFor(async () => expect(said(await entries())).toHaveLength(1));
+		const all = await entries();
+		const answer = all.findLast(
+			(entry) => entry.id < (said(all)[0]?.id ?? 0) && entry.model?.some((m) => m.role === "assistant"),
+		);
+		expect(assistantTexts(answer?.model ?? [])).toEqual(["好。"]);
+		expect(await root.commit(async (tx) => (await tx.doc(Holds, root.id)).said, context)).toBeUndefined();
+
+		await second.human.submit({ content: "第二件是什麼？", entry: { kind: TERMINAL }, requestId: "terminal:2" });
+		await root.waitForIdle(context);
+		expect(assistantTexts(contexts.at(-1) ?? []).at(-1)).toBe(
+			"[summary] 你不在時我送出的摘要：\n摘要：三件事和一個問題。",
+		);
+	});
+
+	test("a summary round a release before left queued is withdrawn, and what it covered is summarized by the call", async () => {
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const port = await holdingPort(async (prompt) => {
+			if (prompt === "慢慢來") await gate;
+			return writes(prompt);
+		});
+		const { root, open, advance, held, rounds, submissions, settle } = port;
+		const first = await open();
+		await first.human.notify("card b 完成", "report", "outcome");
+		await vi.waitFor(async () => expect(await held()).toHaveLength(1));
+		await first.human.close();
+		// What a release before left: the pushes pinned with the root input it admitted behind a running round.
+		await root.submit({ type: "input", content: "慢慢來", entry: { kind: "test" }, requestId: "test:1" }, context);
+		await root.commit(async (tx) => {
+			const doc = await tx.doc(Holds, root.id);
+			const submission = await root.admit(tx, {
+				type: "input",
+				content: "[summary] 舊版的摘要輪",
+				entry: { kind: "soma.summary", data: { keys: [] } },
+				requestId: "summary:1",
+				whenBusy: "followUp",
+			});
+			doc.begun = 1;
+			doc.round = { requestId: "summary:1", submission, keys: doc.held.map((push) => push.key) };
+		}, context);
+		advance(30 * MIN);
+
+		const { seen } = await open();
+		release();
+		await vi.waitFor(() => expect(summariesOf(seen)).toHaveLength(1));
+		await root.waitForIdle(context);
+		await settle();
+		expect(rounds).toEqual(["慢慢來"]);
+		const legacy = (await submissions()).find((record) => record.requestId === "summary:1");
+		expect(legacy).toMatchObject({ type: "input", status: "unanswered" });
+		expect(await held()).toEqual([]);
+	});
+
+	test("a summary round a release before left running is stopped, and what it covered is summarized by the call", async () => {
+		// The round's model answers only once aborted, as a request is cut off.
+		const port = await holdingPort((prompt, signal) =>
+			prompt.startsWith("[summary] 舊版")
+				? new Promise<AssistantMessage>((_, reject) =>
+						signal?.addEventListener("abort", () => reject(new Error("aborted")), { once: true }),
+					)
+				: writes(prompt),
+		);
+		const { root, open, advance, held, rounds, submissions, settle } = port;
+		const first = await open();
+		await first.human.notify("card b 完成", "report", "outcome");
+		await vi.waitFor(async () => expect(await held()).toHaveLength(1));
+		await first.human.close();
+		await root.commit(async (tx) => {
+			const doc = await tx.doc(Holds, root.id);
+			const submission = await root.admit(tx, {
+				type: "input",
+				content: "[summary] 舊版的摘要輪",
+				entry: { kind: "soma.summary", data: { keys: [] } },
+				requestId: "summary:1",
+				whenBusy: "followUp",
+			});
+			doc.begun = 1;
+			doc.round = { requestId: "summary:1", submission, keys: doc.held.map((push) => push.key) };
+		}, context);
+		await vi.waitFor(() => expect(rounds).toEqual(["[summary] 舊版的摘要輪"]));
+		advance(30 * MIN);
+
+		const { seen } = await open();
+		await vi.waitFor(() => expect(summariesOf(seen)).toHaveLength(1));
+		await root.waitForIdle(context);
+		await settle();
+		const legacy = (await submissions()).find((record) => record.requestId === "summary:1");
+		expect(legacy).toMatchObject({ type: "input", status: "unanswered", reason: "aborted" });
+		expect(await harnessIdle(root)).toBe(true);
+		expect(await held()).toEqual([]);
+		expect(summariesOf(seen)).toHaveLength(1);
+	});
+});
+
+const harnessIdle = async (root: Awaited<ReturnType<typeof holdingPort>>["root"]) =>
+	root.commit(async (tx) => (await tx.doc(LiveDoc, root.id)).run === undefined, context);

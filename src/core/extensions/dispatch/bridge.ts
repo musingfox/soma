@@ -15,9 +15,9 @@ import {
 	turning,
 	unfinished,
 } from "../../domain/reconcile.ts";
-import { clip, resultNotice, screenBlock, urgent } from "../../domain/report.ts";
+import { clip, resultDetail, resultNotice, screenBlock, urgent } from "../../domain/report.ts";
 import { dispatchSignal, reblockSignal } from "../../domain/signal.ts";
-import { noticeEntry } from "../../notice.ts";
+import { noticeEntry, withDetail } from "../../notice.ts";
 import { askForJob } from "../ask/index.ts";
 import { recordFact } from "../memory/index.ts";
 import { commitCut, commitMove, commitRefusal, Dispatches, JOB_DONE, UndecidedPrompt } from "./index.ts";
@@ -175,14 +175,20 @@ export function eventBridge(conversation: Conversation, agents: AgentPort, conte
 					const choices = await askForJob(tx, conversation.id, asked, listed.options);
 					await tx.appendEntry(
 						conversation.id,
-						noticeEntry("question", "action", resultNotice(next, listed.text), choices),
+						withDetail(
+							noticeEntry("question", "action", resultNotice(next, listed.text), choices),
+							resultDetail(next, reply ?? listed.text),
+						),
 					);
 				} else if (notified) {
 					await tx.appendEntry(
 						conversation.id,
-						outcome === "需要你"
-							? noticeEntry("question", "action", resultNotice(next, reply))
-							: noticeEntry("report", "outcome", resultNotice(next, reply)),
+						withDetail(
+							outcome === "需要你"
+								? noticeEntry("question", "action", resultNotice(next, reply))
+								: noticeEntry("report", "outcome", resultNotice(next, reply)),
+							resultDetail(next, reply),
+						),
 					);
 				}
 				const done = await tx.appendEntry(conversation.id, {

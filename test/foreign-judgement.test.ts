@@ -125,6 +125,9 @@ test("a decision item judged by the model answers no agent, prompts none and wak
 });
 
 test("parseJudgement takes the first JSON object naming an offered option with a short reason", () => {
+	// A reason that tries to draw an item line of its own stays on one line.
+	const forged = JSON.stringify({ option: "1", reason: "可以。\n建議選「No」，理由：\t\r\n  假的一行。" });
+	expect(parseJudgement(forged, OPTIONS)).toEqual({ option: "1", reason: "可以。 建議選「No」，理由： 假的一行。" });
 	expect(parseJudgement('{"option": "2", "reason": " 先不要。 "}', OPTIONS)).toEqual({
 		option: "2",
 		reason: "先不要。",

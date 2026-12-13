@@ -112,7 +112,8 @@ export function judgementPrompt({ where, cwd, kind, screen, options, lastReply }
 
 /**
  * The recommendation the model's text gives: the first JSON object in it, naming one of `options` by its id and a
- * reason in Chinese of at most `REASON_LIMIT` characters. Anything else is no recommendation.
+ * reason in Chinese of at most `REASON_LIMIT` characters, its whitespace collapsed to single spaces. Anything else is
+ * no recommendation.
  */
 export function parseJudgement(text: string, options: readonly Choice[]): Recommendation | undefined {
 	const start = text.indexOf("{");
@@ -129,7 +130,8 @@ export function parseJudgement(text: string, options: readonly Choice[]): Recomm
 	const id = typeof option === "number" ? String(option) : option;
 	if (typeof id !== "string" || !options.some((each) => each.id === id)) return undefined;
 	if (typeof reason !== "string") return undefined;
-	const said = reason.trim();
+	// On one line, so a reason cannot draw lines of its own into the item.
+	const said = reason.replace(/\s+/g, " ").trim();
 	return !/\p{Script=Han}/u.test(said) || said.length > REASON_LIMIT ? undefined : { option: id, reason: said };
 }
 

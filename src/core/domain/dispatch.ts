@@ -67,12 +67,19 @@ export type Job = {
 	readonly toldBack?: number;
 	// The id of the refusal the handover bridge last told, for a show_job that could not record it: not told again.
 	readonly toldRefusal?: string;
-	// How many of `decisions` a result notice of the job already listed; absent for none.
+	// How many of `decisions` a result notice of the job already listed, or were made before result notices listed them;
+	// absent on a job recorded before then, which `untoldDecisions` takes as all of them.
 	readonly toldDecisions?: number;
 	readonly decisions: Decision[];
 };
 
 export type DispatchList = readonly Job[];
+
+/**
+ * The judgements made on the job that no result notice of it listed yet. A job recorded before result notices listed
+ * them has none: the ten-minute digest listed those it had.
+ */
+export const untoldDecisions = (job: Job): Decision[] => job.decisions.slice(job.toldDecisions ?? job.decisions.length);
 
 /**
  * The turn of a job whose 需要你 reply listed options: its card, its reply's record id, when it was told, and the reply

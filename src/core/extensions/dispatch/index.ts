@@ -151,6 +151,7 @@ async function startOne(
 		launch,
 		...(ticket === undefined ? {} : { ticket }),
 		decisions: [],
+		toldDecisions: 0,
 	};
 	await ledger.commit(async (tx) => {
 		(await tx.doc(Dispatches, ledger.conversationId)).jobs.push(job);

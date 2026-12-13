@@ -100,6 +100,7 @@ test("a host dispatch starts the card's agent in the repo, records its job and m
 			createdAt: expect.any(String),
 			launch: expect.stringMatching(/以下是任務卡：\n\n# card-a$/),
 			decisions: [],
+			toldDecisions: 0,
 		},
 	]);
 	// The session id was kept only until the job held it.

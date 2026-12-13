@@ -105,6 +105,7 @@ const handoffJob = (item: Deferred, session: string, at: number, reclaim: Reclai
 	status: { state: "idle" },
 	createdAt: new Date(at).toISOString(),
 	decisions: [],
+	toldDecisions: 0,
 	handoff: true,
 	reclaim,
 });

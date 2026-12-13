@@ -3,7 +3,7 @@ import type { Conversation } from "@earendil-works/pi-durable";
 import type { AgentPort, AgentState, AgentStatusEvent } from "../../../ports/agent.ts";
 import type { HandoverSettling, Settled } from "../../../ports/handover.ts";
 import { complete, observe } from "../../domain/bridge.ts";
-import type { Decision, Job, Wake } from "../../domain/dispatch.ts";
+import { type Decision, type Job, untoldDecisions, type Wake } from "../../domain/dispatch.ts";
 import { listedOptions } from "../../domain/options.ts";
 import {
 	CUT,
@@ -15,7 +15,7 @@ import {
 	turning,
 	unfinished,
 } from "../../domain/reconcile.ts";
-import { clip, judgementLines, resultDetail, resultNotice, screenBlock, silentNotice } from "../../domain/report.ts";
+import { clip, judgementLines, resultDetail, resultNotice, screenBlock } from "../../domain/report.ts";
 import { dispatchSignal, reblockSignal } from "../../domain/signal.ts";
 import { noticeEntry, withDetail } from "../../notice.ts";
 import { askForJob } from "../ask/index.ts";
@@ -83,8 +83,8 @@ export function eventBridge(conversation: Conversation, agents: AgentPort, conte
 		if (observed.job === job) return;
 		const result = observed.action === "complete" ? await agents.readResult(job.agent) : undefined;
 		const { job: next, action } = complete(observed, result);
-		// A turn that ends without a reply is told apart by its id but says nothing, as an unreadable one.
-		const reply = result?.text || undefined;
+		// A turn that ends without a reply, or with a blank one, is told apart by its id but says nothing, as an unreadable one.
+		const reply = result?.text?.trim() ? result.text : undefined;
 
 		// Taken before the wake goes out, so every decision the model's round makes on it is recorded after it.
 		const wake: Wake | undefined =
@@ -173,11 +173,14 @@ export function eventBridge(conversation: Conversation, agents: AgentPort, conte
 			}
 			if (action === "complete") {
 				// Told now, in the commit of its seq, so a resent event or a restart tells it once. A moved job's reply is
-				// not its turn's.
+				// not its turn's. A turn with no reply read tells nothing: on rex one whose reply is not written yet is
+				// recorded so, and the re-check or a re-stamp records its real outcome with a notice of its own, which lists
+				// the judgements this one leaves untold.
 				const read = moved ? undefined : reply;
 				// With the judgements made on the job since its last result notice, so the human can check them afterwards.
-				const judged = judgementLines(current.decisions.slice(current.toldDecisions ?? 0));
-				doc.jobs[index] = { ...(doc.jobs[index] as Job), toldDecisions: current.decisions.length };
+				const judged = judgementLines(untoldDecisions(current));
+				if (read !== undefined)
+					doc.jobs[index] = { ...(doc.jobs[index] as Job), toldDecisions: current.decisions.length };
 				// Options a 需要你 reply lists in the launch rules' form go as the question's buttons, and out of its text.
 				const listed = read !== undefined && outcome === "需要你" ? listedOptions(read) : undefined;
 				if (listed !== undefined && next.resultId !== undefined) {
@@ -191,17 +194,15 @@ export function eventBridge(conversation: Conversation, agents: AgentPort, conte
 							resultDetail(next, read ?? listed.text) + judged,
 						),
 					);
-				} else {
+				} else if (read !== undefined) {
 					await tx.appendEntry(
 						conversation.id,
-						read === undefined
-							? noticeEntry("report", "outcome", silentNotice(next) + judged)
-							: withDetail(
-									outcome === "需要你"
-										? noticeEntry("question", "action", resultNotice(next, read) + judged)
-										: noticeEntry("report", "outcome", resultNotice(next, read) + judged),
-									resultDetail(next, read) + judged,
-								),
+						withDetail(
+							outcome === "需要你"
+								? noticeEntry("question", "action", resultNotice(next, read) + judged)
+								: noticeEntry("report", "outcome", resultNotice(next, read) + judged),
+							resultDetail(next, read) + judged,
+						),
 					);
 				}
 				const done = await tx.appendEntry(conversation.id, {
@@ -322,10 +323,16 @@ export async function reconcileDispatches(
 	dormant: readonly string[] = [],
 ) {
 	// Only jobs the listing could have seen: one dispatched while it ran is missing from it, not gone.
-	const known = await conversation.commit(
-		async (tx) => new Set((await tx.doc(Dispatches, conversation.id)).jobs.map((job) => job.agent)),
-		context,
-	);
+	const known = await conversation.commit(async (tx) => {
+		const doc = await tx.doc(Dispatches, conversation.id);
+		// A job recorded before result notices listed judgements starts at its count: the digest listed those it had.
+		if (doc.jobs.some((job) => job.toldDecisions === undefined)) {
+			doc.jobs = doc.jobs.map((job) =>
+				job.toldDecisions === undefined ? { ...job, toldDecisions: job.decisions.length } : job,
+			);
+		}
+		return new Set(doc.jobs.map((job) => job.agent));
+	}, context);
 	const listed = await agents.list();
 	const bridge = eventBridge(conversation, agents, context);
 	for (const { name, status, seq } of listed) {
@@ -339,7 +346,7 @@ export async function reconcileDispatches(
 		// Told in the commit that marks it, so a restart finds the job already failed and tells it no more.
 		for (const [index, job] of doc.jobs.entries()) {
 			if (job.status.state !== "error" || before[index] === "error" || before[index] === "done") continue;
-			const judged = judgementLines(job.decisions.slice(job.toldDecisions ?? 0));
+			const judged = judgementLines(untoldDecisions(job));
 			doc.jobs[index] = { ...job, toldDecisions: job.decisions.length };
 			await tx.appendEntry(
 				conversation.id,

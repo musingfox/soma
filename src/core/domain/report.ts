@@ -42,11 +42,6 @@ export function resultDetail(job: { card: string; agent: string }, reply: string
 	return `agent ${job.agent}（卡片 ${job.card}）這一輪結束了：\n${reply.trim()}`;
 }
 
-/** The notice of a finished turn with no reply read: none was written, it could not be read, or the job moved since. */
-export function silentNotice(job: { card: string; agent: string }): string {
-	return `agent ${job.agent}（卡片 ${job.card}）這一輪結束了，沒有讀到回覆。`;
-}
-
 /**
  * The judgements recorded on a job, one line each and each reason on one line, to append to its result notice: the
  * human checks the model's judgements afterwards there. Empty when there are none.

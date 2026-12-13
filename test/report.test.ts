@@ -1,13 +1,6 @@
 import { marked } from "marked";
 import { expect, test } from "vitest";
-import {
-	judgementLines,
-	outcomeOf,
-	resultNotice,
-	screenBlock,
-	silentNotice,
-	withCardLines,
-} from "../src/core/domain/report.ts";
+import { judgementLines, outcomeOf, resultNotice, screenBlock, withCardLines } from "../src/core/domain/report.ts";
 
 test.each([
 	["結果：完成\n\n三個驗收項目都通過。", "完成"],
@@ -41,10 +34,6 @@ test("judgements are listed one line each, a reason's line breaks folded into on
 	]);
 	expect(lines).toBe("\n判斷（permission，answered）：只讀\n判斷（question，escalated）：要人決定 用哪個 server");
 	expect(judgementLines([])).toBe("");
-});
-
-test("a turn with no reply read says so", () => {
-	expect(silentNotice({ card: "c", agent: "a" })).toBe("agent a（卡片 c）這一輪結束了，沒有讀到回覆。");
 });
 
 test("the notice carries the worker's reply, clipped", () => {

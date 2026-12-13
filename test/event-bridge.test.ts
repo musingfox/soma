@@ -108,6 +108,31 @@ function watchSubmits(conversation: Conversation, ids: SubmissionId[]): Conversa
 	});
 }
 
+/** Records a judgement on every job, as the respond tool would on a prompt it answered. */
+function judged(root: Conversation, reason: string) {
+	return root.commit(async (tx) => {
+		const doc = await tx.doc(Dispatches, root.id);
+		doc.jobs = doc.jobs.map((job) => ({
+			...job,
+			decisions: [
+				...job.decisions,
+				{ at: new Date().toISOString(), kind: "permission", action: "answered", reason } as const,
+			],
+		}));
+	}, context);
+}
+
+/** Every job as one recorded before result notices listed judgements: with no position among them. */
+function predating(root: Conversation) {
+	return root.commit(async (tx) => {
+		const doc = await tx.doc(Dispatches, root.id);
+		doc.jobs = doc.jobs.map(({ toldDecisions: _none, ...job }) => job);
+	}, context);
+}
+
+const contents = async (root: Conversation) =>
+	(await entriesOf(root, NOTICE)).map((entry) => (entry.data as { content: string }).content).reverse();
+
 async function dispatched(db: string, agents: FakeAgentPort, card: string) {
 	const soma = await core(db, agents);
 	const submission = await soma.root.submit({ type: "input", content: `派 ${card}`, requestId: `t:${card}` }, context);
@@ -398,21 +423,78 @@ test("a fresh dispatch whose agent sits on the trust dialog at a restart's recon
 	expect((await soma.job("card-a"))?.launch).toBeDefined();
 });
 
-test("a turn whose last message has no text is recorded once, as unknown", async () => {
+test("a turn whose last message has no text is recorded once, as unknown, telling nothing; its judgements wait", async () => {
 	const agents = new FakeAgentPort();
 	const soma = await dispatched(await database(), agents, "card-a");
 	agents.emit("card-a", { state: "idle" });
 	await soma.settle();
 
+	await judged(soma.root, "只讀");
 	agents.finish("card-a", "");
 	agents.emit("card-a", { state: "idle" });
 	await soma.settle();
 	agents.emit("card-a", { state: "idle" });
 	await soma.settle();
+	agents.emit("card-a", { state: "working" });
+	agents.finish("card-a", " \n ");
+	await soma.settle();
 
-	expect(await entriesOf(soma.root, JOB_DONE)).toMatchObject([{ data: { outcome: "未知" } }]);
-	expect(await entriesOf(soma.root, NOTICE)).toMatchObject([
-		{ data: { kind: "report", class: "outcome", content: "agent card-a（卡片 card-a）這一輪結束了，沒有讀到回覆。" } },
+	expect(await entriesOf(soma.root, JOB_DONE)).toMatchObject([
+		{ data: { outcome: "未知" } },
+		{ data: { outcome: "未知" } },
+	]);
+	expect(await entriesOf(soma.root, NOTICE)).toEqual([]);
+
+	// The real outcome, as rex's re-check records it once the reply is written, tells the judgement then.
+	agents.finish("card-a", "結果：完成");
+	await soma.settle();
+	expect(await contents(soma.root)).toEqual([
+		"agent card-a（卡片 card-a）這一輪結束了：\n結果：完成\n判斷（permission，answered）：只讀",
+	]);
+});
+
+test("a job recorded before result notices listed judgements tells only those made since", async () => {
+	const agents = new FakeAgentPort();
+	const soma = await dispatched(await database(), agents, "card-a");
+	agents.emit("card-a", { state: "idle" });
+	await soma.settle();
+	await judged(soma.root, "舊的");
+	await predating(soma.root);
+
+	agents.finish("card-a", "結果：完成");
+	await soma.settle();
+	await judged(soma.root, "新的");
+	agents.emit("card-a", { state: "working" });
+	agents.finish("card-a", "結果：完成\n又一輪");
+	await soma.settle();
+
+	expect(await contents(soma.root)).toEqual([
+		"agent card-a（卡片 card-a）這一輪結束了：\n結果：完成",
+		"agent card-a（卡片 card-a）這一輪結束了：\n結果：完成\n又一輪\n判斷（permission，answered）：新的",
+	]);
+});
+
+test("a restart gives a job recorded before result notices listed judgements its position, so later ones are told", async () => {
+	const db = await database();
+	const first = new FakeAgentPort();
+	const soma = await dispatched(db, first, "card-a");
+	first.emit("card-a", { state: "idle" });
+	await soma.settle();
+	await judged(soma.root, "舊的");
+	await predating(soma.root);
+	await stop(soma);
+
+	const agents = new FakeAgentPort();
+	const second = await core(db, agents);
+	agents.emit("card-a", { state: "working" });
+	await reconcileDispatches(second.root, agents, context);
+	await second.settle();
+	await judged(second.root, "新的");
+	agents.finish("card-a", "結果：完成");
+	await second.settle();
+
+	expect(await contents(second.root)).toEqual([
+		"agent card-a（卡片 card-a）這一輪結束了：\n結果：完成\n判斷（permission，answered）：新的",
 	]);
 });
 
@@ -522,17 +604,7 @@ test("every finished turn is an outcome notice, listing the judgements made on t
 	const soma = await dispatched(await database(), agents, "card-a");
 	agents.emit("card-a", { state: "idle" });
 	await soma.settle();
-	const judge = (reason: string) =>
-		soma.root.commit(async (tx) => {
-			const doc = await tx.doc(Dispatches, soma.root.id);
-			doc.jobs = doc.jobs.map((job) => ({
-				...job,
-				decisions: [
-					...job.decisions,
-					{ at: new Date().toISOString(), kind: "permission", action: "answered", reason } as const,
-				],
-			}));
-		}, context);
+	const judge = (reason: string) => judged(soma.root, reason);
 
 	const before = soma.calls();
 	await judge("只讀");

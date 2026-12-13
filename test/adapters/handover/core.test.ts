@@ -10,7 +10,6 @@ import type { AcpAgentPort } from "../../../src/adapters/acp/agent-port.ts";
 import { HANDOVER_GRACE_MS } from "../../../src/adapters/handover/agent-port.ts";
 import { type createRexAgentPort, LEFT_SESSION, seqOf } from "../../../src/adapters/rex/agent-port.ts";
 import { RexRpcError, RexTransportError } from "../../../src/adapters/rex/client.ts";
-import { silentNotice } from "../../../src/core/domain/report.ts";
 import { Deferrals, deferExtension } from "../../../src/core/extensions/defer/index.ts";
 import {
 	AGENT_BLOCKED,
@@ -1441,6 +1440,7 @@ test("a bridge apply in flight across a move leaves the move's session id, and t
 	expect(soma.results.at(-1)).toMatchObject({ handedOver: true, sessionId: acpSessionId });
 	const moved = await soma.job();
 	expect(moved?.sessionId).toBe(acpSessionId);
+	const told = (await soma.turnNotices()).length;
 	open();
 	await soma.until(async () => (await soma.turns()).length === turns + 1, "the turn that finished");
 	await sleep(50);
@@ -1452,7 +1452,8 @@ test("a bridge apply in flight across a move leaves the move's session id, and t
 	expect(job?.outcome).toBe("未知");
 	expect((await soma.turns()).slice(turns)).toMatchObject([{ outcome: "未知" }]);
 	expect(await soma.notices()).toEqual([expect.stringContaining(onRex)]);
-	expect((await soma.turnNotices()).at(-1)?.split("\n")[0]).toBe(silentNotice({ agent: "card-a", card: "card-a" }));
+	// A turn with no reply read tells nothing.
+	expect(await soma.turnNotices()).toHaveLength(told);
 
 	const next = await again(soma);
 	await sleep(50);
@@ -1475,6 +1476,7 @@ test("a turn's end in flight across a move tells nothing read off what a turn cu
 	await soma.say("看 card-a");
 	const moved = await soma.job();
 	expect(moved?.sessionId).toBe(acpSessionId);
+	const told = (await soma.turnNotices()).length;
 	open();
 	await handling;
 
@@ -1487,7 +1489,8 @@ test("a turn's end in flight across a move tells nothing read off what a turn cu
 	await soma.until(async () => (await soma.job())?.seq === seq, "the window's idle");
 	expect((await soma.turns()).slice(turns.length)).toMatchObject([{ outcome: "未知" }]);
 	expect(await soma.notices()).toEqual([expect.stringContaining(cutTurn)]);
-	expect((await soma.turnNotices()).at(-1)?.split("\n")[0]).toBe(silentNotice({ agent: "card-a", card: "card-a" }));
+	// A turn with no reply read tells nothing.
+	expect(await soma.turnNotices()).toHaveLength(told);
 	soma.off();
 });
 

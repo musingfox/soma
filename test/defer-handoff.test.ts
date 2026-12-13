@@ -226,6 +226,7 @@ test("at fire time the session becomes a job, is resumed in its directory, gets 
 		status: { state: "idle" },
 		createdAt: expect.any(String),
 		decisions: [],
+		toldDecisions: 0,
 		handoff: true,
 		reclaim: { phase: "sending" },
 	});

@@ -142,7 +142,16 @@ const RespondSchema = z
 		fingerprint: z.string().min(1).max(200),
 	})
 	.strict();
-const PageSchema = z.discriminatedUnion("type", [InputSchema, SaySchema, RespondSchema]);
+// The same for a foreign agent's prompt, which names the agent by the key the core gave in its choices.
+const RespondForeignSchema = z
+	.object({
+		type: z.literal("respondForeign"),
+		key: z.string().min(1).max(64),
+		option: z.string().min(1).max(64),
+		fingerprint: z.string().min(1).max(200),
+	})
+	.strict();
+const PageSchema = z.discriminatedUnion("type", [InputSchema, SaySchema, RespondSchema, RespondForeignSchema]);
 
 type RespondRefusal = Extract<HumanAnswerOutcome, { sent: false }>["refusal"];
 // Telegram's texts, except that none offers another press: a refused press is never made again from this box.
@@ -153,6 +162,7 @@ const RESPOND_REFUSALS: Record<RespondRefusal, string> = {
 	auth: "憑證要你親自處理",
 	unreadable: "畫面讀不出選項，或游標停不到選項上",
 	no_job: "派工清單裡沒有這張卡片",
+	gone: "這個 agent 已經不在了",
 };
 
 const SAY_REFUSALS: Record<
@@ -163,6 +173,8 @@ const SAY_REFUSALS: Record<
 	unknown_option: "沒有這個選項",
 	not_waiting: "agent 已經不在等這個回答",
 };
+
+type Pressed = { readonly card: string } | { readonly key: string };
 
 /** What the page receives; `loud` is false on a push the core meant for another interface. */
 export type WebMessage =
@@ -182,7 +194,8 @@ export type WebMessage =
 			readonly kind: "question" | "report";
 			readonly text: string;
 			readonly loud: boolean;
-			// The options of a question soma or a job's agent asked, or of a blocked prompt (with a card), offered as buttons.
+			// The options of a question soma or a job's agent asked, or of a blocked prompt (with a card, or a foreign
+			// agent's with a key), offered as buttons.
 			readonly choices?: Choices;
 	  }
 	// A question's option was said, here or elsewhere; `id` names this page's press the core found already settled.
@@ -191,22 +204,21 @@ export type WebMessage =
 	// fingerprint this is not is no longer on the agent's screen. `fingerprint` is the blocked prompt's, when read.
 	| { readonly type: "job"; readonly card: string; readonly state: AgentState["state"]; readonly fingerprint?: string }
 	// What became of this page's press on a prompt's option: sent, or not, with the text its box shows. `refusal` is absent
-	// when the outcome is unknown.
-	| { readonly type: "responded"; readonly card: string; readonly fingerprint: string; readonly sent: true }
-	| {
+	// when the outcome is unknown. The prompt is named as the press named it: a job's by `card`, a foreign agent's by `key`.
+	| ({ readonly type: "responded"; readonly fingerprint: string; readonly sent: true } & Pressed)
+	| ({
 			readonly type: "responded";
-			readonly card: string;
 			readonly fingerprint: string;
 			readonly sent: false;
 			readonly text: string;
 			readonly refusal?: RespondRefusal;
-	  }
+	  } & Pressed)
 	| { readonly type: "run"; readonly state: "working" | "idle" }
 	| { readonly type: "error"; readonly text: string };
 
 /**
  * The web client: one page and a WebSocket on one address. Each message the page sends is an input, typed or the press
- * of an option of a question soma asked, or the press of a blocked prompt's option, which goes to `HumanPort.respond`
+ * of an option of a question soma asked, or the press of a blocked prompt's option, which goes to `HumanPort.respond` (`respondForeign` for a foreign agent's)
  * and is answered to that page alone; answers and failures of the page's inputs, failures of rounds the core started,
  * notices, the options said and job statuses go to every page open then. A push the core meant for another interface
  * is shown without ringing, as the terminal does. The `web:` prefix, not a set of ids sent from here, marks this
@@ -283,10 +295,18 @@ export async function startWeb(options: WebOptions): Promise<WebServer> {
 	};
 
 	// The core's answer to the press, or, when the call throws, an outcome unknown: the keys may have gone already.
-	const respond = async (socket: WebSocket, { card, option, fingerprint }: z.infer<typeof RespondSchema>) => {
-		const reply = { type: "responded", card, fingerprint } as const;
+	const respond = async (
+		socket: WebSocket,
+		message: z.infer<typeof RespondSchema> | z.infer<typeof RespondForeignSchema>,
+	) => {
+		const { option, fingerprint } = message;
+		const pressed: Pressed = message.type === "respond" ? { card: message.card } : { key: message.key };
+		const reply = { type: "responded", fingerprint, ...pressed } as const;
 		try {
-			const outcome = await human.respond(card, { option, fingerprint });
+			const outcome =
+				message.type === "respond"
+					? await human.respond(message.card, { option, fingerprint })
+					: await human.respondForeign(message.key, { option, fingerprint });
 			if (outcome.sent) return sendTo(socket, { ...reply, sent: true });
 			const text = `沒有送出：${RESPOND_REFUSALS[outcome.refusal]}`;
 			sendTo(socket, { ...reply, sent: false, text, refusal: outcome.refusal });
@@ -305,7 +325,7 @@ export async function startWeb(options: WebOptions): Promise<WebServer> {
 		}
 		const message = PageSchema.safeParse(parsed);
 		if (!message.success) return sendTo(socket, { type: "error", text: "not an input" });
-		if (message.data.type === "respond") return respond(socket, message.data);
+		if (message.data.type === "respond" || message.data.type === "respondForeign") return respond(socket, message.data);
 		const { id } = message.data;
 		const requestId = REQUEST_PREFIX + id;
 		try {

@@ -122,6 +122,43 @@ test("a prompt's options are one button each; a press sends one respond with the
 	expect(waiting(box)).toBe(false);
 });
 
+const foreign = {
+	foreign: "block:3f2b8c1e-6d4a-4f7e-9b2a-1c5d8e7f9a0b",
+	key: "a1b2c3d4e5f6",
+	fingerprint: "f1",
+	options: [
+		{ id: "2", label: "建議：No" },
+		{ id: "1", label: "Yes" },
+	],
+};
+
+test("a foreign agent's prompt is buttons in the core's order; a press sends one respondForeign with its key", () => {
+	const { controller, sent } = prompts();
+	const box = controller.offer(foreign);
+	expect(buttons(box)).toEqual([
+		["建議：No", false],
+		["Yes", false],
+	]);
+	press(box, 0);
+	press(box, 1);
+	expect(sent).toEqual([{ type: "respondForeign", key: "a1b2c3d4e5f6", option: "2", fingerprint: "f1" }]);
+	// A job event names a card, never a foreign prompt; the core's answer to the press closes it.
+	expect(controller.job({ card: "fix-bug", state: "idle" })).toEqual([]);
+	expect(controller.responded({ key: "a1b2c3d4e5f6", fingerprint: "f1", sent: true })).toEqual([box]);
+	expect(buttons(box)).toEqual([["已選：建議：No", true]]);
+});
+
+test("two foreign agents at the same prompt are two prompts: the answer to one closes only its box", () => {
+	const { controller, sent } = prompts();
+	const box = controller.offer(foreign);
+	const other = controller.offer({ ...foreign, foreign: "block:other", key: "0f0f0f0f0f0f" });
+	press(other, 1);
+	expect(sent).toEqual([{ type: "respondForeign", key: "0f0f0f0f0f0f", option: "1", fingerprint: "f1" }]);
+	expect(waiting(box)).toBe(true);
+	expect(controller.responded({ key: "0f0f0f0f0f0f", fingerprint: "f1", sent: true })).toEqual([other]);
+	expect(waiting(box)).toBe(true);
+});
+
 test("a press the socket did not take was not sent, so the prompt takes a press again", () => {
 	let open = false;
 	const { controller, sent } = prompts(() => open);

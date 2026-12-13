@@ -529,11 +529,11 @@ export function dispatchExtension(
 			"the screen and try again. Never for kind=auth.",
 		parameters: obj({
 			card: opt(card),
-			foreign: opt(
-				str({ description: "The foreign agent's id, as its wake or foreign_agents gave it, instead of card" }),
-			),
-			option: str({ description: "The option's number as the wake listed it" }),
-			fingerprint: str({ description: "The fingerprint the wake gave for this prompt" }),
+			foreign: opt(str({ description: "The foreign agent's id, as foreign_agents listed it, instead of card" })),
+			option: str({ description: "The option's number as the wake, or foreign_agents for a foreign agent, listed it" }),
+			fingerprint: str({
+				description: "The fingerprint the wake, or foreign_agents for a foreign agent, gave for this prompt",
+			}),
 			reason,
 		}),
 		// Not replayed: a crash mid-call reports it interrupted rather than pressing keys a second time.

@@ -32,7 +32,7 @@ import {
 	type SomaEvent,
 } from "../ports/human.ts";
 import { awaitsAnswer, type Decision, HUMAN_CHOSEN } from "./domain/dispatch.ts";
-import type { Told } from "./domain/foreign.ts";
+import { foreignKey, type Told } from "./domain/foreign.ts";
 import {
 	deliveries,
 	escalates,
@@ -167,7 +167,7 @@ const pushedAnswer = (content: string): Push => ({ kind: "report", class: "outco
 export async function openHumanPort(
 	harness: Harness,
 	root: Conversation,
-	agents: Pick<AgentPort, "respond" | "prompt">,
+	agents: Pick<AgentPort, "respond" | "prompt" | "listForeign" | "respondForeign">,
 	context: Context,
 	push?: PushOptions,
 ): Promise<HumanPort & { close(): Promise<void> }> {
@@ -772,6 +772,13 @@ export async function openHumanPort(
 				answer,
 				reason: HUMAN_CHOSEN,
 			});
+		},
+		// No model round and nothing recorded: a foreign agent has no job to keep a decision on. A key no agent listed now
+		// gives is refused before anything is sent.
+		async respondForeign(key, answer) {
+			const agent = (await agents.listForeign()).find(({ id }) => foreignKey(id) === key);
+			if (agent === undefined) return { sent: false, refusal: "gone" };
+			return agents.respondForeign(agent.id, answer);
 		},
 		async close() {
 			clearInterval(checker);

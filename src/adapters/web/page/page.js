@@ -246,8 +246,9 @@ function choose(question, option) {
 }
 
 function asked(choices) {
-	// A blocked prompt names its card; the page offers the options the core gave and derives none.
-	if (choices.card !== undefined) return prompts.offer(choices);
+	// A blocked prompt names its card, or a foreign agent's its key; the page offers the options the core gave, in its
+	// order, and derives none.
+	if (choices.card !== undefined || choices.key !== undefined) return prompts.offer(choices);
 	const { question, options } = choices;
 	const box = renderChoices(options, (option) => choose(question, option));
 	questions.set(question, box);

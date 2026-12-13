@@ -12,7 +12,8 @@ import type {
 export class FakeHumanPort implements HumanPort {
 	readonly inputs: HumanInput[] = [];
 	readonly answers: { readonly card: string; readonly answer: Answer }[] = [];
-	/** What the next `respond` returns. */
+	readonly foreignAnswers: { readonly key: string; readonly answer: Answer }[] = [];
+	/** What the next `respond` or `respondForeign` returns. */
 	outcome: HumanAnswerOutcome = { sent: true };
 	readonly said: { readonly question: string; readonly option: string; readonly input: Omit<HumanInput, "content"> }[] =
 		[];
@@ -39,6 +40,11 @@ export class FakeHumanPort implements HumanPort {
 
 	async respond(card: string, answer: Answer): Promise<HumanAnswerOutcome> {
 		this.answers.push({ card, answer });
+		return this.outcome;
+	}
+
+	async respondForeign(key: string, answer: Answer): Promise<HumanAnswerOutcome> {
+		this.foreignAnswers.push({ key, answer });
 		return this.outcome;
 	}
 

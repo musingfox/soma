@@ -22,7 +22,7 @@ import { inspectExtension } from "../src/core/extensions/inspect/index.ts";
 import { Curated, memory } from "../src/core/extensions/memory/index.ts";
 import { openHarness, openStorage } from "../src/core/harness.ts";
 import { openHumanPort } from "../src/core/human-port.ts";
-import { isPrompt, type SomaEvent } from "../src/ports/human.ts";
+import { isSaid, type SomaEvent } from "../src/ports/human.ts";
 
 const context = BACKGROUND_CONTEXT;
 const TERMINAL = "chat.terminal";
@@ -210,7 +210,7 @@ test("a question asked in a task-owned conversation reaches the human with its c
 		},
 	});
 	const choices = notice?.kind === "question" ? notice.choices : undefined;
-	const question = choices !== undefined && !isPrompt(choices) ? choices.question : undefined;
+	const question = choices !== undefined && isSaid(choices) ? choices.question : undefined;
 	expect(Object.keys((await rootQuestions()) ?? {})).toEqual([question]);
 	expect(await own()).toEqual(initial);
 });

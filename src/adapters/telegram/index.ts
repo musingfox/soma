@@ -8,6 +8,7 @@ import {
 	deliveryTo,
 	type HumanAnswerOutcome,
 	type HumanPort,
+	isForeignPrompt,
 	isPrompt,
 	type NoticeKind,
 	type SaidOutcome,
@@ -223,6 +224,7 @@ const REFUSALS: Record<Extract<HumanAnswerOutcome, { sent: false }>["refusal"], 
 	auth: "憑證要你親自處理",
 	unreadable: "畫面讀不出選項，或游標停不到選項上，可以再按一次",
 	no_job: "派工清單裡沒有這張卡片",
+	gone: "這個 agent 已經不在了",
 };
 
 const PRESS_FAILED = "未送出：出錯了，可以再按一次";
@@ -269,11 +271,26 @@ function parseSaidData(data: string | undefined): { question: string; option: st
 	return { question, option };
 }
 
+// A foreign agent's prompt: `fa/<option>/<fingerprint>/<key>`, the key the core resolves to the agent, since its id
+// would not fit. It holds no ':', so it never reads as a job prompt's data, and does not start with `ask/`.
+const FOREIGN_PREFIX = "fa/";
+const foreignData = (key: string, { option, fingerprint }: Answer) =>
+	`${FOREIGN_PREFIX}${option}/${fingerprint}/${key}`;
+
+function parseForeignData(data: string | undefined): { key: string; answer: Answer } | undefined {
+	if (!data?.startsWith(FOREIGN_PREFIX) || data.includes(":")) return undefined;
+	const [option, fingerprint, key, ...rest] = data.slice(FOREIGN_PREFIX.length).split("/");
+	if (!option || !fingerprint || !key || rest.length > 0) return undefined;
+	return { key, answer: { option, fingerprint } };
+}
+
 /** One button per option, or none when a button's data would not fit: a cut card name would answer another job. */
 function keyboard(choices: Choices) {
 	const data = isPrompt(choices)
 		? (id: string) => callbackData(choices.card, { option: id, fingerprint: choices.fingerprint })
-		: (id: string) => saidData(choices.question, id);
+		: isForeignPrompt(choices)
+			? (id: string) => foreignData(choices.key, { option: id, fingerprint: choices.fingerprint })
+			: (id: string) => saidData(choices.question, id);
 	const rows = choices.options.map(({ id, label }) => [{ text: label, callback_data: data(id) }]);
 	const fits = rows.every(([button]) => Buffer.byteLength(button?.callback_data ?? "") <= CALLBACK_DATA_LIMIT);
 	return fits ? { inline_keyboard: rows } : undefined;
@@ -318,7 +335,8 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
 /**
  * The Telegram client: each text message from the configured chat is an input, and answers and failures of this
  * client's inputs, failures of rounds the core started, and notices go back to that chat. A question that offers
- * choices gets a button per option; a press from that chat goes to the agent as the human's own answer. A message Telegram delivers again keeps its requestId, so the core admits it
+ * choices gets a button per option; a press from that chat goes to the agent, a job or a foreign one, as the human's own
+ * answer. A message Telegram delivers again keeps its requestId, so the core admits it
  * once; the update offset only lives in memory. A round's draft offers a stop button; a press from that chat asks the
  * core to stop the round, which ends with only a 🫡 reaction. Polling that fails for `outageAlertMs` calls `alert` once,
  * and the poll that then succeeds tells the chat when Telegram was unreachable. A message sent in parts is recorded in
@@ -422,7 +440,8 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	// The message that carries a prompt's keyboard, whichever way it went.
 	const keep = (prompt: Choices | undefined, sent: unknown) => {
 		const messageId = messageIdOf(sent);
-		if (prompt === undefined || messageId === undefined) return;
+		// A foreign agent's prompt is not withdrawn once answered elsewhere: a press there is refused instead.
+		if (prompt === undefined || messageId === undefined || isForeignPrompt(prompt)) return;
 		if (!isPrompt(prompt)) {
 			asked.set(prompt.question, [...(asked.get(prompt.question) ?? []), messageId]);
 			return;
@@ -874,18 +893,21 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	const answerPress = async (query: CallbackQuery, message: NonNullable<CallbackQuery["message"]>) => {
 		const said = parseSaidData(query.data);
 		const pressed = parseCallbackData(query.data);
-		if ((said === undefined && pressed === undefined) || settled.has(message.message_id))
+		const foreign = parseForeignData(query.data);
+		if ((said === undefined && pressed === undefined && foreign === undefined) || settled.has(message.message_id))
 			return quietly("answerCallbackQuery", { callback_query_id: query.id });
 		settled.add(message.message_id);
 		pressing.set(message.message_id, undefined);
 		try {
 			if (said !== undefined) return await sayPress(query, message.message_id, said);
-			if (pressed === undefined) return;
-			const outcome = await human.respond(pressed.card, pressed.answer);
+			const answer = pressed?.answer ?? foreign?.answer;
+			if (answer === undefined) return;
+			const outcome =
+				pressed !== undefined
+					? await human.respond(pressed.card, pressed.answer)
+					: await human.respondForeign(foreign?.key ?? "", answer);
 			const button = message.reply_markup?.inline_keyboard.flat().find((each) => each.callback_data === query.data);
-			const result = outcome.sent
-				? `已選：${button?.text ?? pressed.answer.option}`
-				: `未送出：${REFUSALS[outcome.refusal]}`;
+			const result = outcome.sent ? `已選：${button?.text ?? answer.option}` : `未送出：${REFUSALS[outcome.refusal]}`;
 			await settleOn(query, message.message_id, result);
 		} catch (error) {
 			// Thrown back to the poll loop, the press would never be confirmed and every update after it would wait. It is

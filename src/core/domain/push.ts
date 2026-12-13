@@ -2,6 +2,7 @@ import type { AgentState } from "../../ports/agent.ts";
 import {
 	type Choices,
 	type Delivery,
+	isForeignPrompt,
 	isPrompt,
 	MESSAGE_CLASSES,
 	type MessageClass,
@@ -102,8 +103,9 @@ type Jobs = readonly { readonly card: string; readonly status: AgentState }[];
 
 /**
  * Whether the prompt a question tells of is gone: no longer on the job's screen, or, for a foreign agent, no longer the
- * prompt told for it (`told`, by agent id, forgotten once the agent is past the prompt), or, for a question soma
- * asked, one whose option was pressed (`said`, by question id).
+ * prompt told for it (`told`, by agent id, forgotten once the agent is past the prompt), which a decision item's
+ * choices are checked against by fingerprint too, or, for a question soma asked, one whose option was pressed (`said`,
+ * by question id).
  */
 export function promptGone(
 	push: Pick<PendingPush, "choices" | "foreign">,
@@ -112,12 +114,12 @@ export function promptGone(
 	said: ReadonlySet<string> = new Set(),
 ): boolean {
 	const { choices } = push;
-	if (choices !== undefined && !isPrompt(choices)) {
-		if (said.has(choices.question)) return true;
-	} else if (choices !== undefined) {
+	if (choices !== undefined && isForeignPrompt(choices)) {
+		if (told[choices.foreign]?.fingerprint !== choices.fingerprint) return true;
+	} else if (choices !== undefined && isPrompt(choices)) {
 		const status = jobs.find((job) => job.card === choices.card)?.status;
 		if (status?.state !== "blocked" || status.fingerprint !== choices.fingerprint) return true;
-	}
+	} else if (choices !== undefined && said.has(choices.question)) return true;
 	const { foreign } = push;
 	if (foreign !== undefined) {
 		const current = told[foreign.id];

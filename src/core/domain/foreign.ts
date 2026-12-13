@@ -1,4 +1,5 @@
-import type { AgentState } from "../../ports/agent.ts";
+import { createHash } from "node:crypto";
+import type { AgentState, Choice, ForeignAgent } from "../../ports/agent.ts";
 import type { HandedOver } from "./dispatch.ts";
 
 /**
@@ -37,4 +38,38 @@ export function samePrompt(
 export function toldOf(status: Extract<AgentState, { state: "blocked" }>): HandedOver {
 	const { fingerprint, msg } = status;
 	return { ...(fingerprint === undefined ? {} : { fingerprint }), ...(msg === undefined ? {} : { msg }) };
+}
+
+type Blocked = Extract<AgentState, { state: "blocked" }>;
+
+/**
+ * The short key a decision item names its foreign agent by (`ForeignChoices.key`), so a button's data stays within
+ * Telegram's 64 bytes where the id, `block:<uuid>`, would not; the core finds the agent whose id gives it.
+ */
+export const foreignKey = (id: string) => createHash("sha256").update(id, "utf8").digest("hex").slice(0, 12);
+
+/** The option of a blocked prompt to recommend to the human, by its id, and why. */
+export type Recommendation = { readonly option: string; readonly reason: string };
+
+/** Picks the option to recommend for a blocked foreign agent's prompt; undefined recommends none. */
+export type Recommender = (agent: ForeignAgent, status: Blocked) => Recommendation | undefined;
+
+export const STUB_REASON = "（stub）尚未判斷";
+
+/** Recommends the first option without judging it, until the model's judgement replaces it (card decision-items). */
+export const stubRecommender: Recommender = (_agent, { options }) => {
+	const first = options?.[0];
+	return first === undefined ? undefined : { option: first.id, reason: STUB_REASON };
+};
+
+export const RECOMMENDED = "建議：";
+
+/**
+ * The options in the order a decision item offers them: the recommended one first, its label marked, then the others
+ * in screen order. A recommendation naming no option on screen recommends none.
+ */
+export function offered(options: readonly Choice[], recommendation: Recommendation | undefined): Choice[] {
+	const chosen = options.find((option) => option.id === recommendation?.option);
+	if (chosen === undefined) return [...options];
+	return [{ id: chosen.id, label: `${RECOMMENDED}${chosen.label}` }, ...options.filter((option) => option !== chosen)];
 }

@@ -135,7 +135,7 @@ test("a press is the human's input with the option's label, runs a round, and se
 	const { faux, harness, root, human, seen, ask } = await setup();
 	await ask(["好", "不用"]);
 	const choices = choicesOf(seen.find((event) => event.type === "notice"));
-	if (choices === undefined || "card" in choices) throw new Error("no question with options");
+	if (choices === undefined || !("question" in choices)) throw new Error("no question with options");
 
 	let heard = "";
 	faux.setResponses([
@@ -173,7 +173,7 @@ test("a press on an option or a question that does not exist admits nothing", as
 	const { faux, root, human, seen, ask } = await setup();
 	await ask(["好", "不用"]);
 	const choices = choicesOf(seen.find((event) => event.type === "notice"));
-	if (choices === undefined || "card" in choices) throw new Error("no question with options");
+	if (choices === undefined || !("question" in choices)) throw new Error("no question with options");
 	const input = { entry: { kind: "chat.telegram" }, requestId: "telegram:ask/x" };
 
 	expect(await human.say(choices.question, "3", input)).toEqual({ said: false, refusal: "unknown_option" });

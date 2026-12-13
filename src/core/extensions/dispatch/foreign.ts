@@ -1,7 +1,17 @@
 import type { Context } from "@earendil-works/chord/context";
 import { type Conversation, defineDoc } from "@earendil-works/pi-durable";
 import type { AgentPort, AgentState, ForeignAgent, ForeignStatusEvent } from "../../../ports/agent.ts";
-import { type ForeignAction, observeForeign, type Told, toldOf } from "../../domain/foreign.ts";
+import {
+	type ForeignAction,
+	foreignKey,
+	observeForeign,
+	offered,
+	type Recommendation,
+	type Recommender,
+	stubRecommender,
+	type Told,
+	toldOf,
+} from "../../domain/foreign.ts";
 import { clip, screenBlock } from "../../domain/report.ts";
 import { noticeEntry } from "../../notice.ts";
 
@@ -16,14 +26,13 @@ export const ForeignPrompts = defineDoc<{ told: Told }>({
 	checkpointWhen: () => false,
 });
 
-/** Entry kind of the input that wakes the model for a blocked foreign agent the human was told of. */
-export const FOREIGN_BLOCKED = "soma.foreign.blocked";
-
-export const foreignRequestId = (id: string, seq: number) => `foreign:${id}:${seq}`;
-
 type Blocked = Extract<AgentState, { state: "blocked" }>;
 
 const where = (agent: ForeignAgent) => `外部 agent ${agent.label}（session ${agent.session}）`;
+
+const WAITS_ON: Record<Exclude<Blocked["kind"], "auth">, string> = { permission: "核准權限", question: "回答問題" };
+// What the prompt asks, past which the item's sentence is cut.
+const ASKS_LIMIT = 160;
 
 function noticeContent(agent: ForeignAgent, { kind, msg }: Blocked): string {
 	const screen = msg ? `\n畫面：\n${screenBlock(clip(msg))}` : "";
@@ -32,44 +41,70 @@ function noticeContent(agent: ForeignAgent, { kind, msg }: Blocked): string {
 		: `要你決定：${where(agent)}卡住了，kind=${kind}，你不在它的畫面前。${screen}`;
 }
 
-function wakeContent(agent: ForeignAgent, { kind, msg, fingerprint }: Blocked): string {
-	const head = `[bridge] ${where(agent)}卡住了，kind=${kind}，id=${agent.id}。人不在它的畫面前，已經通知人。`;
-	const screen = msg ? `\n畫面：\n${msg}\n` : "\n";
-	return (
-		head +
-		screen +
-		`可以用 respond 工具代答（foreign=${agent.id}、fingerprint=${fingerprint}、option 填選項編號、寫下理由），` +
-		"或什麼都不做，留給人。"
-	);
+/** A blocked prompt the human can answer from soma: one with a fingerprint and options read, other than auth. */
+type Answerable = Blocked & { readonly kind: Exclude<Blocked["kind"], "auth">; readonly fingerprint: string };
+const answerable = (status: Blocked): status is Answerable =>
+	status.kind !== "auth" && status.fingerprint !== undefined && (status.options?.length ?? 0) > 0;
+
+/** What the prompt asks, in one line: its screen text without the option lines, which the buttons offer. */
+function asks({ msg = "", options = [] }: Blocked): string {
+	const optionLines = new Set(options.map(({ id, label }) => `${id}. ${label}`));
+	const text = msg
+		.split("\n")
+		.map((line) => line.trim())
+		.filter((line) => line !== "" && !optionLines.has(line))
+		.join(" ");
+	return text.length > ASKS_LIMIT ? `${text.slice(0, ASKS_LIMIT)}…` : text;
+}
+
+/** The decision item's text: where the agent is and what it waits on, then the recommended option and why. */
+function itemContent(agent: ForeignAgent, status: Answerable, recommendation: Recommendation | undefined): string {
+	const asked = asks(status);
+	const head = `要你決定：${where(agent)}在等你${WAITS_ON[status.kind]}${asked === "" ? "" : `：「${asked}」`}。`;
+	const chosen = status.options?.find((option) => option.id === recommendation?.option);
+	return chosen === undefined || recommendation === undefined
+		? head
+		: `${head}\n建議選「${chosen.label}」，理由：${recommendation.reason}`;
+}
+
+function itemChoices(agent: ForeignAgent, status: Answerable, recommendation: Recommendation | undefined) {
+	return {
+		foreign: agent.id,
+		key: foreignKey(agent.id),
+		fingerprint: status.fingerprint,
+		options: offered(status.options ?? [], recommendation),
+	};
 }
 
 /**
  * Host-side rule over foreign agents' statuses (ARCHITECTURE.md "Foreign agents"), outside the model loop. A blocked
  * one is told to the human by a question notice, so the push rule picks the interface that rings, only while the human
  * is not looking at its pane, and once per prompt: the prompt told is kept in `ForeignPrompts`, in the commit of the
- * notice, and forgotten when the agent is seen past it. Only that push wakes the model, with a `foreign:<id>:<seq>`
- * input that offers respond, and not for kind=auth, which is never answered, nor for a prompt whose screen gave no
- * fingerprint to answer by. A handling that failed is retried until the agent reports again or is gone. soma never
- * stops, prompts, defers for or resumes a foreign agent.
+ * notice, and forgotten when the agent is seen past it. A prompt with a fingerprint and options read, other than auth,
+ * is told as a decision item: what it waits on, the option `recommend` picks and why, and its options as choices the
+ * human answers with `HumanPort.respondForeign`. The model is never woken for it: soma answers no prompt for the human
+ * (decided 2026-12-13). A handling that failed is retried until the agent reports again or is gone. soma never stops,
+ * prompts, defers for or resumes a foreign agent.
  */
-export function foreignBridge(conversation: Conversation, agents: AgentPort, context: Context) {
+export function foreignBridge(
+	conversation: Conversation,
+	agents: AgentPort,
+	context: Context,
+	recommend: Recommender = stubRecommender,
+) {
 	// One event at a time: each reads what was told, acts, then commits it.
 	let queue = Promise.resolve();
 	// By agent id, the last event whose handling failed; the adapter has recorded its seq as reported, so it will not come
 	// again until something changes.
 	const failed = new Map<string, ForeignStatusEvent>();
 
-	async function apply({ agent, seq, watched }: ForeignStatusEvent): Promise<void> {
+	async function apply({ agent, watched }: ForeignStatusEvent): Promise<void> {
 		const { status } = agent;
-		// WHY one commit: the wake, the notice and the prompt told are stored together or not at all. Two commits, wake
-		// first, left a crash between them with a model told "the human was notified" and no notice, which a human who went
-		// back to the pane before the restart would never be sent (the restart then sees the pane watched and pushes
-		// nothing); notice first would lose the wake instead. In one commit a crash or a throw leaves nothing, so the
-		// retry or the restart is the first and only push; the requestId still makes a wake submitted some other way
-		// return the first.
+		// The notice and the prompt told are stored together or not at all, so a crash or a throw leaves nothing, and the
+		// retry or the restart is the first and only push.
 		await conversation.commit(async (tx) => {
 			const doc = await tx.doc(ForeignPrompts, conversation.id);
-			// Copied out as JSON: a doc is a live proxy, and it is read before the admission, written after it.
+			// Copied out as JSON: a doc is a live proxy.
 			const found = doc.told[agent.id];
 			const told = found && (JSON.parse(JSON.stringify(found)) as Told[string]);
 			const others = JSON.parse(JSON.stringify(doc.told)) as Told;
@@ -81,21 +116,26 @@ export function foreignBridge(conversation: Conversation, agents: AgentPort, con
 				return;
 			}
 			if (status.state !== "blocked") return;
-			// The admission goes before this commit's other table writes, once.
-			if (status.kind !== "auth" && status.fingerprint !== undefined) {
-				await conversation.admit(tx, {
-					type: "input",
-					content: wakeContent(agent, status),
-					whenBusy: "followUp",
-					entry: { kind: FOREIGN_BLOCKED, data: { id: agent.id, kind: status.kind, seq } },
-					requestId: foreignRequestId(agent.id, seq),
-				});
-			}
 			const prompt = toldOf(status);
 			doc.told = { ...others, [agent.id]: prompt };
+			const foreign = { id: agent.id, told: prompt };
+			if (!answerable(status)) {
+				await tx.appendEntry(
+					conversation.id,
+					noticeEntry("question", "action", noticeContent(agent, status), undefined, foreign),
+				);
+				return;
+			}
+			const recommendation = recommend(agent, status);
 			await tx.appendEntry(
 				conversation.id,
-				noticeEntry("question", "action", noticeContent(agent, status), undefined, { id: agent.id, told: prompt }),
+				noticeEntry(
+					"question",
+					"action",
+					itemContent(agent, status, recommendation),
+					itemChoices(agent, status, recommendation),
+					foreign,
+				),
 			);
 		}, context);
 	}

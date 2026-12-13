@@ -57,20 +57,21 @@ export const ELSEWHERE = "已在別處處理";
 export const PRESS_UNKNOWN = "不確定有沒有送出：出錯了，請到 agent 的畫面確認";
 
 /**
- * The blocked prompts this page offers as buttons, by card and fingerprint, as the core gave them. A press sends
- * `{ type: "respond", card, option, fingerprint }` through `send` once, which says whether the socket took it; a press
- * the socket did not take was not sent, so the box takes a press again. Nothing is resent: `respond` may type into the
- * agent before its answer is lost. Each method returns the boxes it closed, so the page can let their bubble go.
+ * The blocked prompts this page offers as buttons, by card and fingerprint, as the core gave them, or for a foreign
+ * agent's prompt by its key and fingerprint. A press sends `{ type: "respond", card, option, fingerprint }`, or
+ * `{ type: "respondForeign", key, option, fingerprint }`, through `send` once, which says whether the socket took it; a
+ * press the socket did not take was not sent, so the box takes a press again. Nothing is resent: `respond` may type into
+ * the agent before its answer is lost. Each method returns the boxes it closed, so the page can let their bubble go.
  * - `offer` makes the box for a notice's prompt choices.
  * - `job` closes, with `ELSEWHERE`, every box of the card whose prompt is no longer the one on screen, unless this
- *   page's press on it is out: its answer says what became of it.
+ *   page's press on it is out: its answer says what became of it. A foreign agent's box names no card and stays.
  * - `responded` closes the boxes of the pressed prompt with the core's answer: the label chosen, or the refusal's text.
  * - `lost` is the socket closing: every press still out may have reached the agent, so its boxes say `PRESS_UNKNOWN`.
  */
 export function createPrompts(send, doc = document) {
 	/** By prompt: its card, fingerprint and boxes, and the label of this page's press while it is out. */
 	const prompts = new Map();
-	const keyOf = (card, fingerprint) => JSON.stringify([card, fingerprint]);
+	const keyOf = ({ card, key, fingerprint }) => JSON.stringify([card ?? null, key ?? null, fingerprint]);
 	const close = (key, text) => {
 		const prompt = prompts.get(key);
 		prompts.delete(key);
@@ -78,14 +79,19 @@ export function createPrompts(send, doc = document) {
 		return prompt?.boxes ?? [];
 	};
 	return {
-		offer({ card, fingerprint, options }) {
-			const key = keyOf(card, fingerprint);
+		offer(choices) {
+			const { card, fingerprint, options } = choices;
+			const key = keyOf(choices);
 			const prompt = prompts.get(key) ?? { card, fingerprint, boxes: [], pressed: undefined };
 			prompts.set(key, prompt);
+			const press = (option) =>
+				card !== undefined
+					? { type: "respond", card, option, fingerprint }
+					: { type: "respondForeign", key: choices.key, option, fingerprint };
 			const box = renderChoices(
 				options,
 				(option) => {
-					if (!send({ type: "respond", card, option, fingerprint })) {
+					if (!send(press(option))) {
 						reopenChoices(box);
 						return;
 					}
@@ -109,7 +115,7 @@ export function createPrompts(send, doc = document) {
 			return closed;
 		},
 		responded(message) {
-			const key = keyOf(message.card, message.fingerprint);
+			const key = keyOf(message);
 			const pressed = prompts.get(key)?.pressed;
 			if (pressed === undefined) return [];
 			return close(key, message.sent ? `已選：${pressed}` : message.text);

@@ -1,13 +1,6 @@
 import { createInterface } from "node:readline";
 import type { AgentState } from "../../ports/agent.ts";
-import {
-	type Choices,
-	type Delivery,
-	deliveryTo,
-	type HumanPort,
-	isPrompt,
-	type SomaEvent,
-} from "../../ports/human.ts";
+import { type Choices, type Delivery, deliveryTo, type HumanPort, isSaid, type SomaEvent } from "../../ports/human.ts";
 import {
 	formatProgramStatus,
 	isProgramStatusReply,
@@ -131,11 +124,11 @@ export async function runTerminal(options: TerminalOptions): Promise<void> {
 	const notice = (kind: "question" | "report", content: string, delivery: Delivery, choices?: Choices) => {
 		if (delivery === "log") return;
 		print(`[${kind === "question" ? "問題" : "通知"}] ${content}`);
-		if (choices !== undefined && !isPrompt(choices))
+		if (choices !== undefined && isSaid(choices))
 			for (const [index, { label }] of choices.options.entries()) print(`  ${index + 1}. ${label}`);
 		if (delivery === "quiet") return;
 		if (attention?.state !== "blocked" || kind === "question") {
-			askedBy = kind === "question" && choices !== undefined && !isPrompt(choices) ? choices.question : undefined;
+			askedBy = kind === "question" && choices !== undefined && isSaid(choices) ? choices.question : undefined;
 			attention =
 				kind === "question"
 					? { state: "blocked", kind: "question", message: firstLine(content) }

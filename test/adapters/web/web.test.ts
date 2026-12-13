@@ -566,6 +566,72 @@ test("a malformed respond message is rejected and never reaches respond", async 
 	expect(human.answers).toEqual([]);
 });
 
+const FOREIGN_PROMPT = {
+	foreign: "block:3f2b8c1e-6d4a-4f7e-9b2a-1c5d8e7f9a0b",
+	key: "a1b2c3d4e5f6",
+	fingerprint: "f00dbeef12345678",
+	options: [
+		{ id: "1", label: "建議：Yes" },
+		{ id: "2", label: "No" },
+	],
+};
+
+test("a foreign agent's decision item reaches the page with its options, in the order the core gave", async () => {
+	const { human, server } = await serve();
+	const page = await open(server.port);
+	human.emit({ type: "notice", kind: "question", class: "action", content: "要你決定", choices: FOREIGN_PROMPT });
+	expect(await page.next()).toEqual({
+		type: "notice",
+		kind: "question",
+		text: "要你決定",
+		loud: true,
+		choices: FOREIGN_PROMPT,
+	});
+});
+
+test("a foreign press calls HumanPort respondForeign once by key, with no respond, say or submit", async () => {
+	const { human, server } = await serve();
+	const page = await open(server.port);
+	page.send({ type: "respondForeign", key: "a1b2c3d4e5f6", option: "1", fingerprint: "f00dbeef12345678" });
+	expect(await page.next()).toEqual({
+		type: "responded",
+		key: "a1b2c3d4e5f6",
+		fingerprint: "f00dbeef12345678",
+		sent: true,
+	});
+	expect(human.foreignAnswers).toEqual([
+		{ key: "a1b2c3d4e5f6", answer: { option: "1", fingerprint: "f00dbeef12345678" } },
+	]);
+	expect(human.answers).toEqual([]);
+	expect(human.said).toEqual([]);
+	expect(human.inputs).toEqual([]);
+});
+
+test("every refusal of a foreign press is answered as refused with its text, once", async () => {
+	const { human, server } = await serve();
+	const page = await open(server.port);
+	const refusals = {
+		gone: "沒有送出：這個 agent 已經不在了",
+		not_blocked: "沒有送出：agent 已經不在等回答",
+		stale: "沒有送出：提示已經變了",
+		auth: "沒有送出：憑證要你親自處理",
+		unreadable: "沒有送出：畫面讀不出選項，或游標停不到選項上",
+	} as const;
+	for (const [refusal, text] of Object.entries(refusals) as [keyof typeof refusals, string][]) {
+		human.outcome = { sent: false, refusal };
+		page.send({ type: "respondForeign", key: "a1b2c3d4e5f6", option: "1", fingerprint: "f1" });
+		expect(await page.next()).toEqual({
+			type: "responded",
+			key: "a1b2c3d4e5f6",
+			fingerprint: "f1",
+			sent: false,
+			text,
+			refusal,
+		});
+	}
+	expect(human.foreignAnswers).toHaveLength(Object.keys(refusals).length);
+});
+
 test("the core's job event reaches every open page as the card, its state and a blocked prompt's fingerprint", async () => {
 	const { human, server } = await serve();
 	const page = await open(server.port);

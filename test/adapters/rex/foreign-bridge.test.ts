@@ -8,9 +8,10 @@ import type { Harness } from "@earendil-works/pi-durable";
 import { afterEach, expect, test } from "vitest";
 import { createRexAgentPort } from "../../../src/adapters/rex/agent-port.ts";
 import { readBlockedScreen } from "../../../src/agent-cli/permission/blocked-screen.ts";
-import { FOREIGN_BLOCKED, ForeignPrompts, foreignBridge } from "../../../src/core/extensions/dispatch/foreign.ts";
+import { ForeignPrompts, foreignBridge } from "../../../src/core/extensions/dispatch/foreign.ts";
 import { dispatchExtension } from "../../../src/core/extensions/dispatch/index.ts";
 import { openHarness } from "../../../src/core/harness.ts";
+import { NOTICE } from "../../../src/core/notice.ts";
 import type { ForeignStatusEvent } from "../../../src/ports/agent.ts";
 import { AT, AT_US, type Block, fixture, HANGAR, rex } from "./fake.ts";
 
@@ -89,16 +90,18 @@ async function watching(screen: string) {
 		await Promise.all(handled);
 		await root.waitForIdle(context);
 	};
-	const wakes = async () =>
-		(await root.entries({}, 1000, undefined, context)).items.filter((entry) => entry.kind === FOREIGN_BLOCKED);
+	const notices = async () =>
+		(await root.entries({ order: "ascending" }, 1000, undefined, context)).items
+			.filter((entry) => entry.kind === NOTICE)
+			.map((entry) => entry.data as { content: string; choices?: { fingerprint: string } });
 	const told = async () => (await harness.snapshot(ForeignPrompts, root.id, context))?.told;
-	return { claude, events, settle, wakes, told, calls: () => faux.state.callCount };
+	return { claude, events, settle, notices, told, calls: () => faux.state.callCount };
 }
 
-test("a foreign prompt read half drawn is emitted again once its fingerprint is read, and wakes the model once", async () => {
+test("a foreign prompt read half drawn is emitted again once its fingerprint is read, and told again with buttons", async () => {
 	expect(prompt).toBeDefined();
 	expect(readBlockedScreen(HALF).prompt).toBeUndefined();
-	const { claude, events, settle, wakes, told, calls } = await watching(HALF);
+	const { claude, events, settle, notices, told, calls } = await watching(HALF);
 
 	await until(() => events.length === 1);
 	expect(events[0]).toMatchObject({ seq: AT_US, watched: false, agent: { id: "block:w1" } });
@@ -117,16 +120,17 @@ test("a foreign prompt read half drawn is emitted again once its fingerprint is 
 		agent: { id: "block:w1", status: { state: "blocked", fingerprint: prompt?.fingerprint } },
 	});
 	expect(events[1]?.seq).not.toBe(AT_US);
-	const woken = await wakes();
-	expect(woken).toHaveLength(1);
-	expect(JSON.stringify(woken[0]?.model)).toContain(`fingerprint=${prompt?.fingerprint}`);
-	expect(woken[0]?.data).toMatchObject({ id: "block:w1", seq: events[1]?.seq });
-	expect(calls()).toBe(1);
+	const toldNotices = await notices();
+	expect(toldNotices).toHaveLength(2);
+	expect(toldNotices[0]?.choices).toBeUndefined();
+	expect(toldNotices[0]?.content).toContain("卡住了，kind=permission");
+	expect(toldNotices[1]?.choices).toMatchObject({ foreign: "block:w1", fingerprint: prompt?.fingerprint });
+	expect(calls()).toBe(0);
 	expect((await told())?.["block:w1"]).toMatchObject({ fingerprint: prompt?.fingerprint });
 });
 
 test("a foreign prompt drawn at the first poll is emitted once, with its fingerprint, under the record's seq", async () => {
-	const { events, settle, wakes, calls } = await watching(BASH);
+	const { events, settle, notices, calls } = await watching(BASH);
 
 	await until(() => events.length === 1);
 	await pause(FOREIGN_MS * 6);
@@ -138,6 +142,6 @@ test("a foreign prompt drawn at the first poll is emitted once, with its fingerp
 		watched: false,
 		agent: { id: "block:w1", status: { state: "blocked", fingerprint: prompt?.fingerprint } },
 	});
-	expect(await wakes()).toHaveLength(1);
-	expect(calls()).toBe(1);
+	expect((await notices()).map((notice) => notice.choices?.fingerprint)).toEqual([prompt?.fingerprint]);
+	expect(calls()).toBe(0);
 });

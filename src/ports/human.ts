@@ -29,11 +29,26 @@ export type PromptChoices = { readonly card: string; readonly fingerprint: strin
  */
 export type SaidChoices = { readonly question: string; readonly options: Choice[]; readonly job?: string };
 
-export type Choices = PromptChoices | SaidChoices;
+/**
+ * A foreign agent's blocked prompt handed to the human as a decision item: `foreign` is the agent's id, and `key` the
+ * short handle `HumanPort.respondForeign` takes for it, which fits where a button's data is short. The options are in
+ * the order to offer them: the recommended one first, its label marked, the others in screen order.
+ */
+export type ForeignChoices = {
+	readonly foreign: string;
+	readonly key: string;
+	readonly fingerprint: string;
+	readonly options: Choice[];
+};
+
+export type Choices = PromptChoices | SaidChoices | ForeignChoices;
 
 export const isPrompt = (choices: Choices): choices is PromptChoices => "card" in choices;
+export const isForeignPrompt = (choices: Choices): choices is ForeignChoices => "foreign" in choices;
+export const isSaid = (choices: Choices): choices is SaidChoices => "question" in choices;
 
-export type HumanAnswerOutcome = AnswerOutcome | { readonly sent: false; readonly refusal: "no_job" };
+/** `no_job`: no job has that card. `gone`: no foreign agent has that key now. */
+export type HumanAnswerOutcome = AnswerOutcome | { readonly sent: false; readonly refusal: "no_job" | "gone" };
 
 /**
  * What became of a press on a question's option; a question already answered refuses with the label chosen then. One
@@ -50,9 +65,9 @@ export type SaidOutcome =
 	| { readonly said: false; readonly refusal: "no_question" | "unknown_option" | "not_waiting" };
 
 /**
- * requestId prefixes of rounds the core starts itself (schedule, the foreign bridge for a foreign agent) whose failure
- * no client owns, so every client pushes it. A digest round is not among them: on failure the digest task writes a
- * notice with the reason. Nor is the event bridge's wake for a blocked job (`agent:`): the task that looks at the
+ * requestId prefixes of rounds the core starts itself whose failure no client owns, so every client pushes it:
+ * schedule, and the foreign bridge's wake, which it no longer starts (2026-12-13) but a db from before may still hold.
+ * A digest round is not among them: on failure the digest task writes a notice with the reason. Nor is the event bridge's wake for a blocked job (`agent:`): the task that looks at the
  * prompt once that round is over tells its failure, in the question it hands the prompt over with when the job still
  * waits on it, so the human gets one message.
  */
@@ -110,6 +125,9 @@ export interface HumanPort {
 	notify(content: string, kind: NoticeKind, messageClass: MessageClass): Promise<void>;
 	// The human's own choice on a blocked prompt: sent to the card's agent without a model round.
 	respond(card: string, answer: Answer): Promise<HumanAnswerOutcome>;
+	// The human's own choice on a foreign agent's blocked prompt, the agent named by its `ForeignChoices.key`: sent to
+	// it once without a model round.
+	respondForeign(key: string, answer: Answer): Promise<HumanAnswerOutcome>;
 	/**
 	 * The human's press on an option of a question soma asked: the option's label is submitted to the root conversation
 	 * as their input, as `submit` would, and the question is settled, so a second press says nothing. On a question a

@@ -7,13 +7,8 @@ import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/provid
 import type { Conversation, Harness, Tx } from "@earendil-works/pi-durable";
 import { afterEach, describe, expect, test, vi } from "vitest";
 import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";
-import { observeForeign } from "../src/core/domain/foreign.ts";
-import {
-	FOREIGN_BLOCKED,
-	ForeignPrompts,
-	foreignBridge,
-	foreignRequestId,
-} from "../src/core/extensions/dispatch/foreign.ts";
+import { foreignKey, observeForeign, type Recommender, stubRecommender } from "../src/core/domain/foreign.ts";
+import { ForeignPrompts, foreignBridge } from "../src/core/extensions/dispatch/foreign.ts";
 import { dispatchExtension } from "../src/core/extensions/dispatch/index.ts";
 import { openHarness } from "../src/core/harness.ts";
 import { openHumanPort } from "../src/core/human-port.ts";
@@ -37,7 +32,12 @@ async function database() {
 }
 
 /** One core process over `db`, with a faux model whose request count is the model-call count. */
-async function core(db: string, agents: FakeAgentPort, failing?: { next: () => boolean }) {
+async function core(
+	db: string,
+	agents: FakeAgentPort,
+	failing?: { next: () => boolean },
+	recommend: Recommender = stubRecommender,
+) {
 	const faux = fauxProvider();
 	faux.setResponses(Array.from({ length: 20 }, () => fauxAssistantMessage("好。")));
 	const models = createModels();
@@ -48,8 +48,7 @@ async function core(db: string, agents: FakeAgentPort, failing?: { next: () => b
 	open.push(harness);
 	const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
 	harness.resume();
-	// A commit that appended a notice may be made to fail, as a crash between the wake and the notice would: the
-	// callback ran, nothing of it is stored.
+	// A commit that appended a notice may be made to fail, as a crash would: the callback ran, nothing of it is stored.
 	const flaky = new Proxy(root, {
 		get(target, key) {
 			const value = Reflect.get(target, key, target);
@@ -68,7 +67,7 @@ async function core(db: string, agents: FakeAgentPort, failing?: { next: () => b
 				}, ctx);
 		},
 	});
-	const bridge = foreignBridge(flaky, agents, context);
+	const bridge = foreignBridge(flaky, agents, context, recommend);
 	const handled: Promise<void>[] = [];
 	const unlisten = agents.onForeignStatus((event) => handled.push(bridge.handle(event).catch(() => {})));
 	return {
@@ -86,6 +85,11 @@ async function core(db: string, agents: FakeAgentPort, failing?: { next: () => b
 			open.splice(open.indexOf(harness), 1);
 		},
 		told: async () => (await harness.snapshot(ForeignPrompts, root.id, context))?.told,
+		// Every entry that is not a notice: an input admitted to the model would be one.
+		inputs: async () =>
+			(await root.entries({ order: "ascending" }, 1000, undefined, context)).items.filter(
+				(entry) => entry.kind !== NOTICE,
+			),
 	};
 }
 
@@ -107,7 +111,10 @@ const bash: AgentState = {
 	],
 };
 
-test("a blocked foreign agent the human is away from is pushed once, with one wake that offers respond", async () => {
+const ITEM =
+	"要你決定：外部 agent Window 1（session work）在等你核准權限：「approve Bash: touch probe.txt」。\n建議選「Yes」，理由：（stub）尚未判斷";
+
+test("a blocked foreign agent the human is away from is told once as a decision item, and the model is not woken", async () => {
 	const agents = new FakeAgentPort();
 	const soma = await core(await database(), agents);
 
@@ -122,16 +129,102 @@ test("a blocked foreign agent the human is away from is pushed once, with one wa
 		{
 			kind: "question",
 			class: "action",
-			content:
-				"要你決定：外部 agent Window 1（session work）卡住了，kind=permission，你不在它的畫面前。\n畫面：\n```\napprove Bash: touch probe.txt\n```",
+			content: ITEM,
+			choices: {
+				foreign: "pane-1",
+				key: foreignKey("pane-1"),
+				fingerprint: "f00d",
+				options: [
+					{ id: "1", label: "建議：Yes" },
+					{ id: "2", label: "No" },
+				],
+			},
 			foreign: { id: "pane-1", told: { fingerprint: "f00d", msg: "approve Bash: touch probe.txt" } },
 		},
 	]);
-	const wakes = await entriesOf(soma.root, FOREIGN_BLOCKED);
-	expect(wakes).toHaveLength(1);
-	expect(JSON.stringify(wakes[0]?.model)).toContain("respond 工具代答（foreign=pane-1、fingerprint=f00d");
-	expect(soma.calls()).toBe(1);
+	expect(await soma.inputs()).toEqual([]);
+	expect(soma.calls()).toBe(0);
 	expect(await soma.told()).toEqual({ "pane-1": { fingerprint: "f00d", msg: "approve Bash: touch probe.txt" } });
+});
+
+test("the recommended option leads the item's options, marked, and the others follow in screen order", async () => {
+	const agents = new FakeAgentPort();
+	const seen: unknown[] = [];
+	const recommend: Recommender = (agent, status) => {
+		seen.push([agent.id, status.fingerprint]);
+		return { option: "2", reason: "它只建立一個空檔案" };
+	};
+	const soma = await core(await database(), agents, undefined, recommend);
+	const three: AgentState = {
+		...bash,
+		msg: "Bash command\ntouch probe.txt\n1. Yes\n2. Yes, and don't ask again\n3. No",
+		options: [
+			{ id: "1", label: "Yes" },
+			{ id: "2", label: "Yes, and don't ask again" },
+			{ id: "3", label: "No" },
+		],
+	};
+
+	agents.emitForeign(PANE, three, 10);
+	await soma.settle();
+
+	const [notice] = (await entriesOf(soma.root, NOTICE)).map(
+		(entry) => entry.data as { content: string; choices: { options: unknown } },
+	);
+	expect(seen).toEqual([["pane-1", "f00d"]]);
+	expect(notice?.content).toBe(
+		"要你決定：外部 agent Window 1（session work）在等你核准權限：「Bash command touch probe.txt」。\n" +
+			"建議選「Yes, and don't ask again」，理由：它只建立一個空檔案",
+	);
+	expect(notice?.choices.options).toEqual([
+		{ id: "2", label: "建議：Yes, and don't ask again" },
+		{ id: "1", label: "Yes" },
+		{ id: "3", label: "No" },
+	]);
+});
+
+test("with no recommendation the item still offers every option, in screen order, unmarked", async () => {
+	const agents = new FakeAgentPort();
+	const soma = await core(await database(), agents, undefined, () => undefined);
+
+	agents.emitForeign(PANE, bash, 10);
+	await soma.settle();
+
+	const [notice] = (await entriesOf(soma.root, NOTICE)).map(
+		(entry) => entry.data as { content: string; choices: { options: unknown } },
+	);
+	expect(notice?.content).toBe(
+		"要你決定：外部 agent Window 1（session work）在等你核准權限：「approve Bash: touch probe.txt」。",
+	);
+	expect(notice?.choices.options).toEqual(bash.state === "blocked" ? bash.options : []);
+});
+
+test("the stub recommends the first option, unjudged, and nothing for a prompt with no options", () => {
+	const blocked = { ...PANE, status: bash };
+	expect(stubRecommender(blocked, bash as Extract<AgentState, { state: "blocked" }>)).toEqual({
+		option: "1",
+		reason: "（stub）尚未判斷",
+	});
+	expect(stubRecommender(blocked, { state: "blocked", kind: "question", options: [] })).toBeUndefined();
+});
+
+test("a blocked foreign agent whose screen gave no options keeps today's notice: its screen, no buttons", async () => {
+	const agents = new FakeAgentPort();
+	const soma = await core(await database(), agents);
+
+	agents.emitForeign(PANE, { state: "blocked", kind: "permission", msg: "approve?", fingerprint: "f00d" }, 10);
+	await soma.settle();
+
+	expect((await entriesOf(soma.root, NOTICE)).map((entry) => entry.data)).toEqual([
+		{
+			kind: "question",
+			class: "action",
+			content:
+				"要你決定：外部 agent Window 1（session work）卡住了，kind=permission，你不在它的畫面前。\n畫面：\n```\napprove?\n```",
+			foreign: { id: "pane-1", told: { fingerprint: "f00d", msg: "approve?" } },
+		},
+	]);
+	expect(soma.calls()).toBe(0);
 });
 
 test("a blocked foreign agent the human is looking at pushes nothing and wakes nothing, until they look away", async () => {
@@ -154,10 +247,8 @@ test("a blocked foreign agent the human is looking at pushes nothing and wakes n
 	agents.emitForeign(PANE, { ...bash, fingerprint: "beef", msg: "approve Bash: rm probe.txt" }, 13, false);
 	await soma.settle();
 	expect(await entriesOf(soma.root, NOTICE)).toHaveLength(1);
-	expect((await entriesOf(soma.root, FOREIGN_BLOCKED)).map((entry) => entry.data)).toEqual([
-		{ id: "pane-1", kind: "permission", seq: 13 },
-	]);
-	expect(soma.calls()).toBe(1);
+	expect(await soma.inputs()).toEqual([]);
+	expect(soma.calls()).toBe(0);
 });
 
 test("the same dialog is not told twice across a restart, and a new one after it is", async () => {
@@ -181,26 +272,6 @@ test("the same dialog is not told twice across a restart, and a new one after it
 	agents.emitForeign(PANE, bash, 13);
 	await second.settle();
 	expect(await entriesOf(second.root, NOTICE)).toHaveLength(2);
-	expect(second.calls()).toBe(1);
-});
-
-test("a wake whose notice a crash cut off is submitted once, under the same requestId, and told once", async () => {
-	const db = await database();
-	const agents = new FakeAgentPort();
-	const first = await core(db, agents);
-	// The crash window: the wake was submitted, the notice and the prompt told were not committed.
-	await first.root.submit(
-		{ type: "input", content: "wake", whenBusy: "followUp", requestId: foreignRequestId("pane-1", 10) },
-		context,
-	);
-	await first.settle();
-	await first.stop();
-
-	const second = await core(db, agents);
-	agents.emitForeign(PANE, bash, 10);
-	await second.settle();
-
-	expect(await entriesOf(second.root, NOTICE)).toHaveLength(1);
 	expect(second.calls()).toBe(0);
 });
 
@@ -219,18 +290,28 @@ test("an auth prompt of a foreign agent is told to the human and never wakes the
 			foreign: { id: "pane-1", told: { msg: "login" } },
 		},
 	]);
-	expect(await entriesOf(soma.root, FOREIGN_BLOCKED)).toEqual([]);
+	expect(await soma.inputs()).toEqual([]);
 	expect(soma.calls()).toBe(0);
 });
 
-test("a prompt whose screen gave no fingerprint is told, with nothing for the model to answer by", async () => {
+test("a prompt whose screen gave no fingerprint keeps today's notice, with no buttons", async () => {
 	const agents = new FakeAgentPort();
 	const soma = await core(await database(), agents);
 
-	agents.emitForeign(PANE, { state: "blocked", kind: "question", msg: "answer: which?" }, 10);
+	agents.emitForeign(
+		PANE,
+		{ state: "blocked", kind: "question", msg: "answer: which?", options: [{ id: "1", label: "A" }] },
+		10,
+	);
 	await soma.settle();
 
-	expect(await entriesOf(soma.root, NOTICE)).toHaveLength(1);
+	expect((await entriesOf(soma.root, NOTICE)).map((entry) => entry.data)).toEqual([
+		expect.objectContaining({
+			content:
+				"要你決定：外部 agent Window 1（session work）卡住了，kind=question，你不在它的畫面前。\n畫面：\n```\nanswer: which?\n```",
+		}),
+	]);
+	expect((await entriesOf(soma.root, NOTICE))[0]?.data).not.toHaveProperty("choices");
 	expect(soma.calls()).toBe(0);
 });
 
@@ -339,20 +420,18 @@ describe("a foreign push that escalates", () => {
 	});
 });
 
-test("a push whose commit failed leaves neither wake nor notice nor prompt told, so the model is never told of it", async () => {
+test("a push whose commit failed leaves neither notice nor prompt told", async () => {
 	const agents = new FakeAgentPort();
 	const soma = await core(await database(), agents, { next: () => true });
 
 	agents.emitForeign(PANE, bash, 10);
 	await soma.settle();
 
-	expect(await entriesOf(soma.root, FOREIGN_BLOCKED)).toEqual([]);
 	expect(await entriesOf(soma.root, NOTICE)).toEqual([]);
-	expect(soma.calls()).toBe(0);
 	expect((await soma.told()) ?? {}).toEqual({});
 });
 
-test("a push that failed is retried, and then told once: one notice, one wake", async () => {
+test("a push that failed is retried, and then told once", async () => {
 	const agents = new FakeAgentPort();
 	let failures = 1;
 	const soma = await core(await database(), agents, { next: () => failures-- > 0 });
@@ -364,14 +443,12 @@ test("a push that failed is retried, and then told once: one notice, one wake", 
 	expect(await soma.bridge.retry()).toEqual([]);
 	await soma.settle();
 	expect(await entriesOf(soma.root, NOTICE)).toHaveLength(1);
-	expect(await entriesOf(soma.root, FOREIGN_BLOCKED)).toHaveLength(1);
-	expect(soma.calls()).toBe(1);
 
 	// Nothing is left to retry, and the dialog is not told again.
 	expect(await soma.bridge.retry()).toEqual([]);
 	await soma.settle();
 	expect(await entriesOf(soma.root, NOTICE)).toHaveLength(1);
-	expect(soma.calls()).toBe(1);
+	expect(soma.calls()).toBe(0);
 });
 
 test("a failed push is dropped, not retried, once the agent reports again or is no longer listed", async () => {
@@ -415,8 +492,7 @@ test("listen retries a failed push by itself on its interval", async () => {
 	await soma.settle();
 
 	expect(errors).toHaveLength(1);
-	expect(await entriesOf(soma.root, FOREIGN_BLOCKED)).toHaveLength(1);
-	expect(soma.calls()).toBe(1);
+	expect(await entriesOf(soma.root, NOTICE)).toHaveLength(1);
 });
 
 test("a long screen is clipped in the notice and kept whole in what was told", async () => {

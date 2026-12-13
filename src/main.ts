@@ -215,12 +215,13 @@ const unlistenForeign = foreignBridge(root, agents, context).listen((error) =>
 );
 // Served after the reconcile, so a defer is checked against a dispatch list caught up with the hangar, and a dispatch
 // finds an agent the hangar runs already recorded. A socket that cannot be served leaves soma running without
-// `soma defer` and `soma dispatch`, as the web page does.
+// `soma defer`, `soma dispatch` and `soma notify`, as the web page does.
 const dispatchFromHost = hostDispatcher(agents, readCard, repoUnder(config.reposDir));
 const deferServer = await serveDefer({
 	path: config.deferSocket,
 	defer: (request) => defers.defer(root, request, context),
 	dispatch: (request) => dispatchFromHost(root, request, context),
+	notify: ({ content, noticeKind, class: messageClass }) => human.notify(content, noticeKind, messageClass),
 }).catch((error: unknown) => {
 	console.error("[soma] soma defer not served:", error);
 	return undefined;

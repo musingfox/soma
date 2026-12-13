@@ -4,9 +4,11 @@ import { dirname, isAbsolute } from "node:path";
 import { z } from "zod";
 import type { DeferReply, DeferRequest } from "../../ports/defer.ts";
 import { type DispatchReply, type DispatchRequest, refusedForAgent } from "../../ports/dispatch.ts";
+import { MESSAGE_CLASSES } from "../../ports/human.ts";
+import type { NotifyReply, NotifyRequest } from "../../ports/notify.ts";
 
 // One request per connection: a JSON line from the CLI, a JSON line back, then the server ends the connection. A
-// request with `kind: "dispatch"` is `soma dispatch`'s; any other is `soma defer`'s, whose CLI, in the shell of an agent
+// request with `kind: "dispatch"` is `soma dispatch`'s, one with `kind: "notify"` is `soma notify`'s; any other is `soma defer`'s, whose CLI, in the shell of an agent
 // an older release started, sends no kind. A dispatch request carries the caller's SOMA_AGENT when it had one, and the
 // CLI of an older release sends none. A defer names the agent soma dispatched, or, from a Claude Code session soma did
 // not dispatch, the session and its directory: a request with either of those two keys is read as that one's.
@@ -29,6 +31,18 @@ const DispatchRequestSchema = z
 		agent: z.string().optional(),
 	})
 	.strict();
+const NotifyRequestSchema = z
+	.object({
+		kind: z.literal("notify"),
+		class: z.enum(MESSAGE_CLASSES),
+		noticeKind: z.enum(["question", "report"]),
+		content: z.string().refine((content) => content.trim() !== "", "empty"),
+	})
+	.strict();
+const NotifyReplySchema = z.union([
+	z.object({ accepted: z.literal(true) }),
+	z.object({ accepted: z.literal(false), reason: z.string() }),
+]);
 const ReplySchema = z.union([
 	z.object({ accepted: z.literal(true), id: z.string(), at: z.string() }),
 	z.object({ accepted: z.literal(false), reason: z.string() }),
@@ -89,7 +103,7 @@ function listen(server: Server, path: string): Promise<void> {
 }
 
 /**
- * Serves `soma defer`, and `soma dispatch` when given `dispatch`, on the unix socket `path`, mode 0600, so only the user
+ * Serves `soma defer`, and `soma dispatch` and `soma notify` when given `dispatch` and `notify`, on the unix socket `path`, mode 0600, so only the user
  * soma runs as can connect. A socket file nobody answers on, as a killed soma leaves, is replaced; one another process
  * serves, or any file not a socket, is not.
  */
@@ -97,11 +111,13 @@ export async function serveDefer(options: {
 	readonly path: string;
 	readonly defer: (request: DeferRequest) => Promise<DeferReply>;
 	readonly dispatch?: (request: DispatchRequest) => Promise<DispatchReply>;
+	/** Pushes a notice for `soma notify`; resolves once it is written. A server without it refuses `soma notify`. */
+	readonly notify?: (request: NotifyRequest) => Promise<void>;
 	readonly onError?: (error: Error) => void;
 	/** How long a connection may sit idle, before its request or after its reply, before it is dropped. */
 	readonly readTimeoutMs?: number;
 }): Promise<DeferServer> {
-	const { path, defer, dispatch } = options;
+	const { path, defer, dispatch, notify } = options;
 	const onError = options.onError ?? ((error: Error) => console.error(`[soma] defer socket: ${error.message}`));
 	const readTimeoutMs = options.readTimeoutMs ?? READ_TIMEOUT_MS;
 	// Connections whose request is not read yet, which close drops; one being answered ends with its reply.
@@ -110,7 +126,7 @@ export async function serveDefer(options: {
 		let buffered = "";
 		// The timeout is off only while the core records the request; a client that never closes after the reply is
 		// dropped as one that never sends is.
-		const reply = (value: DeferReply | DispatchReply) => {
+		const reply = (value: DeferReply | DispatchReply | NotifyReply) => {
 			socket.setTimeout(readTimeoutMs);
 			socket.end(`${JSON.stringify(value)}\n`);
 		};
@@ -158,6 +174,22 @@ export async function serveDefer(options: {
 				});
 				return;
 			}
+			if ((json as { kind?: unknown } | null)?.kind === "notify") {
+				const request = NotifyRequestSchema.safeParse(json);
+				if (!request.success) {
+					return reply({ accepted: false, reason: `the request is malformed at ${fields(request.error)}` });
+				}
+				if (notify === undefined) return reply({ accepted: false, reason: "this soma does not serve soma notify" });
+				const { class: messageClass, noticeKind, content } = request.data;
+				notify({ class: messageClass, noticeKind, content }).then(
+					() => reply({ accepted: true }),
+					(error: Error) => {
+						onError(error);
+						reply({ accepted: false, reason: `soma failed to push it: ${error.message}` });
+					},
+				);
+				return;
+			}
 			const request = (handingOff(json) ? HandoffSchema : RequestSchema).safeParse(json);
 			if (!request.success) {
 				return reply({ accepted: false, reason: `the request is malformed at ${fields(request.error)}` });
@@ -193,8 +225,8 @@ export async function serveDefer(options: {
 }
 
 /**
- * What `requestDefer` and `requestDispatch` reject with when they could not connect: the request never went out, so
- * nothing was deferred or dispatched.
+ * What `requestDefer`, `requestDispatch` and `requestNotify` reject with when they could not connect: the request never
+ * went out, so nothing was deferred, dispatched or pushed.
  */
 export class DeferUnreachable extends Error {}
 
@@ -212,6 +244,14 @@ export function requestDefer(path: string, request: DeferRequest, timeoutMs = 10
  */
 export function requestDispatch(path: string, request: DispatchRequest, timeoutMs = 60_000): Promise<DispatchReply> {
 	return send(path, { kind: "dispatch", ...request }, DispatchReplySchema, "soma dispatch", timeoutMs);
+}
+
+/**
+ * Sends one `soma notify` request to the soma serving `path`, as `requestDefer` sends a defer. A rejection that is not
+ * a DeferUnreachable came after the request went out, so the notice may already have been pushed.
+ */
+export function requestNotify(path: string, request: NotifyRequest, timeoutMs = 10_000): Promise<NotifyReply> {
+	return send(path, { kind: "notify", ...request }, NotifyReplySchema, "soma notify", timeoutMs);
 }
 
 function send<T>(path: string, request: object, schema: z.ZodType<T>, command: string, timeoutMs: number): Promise<T> {

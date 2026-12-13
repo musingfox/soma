@@ -14,10 +14,17 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { afterAll, expect, test } from "vitest";
-import { type DeferServer, requestDefer, requestDispatch, serveDefer } from "../../src/adapters/defer-socket/index.ts";
+import {
+	type DeferServer,
+	requestDefer,
+	requestDispatch,
+	requestNotify,
+	serveDefer,
+} from "../../src/adapters/defer-socket/index.ts";
 import { runDefer } from "../../src/defer-cli.ts";
 import type { DeferReply, DeferRequest } from "../../src/ports/defer.ts";
 import type { DispatchReply, DispatchRequest } from "../../src/ports/dispatch.ts";
+import type { NotifyRequest } from "../../src/ports/notify.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "soma-defer-socket-"));
 afterAll(() => rmSync(dir, { recursive: true, force: true }));
@@ -240,6 +247,157 @@ test("bin/soma dispatch ignores SOMA_SOCKET, and in an agent's shell refuses and
 		stderr: "soma dispatch: not dispatched: an agent soma dispatched cannot start jobs (SOMA_AGENT=card-b)\n",
 	});
 	expect(agent.dispatched).toEqual([]);
+});
+
+/** A socket serving defer and notify, each notify recorded as the core received it; `notify` may throw. */
+async function servingNotify(notify: (request: NotifyRequest) => void = () => {}) {
+	const path = socketPath();
+	const deferred: DeferRequest[] = [];
+	const notified: NotifyRequest[] = [];
+	const errors: Error[] = [];
+	const server = await serveDefer({
+		path,
+		defer: async (request) => {
+			deferred.push(request);
+			return { accepted: true, id: "1", at: "x" };
+		},
+		notify: async (request) => {
+			notified.push(request);
+			notify(request);
+		},
+		onError: (error) => errors.push(error),
+	});
+	return { path, deferred, notified, errors, server };
+}
+
+test("a notify request reaches the core's notify with its class, kind and content, and is accepted", async () => {
+	const { path, deferred, notified, server } = await servingNotify();
+
+	expect(await requestNotify(path, { class: "action", noticeKind: "question", content: "session x waits" })).toEqual({
+		accepted: true,
+	});
+	expect(
+		JSON.parse(
+			await raw(
+				path,
+				`${JSON.stringify({ kind: "notify", class: "ambient", noticeKind: "report", content: "done" })}\n`,
+			),
+		),
+	).toEqual({ accepted: true });
+
+	expect(notified).toEqual([
+		{ class: "action", noticeKind: "question", content: "session x waits" },
+		{ class: "ambient", noticeKind: "report", content: "done" },
+	]);
+	expect(deferred).toEqual([]);
+	await server.close();
+});
+
+test("a malformed notify, an unknown class or kind and empty content are refused naming the field", async () => {
+	const { path, notified, server } = await servingNotify();
+	const ask = async (request: object) =>
+		JSON.parse(await raw(path, `${JSON.stringify({ kind: "notify", ...request })}\n`));
+	const good = { class: "outcome", noticeKind: "report", content: "done" };
+
+	expect(await ask({ ...good, class: "urgent" })).toEqual({
+		accepted: false,
+		reason: "the request is malformed at class",
+	});
+	expect(await ask({ ...good, noticeKind: "alert" })).toEqual({
+		accepted: false,
+		reason: "the request is malformed at noticeKind",
+	});
+	expect(await ask({ ...good, content: "" })).toEqual({
+		accepted: false,
+		reason: "the request is malformed at content",
+	});
+	expect(await ask({ ...good, content: "  \n " })).toEqual({
+		accepted: false,
+		reason: "the request is malformed at content",
+	});
+	expect(await ask({ ...good, content: 5 })).toEqual({
+		accepted: false,
+		reason: "the request is malformed at content",
+	});
+	expect(await ask({ class: "outcome" })).toEqual({
+		accepted: false,
+		reason: "the request is malformed at noticeKind, content",
+	});
+	// Strict: an agent field, as `soma dispatch` carries, is not part of a notify.
+	expect(await ask({ ...good, agent: "card-a" })).toEqual({
+		accepted: false,
+		reason: "the request is malformed at (top level)",
+	});
+	expect(notified).toEqual([]);
+	await server.close();
+});
+
+test("a notify over the request limit is refused as any request is, and none reaches the core", async () => {
+	const { path, notified, server } = await servingNotify();
+
+	const reply = JSON.parse(
+		await raw(
+			path,
+			`${JSON.stringify({ kind: "notify", class: "outcome", noticeKind: "report", content: "x".repeat(70_000) })}\n`,
+		),
+	);
+
+	expect(reply).toEqual({ accepted: false, reason: "the request is over 65536 bytes" });
+	expect(notified).toEqual([]);
+	await server.close();
+});
+
+test("a soma serving no notify refuses one, and a notify that throws is a refusal naming the error, logged", async () => {
+	const { path, server } = await serving();
+	expect(await requestNotify(path, { class: "outcome", noticeKind: "report", content: "done" })).toEqual({
+		accepted: false,
+		reason: "this soma does not serve soma notify",
+	});
+	await server.close();
+
+	const {
+		path: failing,
+		errors,
+		server: throwing,
+	} = await servingNotify(() => {
+		throw new Error("database is locked");
+	});
+	expect(await requestNotify(failing, { class: "outcome", noticeKind: "report", content: "done" })).toEqual({
+		accepted: false,
+		reason: "soma failed to push it: database is locked",
+	});
+	expect(errors.map((error) => error.message)).toEqual(["database is locked"]);
+	await throwing.close();
+});
+
+/** Runs bin/soma notify with `args` against a soma serving notify; its config names the served socket. */
+async function binNotify(args: string[], env: Record<string, string> = {}) {
+	const served = await servingNotify();
+	try {
+		const bin = resolve(import.meta.dirname, "../../bin/soma");
+		const config = join(dir, `notify-config-${sockets++}.json`);
+		writeFileSync(config, JSON.stringify({ deferSocket: served.path }));
+		const run = await promisify(execFile)(bin, ["notify", ...args], {
+			encoding: "utf8",
+			env: { PATH: process.env.PATH, SOMA_CONFIG: config, SOMA_NODE: process.execPath, ...env },
+		}).then(
+			({ stdout, stderr }) => ({ code: 0, stdout, stderr }),
+			(error: { code: number; stdout: string; stderr: string }) => error,
+		);
+		return { run, notified: served.notified };
+	} finally {
+		await served.server.close();
+	}
+}
+
+test("bin/soma notify pushes the text, prints nothing and exits 0, even in an agent's shell", async () => {
+	const plain = await binNotify(["--class", "action", "--kind", "question", "--", "session", "x waits"]);
+	expect(plain.run).toEqual({ code: 0, stdout: "", stderr: "" });
+	expect(plain.notified).toEqual([{ class: "action", noticeKind: "question", content: "session x waits" }]);
+
+	const agent = await binNotify(["--class", "outcome", "done"], { SOMA_AGENT: "card-b", SOMA_SOCKET: socketPath() });
+	expect(agent.run).toEqual({ code: 0, stdout: "", stderr: "" });
+	expect(agent.notified).toEqual([{ class: "outcome", noticeKind: "report", content: "done" }]);
 });
 
 /** A client that connects and sends nothing; resolves when the server ends or drops the connection. */

@@ -136,6 +136,7 @@ test("parseJudgement takes the first JSON object naming an offered option with a
 	expect(parseJudgement('{"option": "3", "reason": "可以。"}', OPTIONS)).toBeUndefined();
 	expect(parseJudgement('{"option": "Yes", "reason": "可以。"}', OPTIONS)).toBeUndefined();
 	expect(parseJudgement('{"option": "1", "reason": ""}', OPTIONS)).toBeUndefined();
+	expect(parseJudgement('{"option": "1", "reason": "It is harmless."}', OPTIONS)).toBeUndefined();
 	expect(parseJudgement('{"option": "1", "reason": 3}', OPTIONS)).toBeUndefined();
 	expect(parseJudgement(`{"option": "1", "reason": "${"長".repeat(201)}"}`, OPTIONS)).toBeUndefined();
 	expect(parseJudgement('["1", "可以。"]', OPTIONS)).toBeUndefined();

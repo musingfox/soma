@@ -88,8 +88,10 @@ export function judgementPrompt({ where, cwd, kind, screen, options, lastReply }
 		"You cannot answer the prompt or act on the agent; the human decides.",
 		"Judge from what the agent was doing and what the prompt asks: favour what is plainly part of its task and",
 		"harmless, and decline what is destructive, irreversible, outside its task or unclear.",
-		'Reply with one JSON object and nothing else: {"option": "<the option\'s id>", "reason": "<why, in one or two',
-		'short sentences of Traditional Chinese (zh-TW)>"}.',
+		'Reply with one JSON object and nothing else: {"option": "<the option\'s id>", "reason": "<why>"}.',
+		"Write the reason in Traditional Chinese (繁體中文), never in English: one or two short sentences, at most 80",
+		"characters, for the human to read at a glance.",
+		'For example, on a prompt to delete a directory: {"option": "3", "reason": "這會刪掉整個目錄且無法復原，不是它的任務該做的事。"}',
 	].join(" ");
 	const user = [
 		`Agent: ${where}`,
@@ -110,7 +112,7 @@ export function judgementPrompt({ where, cwd, kind, screen, options, lastReply }
 
 /**
  * The recommendation the model's text gives: the first JSON object in it, naming one of `options` by its id and a
- * reason of at most `REASON_LIMIT` characters. Anything else is no recommendation.
+ * reason in Chinese of at most `REASON_LIMIT` characters. Anything else is no recommendation.
  */
 export function parseJudgement(text: string, options: readonly Choice[]): Recommendation | undefined {
 	const start = text.indexOf("{");
@@ -128,7 +130,7 @@ export function parseJudgement(text: string, options: readonly Choice[]): Recomm
 	if (typeof id !== "string" || !options.some((each) => each.id === id)) return undefined;
 	if (typeof reason !== "string") return undefined;
 	const said = reason.trim();
-	return said === "" || said.length > REASON_LIMIT ? undefined : { option: id, reason: said };
+	return !/\p{Script=Han}/u.test(said) || said.length > REASON_LIMIT ? undefined : { option: id, reason: said };
 }
 
 export const RECOMMENDED = "建議：";

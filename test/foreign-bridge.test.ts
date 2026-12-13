@@ -235,6 +235,7 @@ describe("a judgement that gives nothing leaves the item without a recommendatio
 		["no option", '{"reason": "可以。"}'],
 		["unparsable text", "I think you should press Yes."],
 		["broken JSON", '{"option": "1", "reason": "可以'],
+		["a reason not in Chinese", '{"option": "1", "reason": "It only writes a file."}'],
 		["a reason past the limit", `{"option": "1", "reason": "${"很長".repeat(101)}"}`],
 		["nothing", ""],
 	])("%s", async (_name, said) => {

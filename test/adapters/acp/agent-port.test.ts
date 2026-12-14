@@ -209,6 +209,36 @@ test("an answer that ends the turn of an agent that never says it took it is can
 	expect(await cancelled()).toBe(`${session}\n`);
 });
 
+test("an answer that ends a turn which then ends by itself leaves the next turn's requests to the human", async () => {
+	const acp = await harness();
+	await acp.start();
+	await acp.until("idle");
+	const ask = async () => {
+		const from = acp.events.length;
+		await acp.port.prompt("card-a", "ASK");
+		const blocked = await acp.until("blocked", from);
+		return blocked.status.state === "blocked" ? (blocked.status.fingerprint ?? "") : "";
+	};
+
+	const first = await ask();
+	const answered = acp.events.length;
+	expect(await acp.port.respond("card-a", { option: "3", fingerprint: first }, { endTurn: true })).toEqual({
+		sent: true,
+	});
+	// ASK reports no update of its call: the turn ends on its own before any cancel goes.
+	await acp.until("done", answered);
+	expect((await acp.port.readResult("card-a"))?.text).toBe("結果：完成\npermission reject");
+
+	const second = await ask();
+	expect(second).toMatch(/^[0-9a-f]{16}$/);
+	expect(second).not.toBe(first);
+	const again = acp.events.length;
+	expect(await acp.port.respond("card-a", { option: "1", fingerprint: second })).toEqual({ sent: true });
+	await acp.until("done", again);
+	expect((await acp.port.readResult("card-a"))?.text).toBe("結果：完成\npermission allow-once");
+	expect(await readFile(join(acp.cwd, "..", "projects", "cancelled"), "utf8").catch(() => "")).toBe("");
+});
+
 test("the same request asked again gets a fingerprint of its own", async () => {
 	const acp = await harness();
 	await acp.start();

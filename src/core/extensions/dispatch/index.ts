@@ -304,13 +304,26 @@ export const UndecidedPrompt = defineTask<Undecided, { phase: "wait" }, null>({
 /**
  * Sends `answer` to the card's blocked agent and, once sent, records the decision with `reason`. Shared by the respond
  * tool and the human choosing an option themselves, which goes through no model round. `endTurn`: the agent's turn ends
- * at the answer (`AnswerOptions`), as for the no of a reply whose text is the agent's next input.
+ * at the answer (`AnswerOptions`), as for the no of a reply whose text is the agent's next input. `recorded` runs in
+ * the commit of the decision, given its position among the job's decisions.
  */
 export async function answerJob(
 	agents: Pick<AgentPort, "respond">,
 	commit: <T>(change: (tx: Tx) => Promise<T>) => Promise<T>,
 	conversationId: Conversation["id"],
-	{ card, answer, reason, endTurn = false }: { card: string; answer: Answer; reason: string; endTurn?: boolean },
+	{
+		card,
+		answer,
+		reason,
+		endTurn = false,
+		recorded,
+	}: {
+		card: string;
+		answer: Answer;
+		reason: string;
+		endTurn?: boolean;
+		recorded?: (tx: Tx, decision: number) => Promise<void>;
+	},
 ): Promise<HumanAnswerOutcome> {
 	// Copied out as JSON: a doc is a live proxy only valid inside its commit.
 	const job = await commit(async (tx) => {
@@ -327,7 +340,9 @@ export async function answerJob(
 			const doc = await tx.doc(Dispatches, conversationId);
 			const index = doc.jobs.findIndex((each) => each.card === card);
 			const current = doc.jobs[index];
-			if (current !== undefined) doc.jobs[index] = { ...current, decisions: [...current.decisions, decision] };
+			if (current === undefined) return;
+			doc.jobs[index] = { ...current, decisions: [...current.decisions, decision] };
+			await recorded?.(tx, current.decisions.length);
 		});
 	}
 	return outcome;

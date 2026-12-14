@@ -205,6 +205,7 @@ const human = await startCore(
 			storage,
 			// A reply's text a restart left waiting after the no looks at its agent once the reconcile caught the jobs up.
 			ready,
+			answerPrompts: config.answerPrompts,
 		}),
 	[
 		...(config.reflection ? [() => reflections.startReflection(root, REFLECTION_PERIOD_MS, context)] : []),

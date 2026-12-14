@@ -4,6 +4,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import { createRegistry, Harness, MemoryStorage, type ToolExecutionApi, type Tx } from "@earendil-works/pi-durable";
 import { afterEach, expect, test, vi } from "vitest";
 import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";
+import { TICKET_REMINDER } from "../src/core/domain/dispatch.ts";
 import { composeLaunchPrompt, composeTicketPrompt, TICKET_CARD_LINE } from "../src/core/domain/launch-prompt.ts";
 import { PRESETS } from "../src/core/domain/push.ts";
 import { eventBridge, JOB_DONE } from "../src/core/extensions/dispatch/bridge.ts";
@@ -231,10 +232,8 @@ test("a blocked ticket job wakes the model saying it is a ticket job, to refuse 
 	expect(ticket).toContain("This is a ticket job: its agent must only write one task card in the vault");
 	expect(ticket).toContain("Refuse an Edit or Write of any file outside the vault");
 	// claude stops and waits after a "no", so the wake says to follow the refusal with a reply.
-	expect(ticket).toContain(
-		"right after refusing, use the reply tool (card=ticket-a) to tell it to write only the card in the vault and to " +
-			"finish with its result line",
-	);
+	expect(ticket).toContain(`right after refusing, use the reply tool (card=ticket-a) to send it: "${TICKET_REMINDER}"`);
+	expect(TICKET_REMINDER).toContain("write only the task card in the vault, change no code");
 	expect(ticket).toContain("fingerprint=fp1");
 	expect(plain).toContain("fingerprint=fp1");
 	expect(plain).not.toContain("ticket job");

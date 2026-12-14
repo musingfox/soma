@@ -1,7 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { type Conversation, defineDoc, type Tx } from "@earendil-works/pi-durable";
-import { type AgentPort, type Answer, PromptRefused } from "../ports/agent.ts";
+import { type AgentPort, type Answer, type Choice, PromptRefused } from "../ports/agent.ts";
 import type {
 	ForeignChoices,
 	HumanAnswerOutcome,
@@ -11,14 +11,57 @@ import type {
 	SaidOutcome,
 	SomaEvent,
 } from "../ports/human.ts";
-import { awaitsAnswer, HUMAN_CHOSEN, HUMAN_TYPED } from "./domain/dispatch.ts";
+import {
+	awaitsAnswer,
+	HUMAN_CHOSEN,
+	HUMAN_TYPED,
+	type Job,
+	TICKET_REMINDED,
+	TICKET_REMINDER,
+} from "./domain/dispatch.ts";
 import { type ForeignTurn, foreignKey } from "./domain/foreign.ts";
 import { declineOf, isNumber, namedOption } from "./domain/reply.ts";
 import { type Asked, answered, Questions } from "./extensions/ask/index.ts";
 import { answerJob, Dispatches, recordReply, replyTarget } from "./extensions/dispatch/index.ts";
+import { noticeEntry } from "./notice.ts";
 
-/** The text of a reply waiting, after the no, for the agent to take input: a job's, by its card, or a foreign agent's. */
-type Pending = { text: string; fingerprint: string } & ({ card: string } | { foreign: string });
+/**
+ * The text of a reply waiting, after the no, for the agent to take input: a job's, by its card, or a foreign agent's.
+ * `remind`: a ticket job's, followed by the ticket rule's reminder, which is all a press of its no leaves (`text` empty).
+ */
+type Pending = { text: string; fingerprint: string; remind?: true } & ({ card: string } | { foreign: string });
+
+/** What goes to the agent: the reply's text, and a ticket job's reminder as its last paragraph. */
+const sentText = ({ text, remind }: Pending) =>
+	remind !== true ? text : text === "" ? TICKET_REMINDER : `${text}\n\n${TICKET_REMINDER}`;
+
+/**
+ * The option that says no on the prompt `answer` was decided on, when it is the one pressed on a ticket job's prompt:
+ * its agent is then reminded of its rule.
+ */
+function ticketNo(job: Job | undefined, answer: Answer): Choice | undefined {
+	if (job?.ticket === undefined || job.status.state !== "blocked") return undefined;
+	if (job.status.fingerprint !== answer.fingerprint) return undefined;
+	const no = declineOf(job.status.options ?? []);
+	return no?.id === answer.option ? no : undefined;
+}
+
+/** What the human is told when a press's reminder did not go, in a notice: its press has no message to reply to. */
+function unreminded(job: Pick<Job, "agent" | "card"> | undefined, card: string, outcome: ReplyOutcome): string {
+	const who = `agent ${job?.agent ?? card}（卡片 ${card}）`;
+	const declined = "declined" in outcome && outcome.declined !== undefined ? `你選了「${outcome.declined}」，` : "";
+	const why =
+		outcome.sent !== false
+			? ""
+			: outcome.refusal === "blocked"
+				? "但 agent 停在另一個提示上，沒有接收輸入，"
+				: outcome.refusal === "gone"
+					? "但 agent 已經不在了，"
+					: outcome.refusal === "unsent"
+						? `但 agent 那邊拒收（${outcome.reason}），`
+						: "但不確定有沒有送出，請到 agent 的畫面確認；";
+	return `${who}：${declined}${why}依 ticket 規則提醒它只寫卡片的那段話沒有送出，它可能停著等指示。`;
+}
 
 type Stored = { requestId: string; declined?: string; pending?: Pending; sending?: true; outcome?: JsonValue };
 
@@ -55,6 +98,8 @@ export interface ReplyOptions {
 	readonly pollMs?: number;
 	/** Resolves once the job statuses hold what the agent side lists now; the texts a restart left waiting wait for it. */
 	readonly ready?: Promise<void>;
+	/** Under `"human"`, a ticket job refused at its prompt is reminded of its rule (config `answerPrompts`). */
+	readonly answerPrompts?: "model" | "human";
 }
 
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -77,6 +122,7 @@ export function replies({
 	emit,
 	pollMs = REPLY_POLL_MS,
 	ready = Promise.resolve(),
+	answerPrompts = "model",
 }: ReplyOptions) {
 	const commit = <T>(change: (tx: Tx) => Promise<T>) => root.commit(change, context);
 
@@ -181,13 +227,27 @@ export function replies({
 			return found && copy(found);
 		}, context);
 
-	/** The final outcome of a reply whose text waited: recorded, the text no longer pending, then told. */
+	/**
+	 * The final outcome of a reply whose text waited: recorded, the text no longer pending, then told. A press's reminder
+	 * has no reply to tell it to: one that did not go is told, in the same commit, by a notice, and one that went by the
+	 * job's decisions alone.
+	 */
 	async function finish(requestId: string, outcome: ReplyOutcome): Promise<void> {
-		await change(requestId, ({ pending: _sent, sending: _done, ...rest }) => ({
-			...rest,
-			outcome: copy(outcome) as JsonValue,
-		}));
-		emit({ type: "replied", requestId, outcome });
+		const pressed = await root.commit(async (tx) => {
+			const doc = await tx.doc(Replies, root.id);
+			const index = doc.replies.findIndex((each) => each.requestId === requestId);
+			const found = doc.replies[index];
+			if (found === undefined) return false;
+			const { pending, sending: _done, ...rest } = copy(found);
+			doc.replies[index] = { ...rest, outcome: copy(outcome) as JsonValue };
+			if (pending === undefined || !("card" in pending) || pending.text !== "") return false;
+			if (outcome.sent !== true) {
+				const job = (await tx.doc(Dispatches, root.id)).jobs.find((each) => each.card === pending.card);
+				await tx.appendEntry(root.id, noticeEntry("report", "action", unreminded(job, pending.card, outcome)));
+			}
+			return true;
+		}, context);
+		if (!pressed) emit({ type: "replied", requestId, outcome });
 	}
 
 	type Look = "ready" | "wait" | Extract<ReplyOutcome, { sent: false }>;
@@ -289,7 +349,7 @@ export function replies({
 				}
 				const { pending, declined, agent } = due;
 				try {
-					if (agent !== undefined) await agents.prompt(agent, pending.text);
+					if (agent !== undefined) await agents.prompt(agent, sentText(pending));
 					else if ("foreign" in pending) await agents.promptForeign(pending.foreign, pending.text);
 				} catch (error) {
 					if (error instanceof PromptRefused && error.busy) {
@@ -307,7 +367,11 @@ export function replies({
 				}
 				if ("card" in pending)
 					await root
-						.commit((tx) => recordReply(tx, root.id, pending.card, pending.text, HUMAN_TYPED), context)
+						.commit(async (tx) => {
+							if (pending.text !== "") await recordReply(tx, root.id, pending.card, pending.text, HUMAN_TYPED);
+							if (pending.remind === true)
+								await recordReply(tx, root.id, pending.card, TICKET_REMINDER, TICKET_REMINDED);
+						}, context)
 						.catch((error: unknown) => console.error("[soma] reply decision:", error));
 				return await told(requestId, { sent: true, declined });
 			}
@@ -325,12 +389,39 @@ export function replies({
 		return { sent: "pending", declined };
 	}
 
+	/**
+	 * The human's press on a job's blocked prompt, a button's or a reply's naming it. When the human answers prompts, a
+	 * press of a ticket job's option that says no ends the agent's turn there, and the commit of its decision keeps the
+	 * ticket rule's reminder waiting in the replies, under a key of its own (`remind:<card>:<fingerprint>:<decision>`,
+	 * a press having no requestId), delivered from there as a reply's text is.
+	 */
+	async function press(card: string, answer: Answer): Promise<HumanAnswerOutcome> {
+		const job =
+			answerPrompts === "human" ? (await root.commit((tx) => replyTarget(tx, root.id, card), context)).job : undefined;
+		const no = ticketNo(job, answer);
+		if (no === undefined) return answerJob(agents, commit, root.id, { card, answer, reason: HUMAN_CHOSEN });
+		let reminder: string | undefined;
+		const outcome = await answerJob(agents, commit, root.id, {
+			card,
+			answer,
+			reason: HUMAN_CHOSEN,
+			endTurn: true,
+			recorded: async (tx, decision) => {
+				reminder = `remind:${card}:${answer.fingerprint}:${decision}`;
+				const pending: Pending = { card, fingerprint: answer.fingerprint, text: "", remind: true };
+				const doc = await tx.doc(Replies, root.id);
+				doc.replies = [...doc.replies.slice(-(REPLIES_KEPT - 1)), { requestId: reminder, declined: no.label, pending }];
+			},
+		});
+		if (reminder !== undefined) void deliver(reminder);
+		return outcome;
+	}
+
 	async function toJob(target: PromptChoices, text: string, requestId: string): Promise<ReplyOutcome> {
 		const { card, fingerprint, options } = target;
 		const named = namedOption(options, text);
 		if (named !== undefined) {
-			const answer = { option: named.id, fingerprint };
-			const outcome = await answerJob(agents, commit, root.id, { card, answer, reason: HUMAN_CHOSEN });
+			const outcome = await press(card, { option: named.id, fingerprint });
 			return outcome.sent ? { sent: true, chose: named.label } : refusalOf(outcome);
 		}
 		if (isNumber(text)) return { sent: false, refusal: "no_button", buttons: options.length };
@@ -343,7 +434,8 @@ export function replies({
 		const answer = { option: no.id, fingerprint };
 		const pressed = await answerJob(agents, commit, root.id, { card, answer, reason: HUMAN_CHOSEN, endTurn: true });
 		if (!pressed.sent) return refusalOf(pressed);
-		return waiting(requestId, no.label, { card, fingerprint, text });
+		const remind = answerPrompts === "human" && job.ticket !== undefined;
+		return waiting(requestId, no.label, { card, fingerprint, text, ...(remind && { remind: true as const }) });
 	}
 
 	async function toForeign(target: ForeignChoices, text: string, requestId: string): Promise<ReplyOutcome> {
@@ -463,6 +555,7 @@ export function replies({
 	}
 
 	return {
+		press,
 		promptJob,
 		promptTurn,
 		respondForeign,

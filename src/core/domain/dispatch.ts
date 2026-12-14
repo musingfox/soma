@@ -6,6 +6,15 @@ import type { Outcome } from "./report.ts";
 export const HUMAN_CHOSEN = "人親自選的選項";
 /** The reason a replied decision carries when the text is what the human wrote in reply to the job's item. */
 export const HUMAN_TYPED = "人親自回覆的文字";
+/** The reason a replied decision carries when soma sent a ticket job its rule after the human refused its prompt. */
+export const TICKET_REMINDED = "依 ticket 規則提醒只寫卡片";
+
+/**
+ * What a ticket job's agent is told after its prompt was refused: claude stops and waits at a no, and this sends it
+ * back to its card. The model's wake for a ticket job's prompt asks it to send the same words (`wakeContent`).
+ */
+export const TICKET_REMINDER =
+	"This is a ticket job: write only the task card in the vault, change no code, and finish with your result line.";
 
 export type Decision = {
 	readonly at: string;

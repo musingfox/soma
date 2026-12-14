@@ -48,7 +48,7 @@ import {
 import { turnSignal } from "./domain/signal.ts";
 import { type Asked, Questions, saidQuestions } from "./extensions/ask/index.ts";
 import { ForeignPrompts } from "./extensions/dispatch/foreign.ts";
-import { answerJob, Dispatches } from "./extensions/dispatch/index.ts";
+import { Dispatches } from "./extensions/dispatch/index.ts";
 import { recordFact } from "./extensions/memory/index.ts";
 import { Stops, settleStops } from "./extensions/stop/index.ts";
 import {
@@ -119,6 +119,11 @@ export interface PushOptions {
 	 * restart left waiting look at their agents only then.
 	 */
 	readonly ready?: Promise<void>;
+	/**
+	 * Who answers the agents' prompts (config `answerPrompts`): under `"human"`, a ticket job whose prompt the human
+	 * refuses is reminded of its rule.
+	 */
+	readonly answerPrompts?: "model" | "human";
 }
 
 const FIFTEEN_MINUTES = 15 * 60_000;
@@ -709,6 +714,7 @@ export async function openHumanPort(
 		emit,
 		...(push?.replyPollMs !== undefined && { pollMs: push.replyPollMs }),
 		...(push?.ready !== undefined && { ready: push.ready }),
+		...(push?.answerPrompts !== undefined && { answerPrompts: push.answerPrompts }),
 	});
 	await toAgents.resume();
 
@@ -810,13 +816,8 @@ export async function openHumanPort(
 		async notify(content, kind, messageClass) {
 			await root.submit({ type: "write", entry: noticeEntry(kind, messageClass, content) }, context);
 		},
-		respond(card, answer) {
-			return answerJob(agents, (change) => root.commit(change, context), root.id, {
-				card,
-				answer,
-				reason: HUMAN_CHOSEN,
-			});
-		},
+		// A ticket job's no, when the human answers prompts, ends its turn and is followed by its rule's reminder.
+		respond: toAgents.press,
 		// No model round and nothing recorded: a foreign agent has no job to keep a decision on. A key no agent listed now
 		// gives is refused before anything is sent.
 		respondForeign: toAgents.respondForeign,

@@ -3,7 +3,7 @@ import type { Conversation } from "@earendil-works/pi-durable";
 import type { AgentPort, AgentState, AgentStatusEvent } from "../../../ports/agent.ts";
 import type { HandoverSettling, Settled } from "../../../ports/handover.ts";
 import { complete, observe } from "../../domain/bridge.ts";
-import { type Decision, type Job, untoldDecisions, type Wake } from "../../domain/dispatch.ts";
+import { type Decision, type Job, TICKET_REMINDER, untoldDecisions, type Wake } from "../../domain/dispatch.ts";
 import { listedOptions } from "../../domain/options.ts";
 import {
 	CUT,
@@ -43,8 +43,7 @@ function wakeContent(job: Job, status: Extract<AgentState, { state: "blocked" }>
 			: "\nThis is a ticket job: its agent must only write one task card in the vault, and change no code. Refuse " +
 				"an Edit or Write of any file outside the vault, and any command that changes code, commits or dispatches: " +
 				"answer with the option that says no. A refused agent stops and waits, so right after refusing, use the " +
-				`reply tool (card=${job.card}) to tell it to write only the card in the vault and to finish with its ` +
-				"result line.";
+				`reply tool (card=${job.card}) to send it: "${TICKET_REMINDER}"`;
 	const screen = msg ? `\n畫面：\n${msg}\n` : "\n";
 	const how =
 		fingerprint === undefined

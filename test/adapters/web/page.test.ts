@@ -94,6 +94,7 @@ test("a prompt's notice shows its options in the bubble; a press sends one respo
 	expect(buttons()).toEqual([
 		["Yes", false],
 		["No", false],
+		["回覆", false],
 	]);
 	press(1);
 	press(0);
@@ -132,6 +133,7 @@ test("a job event that leaves the prompt's fingerprint withdraws its buttons; on
 	expect(buttons()).toEqual([
 		["Yes", false],
 		["No", false],
+		["回覆", false],
 	]);
 	socket().receive({ type: "job", card: "fix-bug", state: "working" });
 	expect(buttons()).toEqual([["已在別處處理", true]]);
@@ -153,4 +155,193 @@ test("a refused press shows the refusal and takes no press again", () => {
 	expect(buttons()).toEqual([[text, true]]);
 	press(0);
 	expect(socket().sent).toHaveLength(1);
+});
+
+const replyLine = () => document.querySelector("#bubble-choices .reply") as HTMLFormElement | null;
+/** Types `words` in the shown bubble's reply line and sends them. */
+const replyWith = (words: string) => {
+	const line = replyLine();
+	(line?.querySelector("input") as HTMLInputElement).value = words;
+	line?.dispatchEvent(new (document.defaultView as unknown as typeof globalThis).Event("submit", { cancelable: true }));
+};
+const note = () => document.querySelector("#bubble-choices .reply-note") as HTMLElement | null;
+const bubbleWords = () => document.getElementById("bubble-text")?.textContent;
+const TARGET = { card: "fix-bug", fingerprint: "f1", options: PROMPT.options };
+
+test("a prompt's bubble takes a reply: one reply message with the item, its buttons held while the job moves on", () => {
+	socket().open();
+	socket().receive(NOTICE);
+	expect(buttons()).toEqual([
+		["Yes", false],
+		["No", false],
+		["回覆", false],
+	]);
+	replyWith("  ");
+	expect(socket().sent).toEqual([]);
+	replyWith(" 改做別的 ");
+	replyWith("再一次");
+	press(0);
+	expect(socket().sent).toEqual([
+		{ type: "reply", id: expect.stringMatching(/^[0-9a-f]{32}$/), target: TARGET, text: "改做別的" },
+	]);
+	expect(buttons()).toEqual([
+		["Yes", true],
+		["No", true],
+		["回覆", true],
+	]);
+	// The no the reply pressed moves the job on: the box waits for the reply's outcome, not `ELSEWHERE`.
+	socket().receive({ type: "job", card: "fix-bug", state: "working" });
+	expect(buttons()).toHaveLength(3);
+	const { id } = socket().sent[0] as { id: string };
+	socket().receive({ type: "replied", id, text: "已選：No，你的回覆等 agent 停下來就送出", sent: true, pending: true });
+	expect(buttons()).toEqual([["已選：No，你的回覆等 agent 停下來就送出", true]]);
+	socket().receive({ type: "replied", id, text: "已選：No，並送出你的回覆", sent: true });
+	expect(buttons()).toEqual([["已選：No，並送出你的回覆", true]]);
+});
+
+test("a reply is resent with its id after each reconnect until its outcome is final, and never after", () => {
+	socket().open();
+	socket().receive(NOTICE);
+	replyWith("改做別的");
+	const [message] = socket().sent as { id: string }[];
+	reconnect();
+	expect(socket().sent).toEqual([message]);
+	socket().receive({
+		type: "replied",
+		id: message?.id,
+		text: "已選：No，你的回覆等 agent 停下來就送出",
+		sent: true,
+		pending: true,
+	});
+	reconnect();
+	expect(socket().sent).toEqual([message]);
+	// The resend's answer, still pending, changes nothing.
+	socket().receive({
+		type: "replied",
+		id: message?.id,
+		text: "已選：No，你的回覆等 agent 停下來就送出",
+		sent: true,
+		pending: true,
+	});
+	socket().receive({ type: "replied", id: message?.id, text: "已選：No，並送出你的回覆", sent: true });
+	reconnect();
+	expect(socket().sent).toEqual([]);
+	expect(buttons()).toEqual([["已選：No，並送出你的回覆", true]]);
+});
+
+test("a reply that sent nothing opens the item again, its reason under the line; a press then goes", () => {
+	socket().open();
+	socket().receive(NOTICE);
+	replyWith("9");
+	const { id } = socket().sent[0] as { id: string };
+	const text = "沒有送出：這個項目只有 1 到 2 號按鈕";
+	socket().receive({ type: "replied", id, text, sent: false, again: true });
+	expect(buttons()).toEqual([
+		["Yes", false],
+		["No", false],
+		["回覆", false],
+	]);
+	expect(note()?.textContent).toBe(text);
+	expect(note()?.hidden).toBe(false);
+	// The reply is over: not resent.
+	reconnect();
+	expect(socket().sent).toEqual([]);
+	press(0);
+	expect(socket().sent).toEqual([{ type: "respond", card: "fix-bug", option: "1", fingerprint: "f1" }]);
+});
+
+test("a 需要你 question with no options shows only a reply line, which answers it by its id", () => {
+	socket().open();
+	socket().receive({
+		type: "notice",
+		kind: "question",
+		text: "要用哪個 server？",
+		loud: true,
+		reply: { question: "q1" },
+	});
+	expect(buttons()).toEqual([["回覆", false]]);
+	replyWith("用 staging");
+	expect(socket().sent).toEqual([
+		{ type: "reply", id: expect.stringMatching(/^[0-9a-f]{32}$/), target: { question: "q1" }, text: "用 staging" },
+	]);
+	const { id } = socket().sent[0] as { id: string };
+	socket().receive({ type: "said", question: "q1", label: "用 staging" });
+	socket().receive({ type: "replied", id, text: "已送出你的回覆", sent: true });
+	expect(buttons()).toEqual([["已送出你的回覆", true]]);
+	// Shown in its own box, not in another bubble.
+	expect(document.getElementById("bubble")?.dataset.head).toBe("問題");
+});
+
+test("a job's question with options takes a reply too; one soma's model asked does not", () => {
+	socket().open();
+	const options = [{ id: "1", label: "A" }];
+	socket().receive({
+		type: "notice",
+		kind: "question",
+		text: "選？",
+		loud: true,
+		choices: { question: "q2", options },
+	});
+	expect(replyLine()).toBeNull();
+	press(0);
+	socket().receive({ type: "said", question: "q2", label: "A" });
+	vi.advanceTimersByTime(60_000);
+	socket().receive({
+		type: "notice",
+		kind: "question",
+		text: "選？",
+		loud: true,
+		choices: { question: "q3", options, job: "fix-bug" },
+	});
+	expect(replyLine()).not.toBeNull();
+	replyWith("都不要");
+	expect(socket().sent.at(-1)).toMatchObject({ type: "reply", target: { question: "q3" }, text: "都不要" });
+});
+
+test("a final outcome of a reply not shown here comes as a bubble of its own, once", () => {
+	socket().open();
+	const id = "0123456789abcdef0123456789abcdef";
+	const text = "已選：No，但agent 已經不在了，你的回覆沒有送出";
+	socket().receive({ type: "replied", id, text, sent: false });
+	expect(bubbleWords()).toBe(text);
+	expect(document.getElementById("bubble")?.className).toBe("bubble failure");
+	vi.advanceTimersByTime(60_000);
+	expect(document.getElementById("bubble")?.hidden).toBe(true);
+	socket().receive({ type: "replied", id, text, sent: false });
+	expect(document.getElementById("bubble")?.hidden).toBe(true);
+});
+
+test("words typed in the page's own input still go to soma as an input while an item's reply line is shown", () => {
+	socket().open();
+	socket().receive(NOTICE);
+	(document.getElementById("text") as HTMLTextAreaElement).value = "你好";
+	document
+		.getElementById("say")
+		?.dispatchEvent(new (document.defaultView as unknown as typeof globalThis).Event("submit", { cancelable: true }));
+	expect(socket().sent).toEqual([{ type: "input", id: expect.stringMatching(/^[0-9a-f]{32}$/), text: "你好" }]);
+});
+
+test("a reply whose bubble went is told in a bubble of its own, its pending outcome once across resends", () => {
+	socket().open();
+	socket().receive(NOTICE);
+	replyWith("改做別的");
+	const { id } = socket().sent[0] as { id: string };
+	// A tap lets the item's bubble go.
+	document
+		.getElementById("bubble")
+		?.dispatchEvent(new (document.defaultView as unknown as typeof globalThis).Event("click"));
+	vi.advanceTimersByTime(2_000);
+	expect(document.getElementById("bubble")?.hidden).toBe(true);
+	const pending = { type: "replied", id, text: "已選：No，你的回覆等 agent 停下來就送出", sent: true, pending: true };
+	socket().receive(pending);
+	expect(bubbleWords()).toBe(pending.text);
+	expect(document.getElementById("bubble")?.dataset.head).toBe("回覆");
+	vi.advanceTimersByTime(60_000);
+	expect(document.getElementById("bubble")?.hidden).toBe(true);
+	reconnect();
+	socket().receive(pending);
+	expect(document.getElementById("bubble")?.hidden).toBe(true);
+	socket().receive({ type: "replied", id, text: "已選：No，並送出你的回覆", sent: true });
+	expect(bubbleWords()).toBe("已選：No，並送出你的回覆");
+	expect(document.getElementById("bubble")?.className).toBe("bubble notice");
 });

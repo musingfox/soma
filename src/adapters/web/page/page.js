@@ -1,6 +1,14 @@
 // The page around the house: the socket to soma, the words typed to the fox, its speech bubbles, which state it is in,
 // and the debug panel.
-import { answerShown, createPrompts, renderChoices, reopenChoices, settleChoices, waiting } from "./choices.js";
+import {
+	answerReply,
+	answerShown,
+	createPrompts,
+	renderChoices,
+	reopenChoices,
+	settleChoices,
+	waiting,
+} from "./choices.js";
 import { STATES } from "./fox.js";
 import { renderMarkdown } from "./markdown.js";
 import { createHouse } from "./scene.js";
@@ -203,6 +211,13 @@ function fly(words) {
 const pending = new Map();
 /** The option boxes of the questions soma asked while the page was open, by question id. */
 const questions = new Map();
+/**
+ * Replies to items, by id, with what shows each outcome: resent with the same id after a reconnect until the core gives
+ * a final one, as the core sends each reply once and answers a resend with what became of the first.
+ */
+const replies = new Map();
+/** Ids of replies whose final outcome was shown here, so an answer to a resend after it shows nothing more. */
+const told = new Set();
 let socket;
 let connected = false;
 let retryMs = 500;
@@ -221,13 +236,43 @@ function send(message) {
 	return connected;
 }
 
+/** Sends words the human wrote to an item; `answered` shows each outcome and returns the boxes showing it. */
+function replyTo(target, text, answered) {
+	const id = newId();
+	const message = { type: "reply", id, target, text };
+	replies.set(id, { message, answered, waited: false });
+	send(message);
+}
+
+/**
+ * The core's outcome of a reply: in the item's boxes, and in a bubble of its own when none of them is the one shown, as
+ * for a text that waited long after its bubble went, or another page's reply.
+ */
+function replied(message) {
+	if (told.has(message.id)) return;
+	const reply = replies.get(message.id);
+	if (message.pending && (reply === undefined || reply.waited)) return;
+	if (reply !== undefined) reply.waited = message.pending === true;
+	if (!message.pending) {
+		replies.delete(message.id);
+		told.add(message.id);
+	}
+	const boxes = reply?.answered(message) ?? [];
+	closed(boxes);
+	if (!boxes.includes(shown?.choices)) say(message.sent ? "notice" : "failure", message.text, { label: "回覆" });
+}
+
 /** The blocked prompts offered here; a press goes to the agent once, and is not resent after a reconnect. */
-const prompts = createPrompts((message) => {
-	const sent = send(message);
-	// Pressed, the bubble starts its time, as for a question's press.
-	if (sent) startHold();
-	return sent;
-});
+const prompts = createPrompts(
+	(message) => {
+		const sent = send(message);
+		// Pressed, the bubble starts its time, as for a question's press.
+		if (sent) startHold();
+		return sent;
+	},
+	document,
+	replyTo,
+);
 
 /** Boxes that took their last press: a bubble showing one of them may fade now. */
 function closed(boxes) {
@@ -249,10 +294,26 @@ function asked(choices) {
 	// A blocked prompt names its card, or a foreign agent's its key; the page offers the options the core gave, in its
 	// order, and derives none.
 	if (choices.card !== undefined || choices.key !== undefined) return prompts.offer(choices);
-	const { question, options } = choices;
-	const box = renderChoices(options, (option) => choose(question, option));
+	return questionBox(choices.question, choices.options, choices.job !== undefined);
+}
+
+/** The box of a question's options; a job's question, which its agent waits on, also takes a reply. */
+function questionBox(question, options, replies) {
+	const reply = (text) =>
+		replyTo({ question }, text, (message) => {
+			answerReply(box, message);
+			return [box];
+		});
+	const box = renderChoices(options, (option) => choose(question, option), document, replies ? reply : undefined);
 	questions.set(question, box);
 	return box;
+}
+
+/** The box a notice offers: its options, or only a reply line for a job's question that lists none. */
+function offered(message) {
+	if (message.choices) return asked(message.choices);
+	if (message.reply) return questionBox(message.reply.question, [], true);
+	return undefined;
 }
 
 function receive(message) {
@@ -272,7 +333,7 @@ function receive(message) {
 		say("notice", message.text, {
 			label: message.kind === "question" ? "問題" : "通知",
 			quiet: !message.loud,
-			...(message.choices && { choices: asked(message.choices) }),
+			choices: offered(message),
 		});
 		if (message.loud) ring();
 	} else if (message.type === "said") {
@@ -299,6 +360,8 @@ function receive(message) {
 		closed(prompts.job(message));
 	} else if (message.type === "responded") {
 		closed(prompts.responded(message));
+	} else if (message.type === "replied") {
+		replied(message);
 	} else if (message.type === "error") {
 		say("failure", message.text, { label: "錯誤" });
 	}
@@ -311,6 +374,7 @@ function connect() {
 		retryMs = 500;
 		showStatus();
 		for (const message of pending.values()) send(message);
+		for (const { message } of replies.values()) send(message);
 	};
 	socket.onmessage = (event) => receive(JSON.parse(event.data));
 	socket.onclose = () => {

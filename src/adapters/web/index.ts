@@ -14,6 +14,8 @@ import {
 	deliveryTo,
 	type HumanAnswerOutcome,
 	type HumanPort,
+	type ReplyOutcome,
+	replyTarget,
 	type SaidOutcome,
 	type SomaEvent,
 } from "../../ports/human.ts";
@@ -58,6 +60,7 @@ export const ABILITIES = [
 	"原始 HTML 一律當文字顯示，所以 `<details>` 不會折疊；圖片只顯示描述文字，不載入。",
 	"文字先逐字出現（最多 4 秒）再換成格式；泡泡依長度停留 6 到 45 秒（頁面在眼前時才計時），點一下或時間到就淡出，頁面上不留紀錄。附選項、還在等人按的泡泡不會自己淡出，選定後才開始計時，點泡泡（按鈕以外）仍會讓它淡出。沒有長度上限，但泡泡不大，長文要捲動。",
 	"你用 `ask` 問的問題，選項會在泡泡裡顯示成按鈕，人按一個就是回答。",
+	"人在網頁上決定項目或 agent「需要你」的泡泡裡寫回覆時，soma 直接把那段話交給那個 agent，不經過你，你也看不到那段話；送給 job 的會記在 `jobs` 列出的 decisions 裡。",
 ].join("\n");
 export const SOCKET_PATH = "/socket";
 /** A larger message closes the connection: typed text is far smaller, and nothing else is buffered without bound. */
@@ -151,7 +154,41 @@ const RespondForeignSchema = z
 		fingerprint: z.string().min(1).max(200),
 	})
 	.strict();
-const PageSchema = z.discriminatedUnion("type", [InputSchema, SaySchema, RespondSchema, RespondForeignSchema]);
+// The options of an item as the core gave them, in the order the page shows them: a reply's number or label names one.
+const OptionsSchema = z
+	.array(z.object({ id: z.string().min(1).max(64), label: z.string().min(1).max(1000) }).strict())
+	.min(1)
+	.max(32);
+// Words the human wrote to an item the page shows, with the item as the core gave it: a job's or a foreign agent's
+// blocked prompt, or a job's 需要你 question. Resent with its id until it has a final outcome; the core sends it once.
+const ReplySchema = z
+	.object({
+		type: z.literal("reply"),
+		id: MessageId,
+		text: z.string().max(100_000).regex(/\S/),
+		target: z.union([
+			z
+				.object({ card: z.string().min(1).max(200), fingerprint: z.string().min(1).max(200), options: OptionsSchema })
+				.strict(),
+			z
+				.object({
+					foreign: z.string().min(1).max(500),
+					key: z.string().min(1).max(64),
+					fingerprint: z.string().min(1).max(200),
+					options: OptionsSchema,
+				})
+				.strict(),
+			z.object({ question: z.string().min(1).max(64) }).strict(),
+		]),
+	})
+	.strict();
+const PageSchema = z.discriminatedUnion("type", [
+	InputSchema,
+	SaySchema,
+	RespondSchema,
+	RespondForeignSchema,
+	ReplySchema,
+]);
 
 type RespondRefusal = Extract<HumanAnswerOutcome, { sent: false }>["refusal"];
 // Telegram's texts, except that none offers another press: a refused press is never made again from this box.
@@ -176,6 +213,57 @@ const SAY_REFUSALS: Record<
 
 type Pressed = { readonly card: string } | { readonly key: string };
 
+/** What the page shows of a reply to an item, worded as Telegram tells it, under the page's own prefixes. */
+export function replyText(outcome: ReplyOutcome): string {
+	if (outcome.sent === "pending") return `已選：${outcome.declined}，你的回覆等 agent 停下來就送出`;
+	if (outcome.sent) {
+		if ("chose" in outcome) return `已選：${outcome.chose}`;
+		return outcome.declined === undefined ? "已送出你的回覆" : `已選：${outcome.declined}，並送出你的回覆`;
+	}
+	const declined =
+		"declined" in outcome && outcome.declined !== undefined ? `已選：${outcome.declined}，但` : undefined;
+	switch (outcome.refusal) {
+		case "not_waiting":
+			return "沒有送出：這個項目已經不在等回答了";
+		case "no_button":
+			return `沒有送出：這個項目只有${outcome.buttons === 1 ? " 1 號按鈕" : ` 1 到 ${outcome.buttons} 號按鈕`}`;
+		case "no_decline":
+			return "沒有送出：這個提示沒有表示「不」的選項；要選哪個，按按鈕或寫按鈕的編號或文字，或到 agent 的畫面回答";
+		case "auth":
+			return `沒有送出：${RESPOND_REFUSALS.auth}`;
+		case "unreadable":
+			return `沒有送出：${RESPOND_REFUSALS.unreadable}，可以再送一次`;
+		case "blocked":
+			return `${declined ?? ""}agent 停在另一個提示上，沒有接收輸入，你的回覆沒有送出`;
+		case "gone":
+			return `${declined ?? ""}agent 已經不在了，你的回覆沒有送出`;
+		case "unsent":
+			return declined === undefined ? `沒有送出：${outcome.reason}` : `${declined}你的回覆沒有送出：${outcome.reason}`;
+		case "unsure":
+			return declined === undefined
+				? PRESS_UNKNOWN
+				: `${declined}不確定你的回覆有沒有送出：出錯了，請到 agent 的畫面確認`;
+	}
+}
+
+/** Whether nothing went and the item may still take a reply or a press. */
+const again = (outcome: ReplyOutcome) =>
+	outcome.sent === false &&
+	(outcome.refusal === "no_button" ||
+		outcome.refusal === "no_decline" ||
+		outcome.refusal === "unreadable" ||
+		(outcome.refusal === "unsent" && outcome.declined === undefined));
+
+/** The page's message of what became of its reply `id`. */
+const repliedMessage = (id: string, outcome: ReplyOutcome): WebMessage => ({
+	type: "replied",
+	id,
+	text: replyText(outcome),
+	sent: outcome.sent !== false,
+	...(outcome.sent === "pending" && { pending: true }),
+	...(again(outcome) && { again: true }),
+});
+
 /** What the page receives; `loud` is false on a push the core meant for another interface. */
 export type WebMessage =
 	| { readonly type: "accepted"; readonly id: string }
@@ -197,6 +285,8 @@ export type WebMessage =
 			// The options of a question soma or a job's agent asked, or of a blocked prompt (with a card, or a foreign
 			// agent's with a key), offered as buttons.
 			readonly choices?: Choices;
+			// A job's 需要你 question that lists no options, which `choices` leaves out: a reply here answers it.
+			readonly reply?: { readonly question: string };
 	  }
 	// A question's option was said, here or elsewhere; `id` names this page's press the core found already settled.
 	| { readonly type: "said"; readonly question: string; readonly label: string; readonly id?: string }
@@ -213,14 +303,26 @@ export type WebMessage =
 			readonly text: string;
 			readonly refusal?: RespondRefusal;
 	  } & Pressed)
+	// What became of this page's reply to an item, or, for a final outcome after it waited, of any page's: `pending`, the
+	// no went and the text waits for the agent, a final message following; `again`, nothing went and the item may take
+	// another reply or press; `sent` false, the text did not reach the agent.
+	| {
+			readonly type: "replied";
+			readonly id: string;
+			readonly text: string;
+			readonly sent: boolean;
+			readonly pending?: true;
+			readonly again?: true;
+	  }
 	| { readonly type: "run"; readonly state: "working" | "idle" }
 	| { readonly type: "error"; readonly text: string };
 
 /**
  * The web client: one page and a WebSocket on one address. Each message the page sends is an input, typed or the press
  * of an option of a question soma asked, or the press of a blocked prompt's option, which goes to `HumanPort.respond` (`respondForeign` for a foreign agent's)
- * and is answered to that page alone; answers and failures of the page's inputs, failures of rounds the core started,
- * notices, the options said and job statuses go to every page open then. A push the core meant for another interface
+ * and is answered to that page alone, or a reply to an item, which goes to `HumanPort.reply` and is answered so too;
+ * answers and failures of the page's inputs, failures of rounds the core started, notices, the options said, job
+ * statuses and the final outcomes of the pages' replies that waited go to every page open then. A push the core meant for another interface
  * is shown without ringing, as the terminal does. The `web:` prefix, not a set of ids sent from here, marks this
  * client's rounds, so a round the core finishes after a restart still reaches the page.
  * A page that stops answering pings is dropped and unsubscribed; closing the server drops every page at once, so a page
@@ -256,8 +358,10 @@ export async function startWeb(options: WebOptions): Promise<WebServer> {
 		if (event.type === "notice") {
 			if (event.kind === "forwarded") return undefined;
 			const delivery = deliveryTo(event, ENTRY_KIND);
-			// A job's question that lists no options has nothing to press here.
-			const choices = event.choices?.options.length === 0 ? undefined : event.choices;
+			// A job's question that lists no options has nothing to press here, only words to reply with.
+			const unlisted = event.choices?.options.length === 0;
+			const choices = unlisted ? undefined : event.choices;
+			const target = unlisted ? replyTarget(event.choices) : undefined;
 			return delivery === "log"
 				? undefined
 				: {
@@ -266,9 +370,12 @@ export async function startWeb(options: WebOptions): Promise<WebServer> {
 						text: event.content,
 						loud: delivery === "ring",
 						...(choices !== undefined && { choices }),
+						...(target !== undefined && "question" in target && { reply: { question: target.question } }),
 					};
 		}
 		if (event.type === "said") return { type: "said", question: event.question, label: event.label };
+		// The final outcome of a page's reply whose text waited, to every page: the one that sent it may be gone.
+		if (event.type === "replied") return mine ? repliedMessage(id, event.outcome) : undefined;
 		if (event.type === "job") {
 			const { card, status } = event;
 			const fingerprint = status.state === "blocked" ? status.fingerprint : undefined;
@@ -317,6 +424,22 @@ export async function startWeb(options: WebOptions): Promise<WebServer> {
 		}
 	};
 
+	/**
+	 * A reply to an item, sent by the core to the item's agent with no round, under the page's id, so a resend after a
+	 * reconnect gets the first outcome, or `pending`, and sends nothing twice. Answered to the replying page alone; a
+	 * text that waited is told to every page by the core's `replied` event.
+	 */
+	const reply = async (socket: WebSocket, { id, text, target }: z.infer<typeof ReplySchema>) => {
+		let outcome: ReplyOutcome;
+		try {
+			outcome = await human.reply(target, text, { entry: { kind: ENTRY_KIND }, requestId: REQUEST_PREFIX + id });
+		} catch (error) {
+			onError(error);
+			outcome = { sent: false, refusal: "unsure" };
+		}
+		sendTo(socket, repliedMessage(id, outcome));
+	};
+
 	const receive = async (socket: WebSocket, text: string) => {
 		let parsed: unknown;
 		try {
@@ -327,6 +450,7 @@ export async function startWeb(options: WebOptions): Promise<WebServer> {
 		const message = PageSchema.safeParse(parsed);
 		if (!message.success) return sendTo(socket, { type: "error", text: "not an input" });
 		if (message.data.type === "respond" || message.data.type === "respondForeign") return respond(socket, message.data);
+		if (message.data.type === "reply") return reply(socket, message.data);
 		const { id } = message.data;
 		const requestId = REQUEST_PREFIX + id;
 		try {

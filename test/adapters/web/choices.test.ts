@@ -1,6 +1,7 @@
 import { parseHTML } from "linkedom";
 import { expect, test } from "vitest";
 import {
+	answerReply,
 	answerShown,
 	createPrompts,
 	ELSEWHERE,
@@ -244,4 +245,95 @@ test("the same prompt offered twice is pressed once: a press disables both, and 
 	expect(waiting(third)).toBe(false);
 	expect(controller.responded({ card: "fix-bug", fingerprint: "f1", sent: true })).toEqual([first, second, third]);
 	expect(buttons(second)).toEqual([["已選：Yes", true]]);
+});
+
+/** Types `words` in the box's reply line and sends them. */
+const replyIn = (box: Element, words: string) => {
+	(box.querySelector(".reply input") as HTMLInputElement).value = words;
+	box.querySelector(".reply")?.dispatchEvent(new Event("submit", { cancelable: true }));
+};
+
+test("a box with a reply line sends its words once, trimmed, as a press does, and a tap on it never lets the bubble go", () => {
+	const replied: string[] = [];
+	const box = renderChoices(
+		options,
+		() => {},
+		document,
+		(text: string) => replied.push(text),
+	);
+	const bubble = document.createElement("div");
+	let bubbled = 0;
+	bubble.append(box);
+	bubble.addEventListener("click", () => bubbled++);
+	box.querySelector(".reply input")?.dispatchEvent(new Event("click", { bubbles: true }));
+	expect(bubbled).toBe(0);
+	replyIn(box, " \n ");
+	expect(replied).toEqual([]);
+	replyIn(box, " 都不要 ");
+	replyIn(box, "再一次");
+	press(box, 0);
+	expect(replied).toEqual(["都不要"]);
+	expect((box.querySelector(".reply input") as HTMLInputElement).disabled).toBe(true);
+	expect(waiting(box)).toBe(false);
+
+	answerReply(box, { text: "沒有送出：這個項目只有 1 到 2 號按鈕", again: true }, document);
+	expect(waiting(box)).toBe(true);
+	expect((box.querySelector(".reply input") as HTMLInputElement).disabled).toBe(false);
+	expect(box.querySelector(".reply-note")?.textContent).toBe("沒有送出：這個項目只有 1 到 2 號按鈕");
+	replyIn(box, "1");
+	expect(replied).toEqual(["都不要", "1"]);
+	answerReply(box, { text: "已選：好" }, document);
+	expect(buttons(box)).toEqual([["已選：好", true]]);
+});
+
+/** A prompt controller that takes replies, and the replies it gave out with the function answering each. */
+function replying() {
+	const sent: unknown[] = [];
+	const replies: {
+		target: unknown;
+		text: string;
+		answered: (message: { text: string; again?: boolean }) => Element[];
+	}[] = [];
+	const controller = createPrompts(
+		(message) => {
+			sent.push(message);
+			return true;
+		},
+		document,
+		(target, text, answered) => replies.push({ target, text, answered }),
+	);
+	return { controller, sent, replies };
+}
+
+test("a prompt's reply names it as the core gave it, holds every box of it, and outlives a lost socket and a job event", () => {
+	const { controller, sent, replies } = replying();
+	// Only what a reply's target holds is sent back, whatever else the core's options carry.
+	const first = controller.offer({ ...prompt, options: prompt.options.map((each) => ({ ...each, hint: "x" })) });
+	const second = controller.offer(prompt);
+	replyIn(first, "改做別的");
+	expect(replies.map(({ target, text }) => [target, text])).toEqual([[prompt, "改做別的"]]);
+	press(second, 0);
+	expect(sent).toEqual([]);
+	expect(controller.lost()).toEqual([]);
+	expect(controller.job({ card: "fix-bug", state: "working" })).toEqual([]);
+	expect(replies[0]?.answered({ text: "已選：No，並送出你的回覆" })).toEqual([first, second]);
+	expect(buttons(second)).toEqual([["已選：No，並送出你的回覆", true]]);
+	// Closed, the prompt is no longer held here: a job event leaves its boxes as they are, and one offered again is
+	// new, as after a press's answer.
+	expect(controller.job({ card: "fix-bug", state: "idle" })).toEqual([]);
+	expect(waiting(controller.offer(prompt))).toBe(true);
+
+	const other = controller.offer({ ...foreign, options: foreign.options.map((each) => ({ ...each, hint: "x" })) });
+	replyIn(other, "1");
+	expect(replies[1]?.target).toEqual(foreign);
+});
+
+test("a prompt's reply that sent nothing opens its boxes again, to a press or a job event", () => {
+	const { controller, sent, replies } = replying();
+	const box = controller.offer(prompt);
+	replyIn(box, "9");
+	expect(replies[0]?.answered({ text: "沒有送出", again: true })).toEqual([box]);
+	expect(waiting(box)).toBe(true);
+	press(box, 1);
+	expect(sent).toEqual([{ type: "respond", card: "fix-bug", option: "2", fingerprint: "f1" }]);
 });

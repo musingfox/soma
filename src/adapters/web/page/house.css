@@ -118,6 +118,36 @@ body {
 	opacity: 0.55;
 	cursor: default;
 }
+/* An item an agent waits on also takes words: a line under its buttons, the whole width of the bubble. */
+.choices .reply {
+	display: flex;
+	flex-wrap: wrap;
+	flex-basis: 100%;
+	gap: 8px;
+	cursor: default;
+}
+.choices .reply input {
+	flex: 1;
+	min-width: 0;
+	padding: 6px 12px;
+	border: 1.5px solid currentColor;
+	border-radius: 999px;
+	background: #fdf6ec;
+	color: var(--ink);
+	font: inherit;
+}
+.choices .reply input:disabled {
+	opacity: 0.55;
+}
+.reply-note {
+	flex-basis: 100%;
+	margin: 0;
+	font-size: 14px;
+	color: #5a1f17;
+}
+.reply-note[hidden] {
+	display: none;
+}
 /* The reveal shows the words as typed; once done they are rendered markdown, which sets its own line breaks. */
 #bubble-text.md {
 	white-space: normal;

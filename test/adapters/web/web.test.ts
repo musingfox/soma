@@ -23,7 +23,7 @@ import {
 import { createPrompts } from "../../../src/adapters/web/page/choices.js";
 import { askExtension } from "../../../src/core/extensions/ask/index.ts";
 import { openHumanPort } from "../../../src/core/human-port.ts";
-import type { HumanPort } from "../../../src/ports/human.ts";
+import type { HumanPort, ReplyOutcome } from "../../../src/ports/human.ts";
 
 const HOST = "127.0.0.1";
 const ID = "0123456789abcdef0123456789abcdef";
@@ -479,10 +479,191 @@ test("a prompt's options reach every open page as the core gave them; a question
 	const said = { question: "abc", options: OPTIONS, job: "fix-bug" };
 	human.emit({ type: "notice", kind: "question", class: "action", content: "選一個", choices: said });
 	expect(await page.next()).toEqual({ type: "notice", kind: "question", text: "選一個", loud: true, choices: said });
-	// A job's 需要你 question that lists no options offers nothing to press.
+	// A job's 需要你 question that lists no options offers nothing to press, only a reply, in a field an old page ignores.
 	const unlisted = { question: "def", options: [], job: "fix-bug" };
 	human.emit({ type: "notice", kind: "question", class: "action", content: "要用哪個？", choices: unlisted });
-	expect(await page.next()).toEqual({ type: "notice", kind: "question", text: "要用哪個？", loud: true });
+	expect(await page.next()).toEqual({
+		type: "notice",
+		kind: "question",
+		text: "要用哪個？",
+		loud: true,
+		reply: { question: "def" },
+	});
+	// One soma's model asked takes no reply.
+	human.emit({
+		type: "notice",
+		kind: "question",
+		class: "action",
+		content: "哪個？",
+		choices: { ...unlisted, job: undefined },
+	});
+	expect(await page.next()).toEqual({ type: "notice", kind: "question", text: "哪個？", loud: true });
+});
+
+const REPLY_ID = "fedcba9876543210fedcba9876543210";
+
+test("a reply goes to HumanPort reply once, under the page's id, with no submit, say or respond, and answers that page", async () => {
+	const { human, server } = await serve();
+	const page = await open(server.port);
+	const other = await open(server.port);
+	page.send({ type: "reply", id: REPLY_ID, target: PROMPT, text: "改做別的" });
+	expect(await page.next()).toEqual({
+		type: "replied",
+		id: REPLY_ID,
+		text: "已送出你的回覆",
+		sent: true,
+	});
+	expect(human.replies).toEqual([
+		{ target: PROMPT, text: "改做別的", input: { entry: { kind: "chat.web" }, requestId: `web:${REPLY_ID}` } },
+	]);
+	const question = { question: "def" };
+	page.send({ type: "reply", id: ID, target: question, text: "用 staging" });
+	await page.next();
+	page.send({ type: "reply", id: ID, target: FOREIGN_PROMPT, text: "1" });
+	await page.next();
+	expect(human.replies.slice(1).map(({ target }) => target)).toEqual([question, FOREIGN_PROMPT]);
+	expect([human.inputs, human.said, human.answers, human.foreignAnswers]).toEqual([[], [], [], []]);
+	human.emit({ type: "run", state: "idle" });
+	expect(await other.next()).toEqual({ type: "run", state: "idle" });
+});
+
+test("each outcome of a reply is told as Telegram tells it, under the page's prefixes, marked pending or open again", async () => {
+	const { human, server } = await serve();
+	const page = await open(server.port);
+	const outcomes: [ReplyOutcome, Omit<WebMessage & { type: "replied" }, "type" | "id">][] = [
+		[
+			{ sent: true, chose: "建議：Yes" },
+			{ text: "已選：建議：Yes", sent: true },
+		],
+		[
+			{ sent: true, declined: "No" },
+			{ text: "已選：No，並送出你的回覆", sent: true },
+		],
+		[{ sent: true }, { text: "已送出你的回覆", sent: true }],
+		[
+			{ sent: "pending", declined: "No" },
+			{ text: "已選：No，你的回覆等 agent 停下來就送出", sent: true, pending: true },
+		],
+		[
+			{ sent: false, refusal: "not_waiting" },
+			{ text: "沒有送出：這個項目已經不在等回答了", sent: false },
+		],
+		[
+			{ sent: false, refusal: "no_button", buttons: 3 },
+			{ text: "沒有送出：這個項目只有 1 到 3 號按鈕", sent: false, again: true },
+		],
+		[
+			{ sent: false, refusal: "no_button", buttons: 1 },
+			{ text: "沒有送出：這個項目只有 1 號按鈕", sent: false, again: true },
+		],
+		[
+			{ sent: false, refusal: "no_decline" },
+			{
+				text: "沒有送出：這個提示沒有表示「不」的選項；要選哪個，按按鈕或寫按鈕的編號或文字，或到 agent 的畫面回答",
+				sent: false,
+				again: true,
+			},
+		],
+		[
+			{ sent: false, refusal: "auth" },
+			{ text: "沒有送出：憑證要你親自處理", sent: false },
+		],
+		[
+			{ sent: false, refusal: "unreadable" },
+			{ text: "沒有送出：畫面讀不出選項，或游標停不到選項上，可以再送一次", sent: false, again: true },
+		],
+		[
+			{ sent: false, refusal: "blocked", declined: "No" },
+			{ text: "已選：No，但agent 停在另一個提示上，沒有接收輸入，你的回覆沒有送出", sent: false },
+		],
+		[
+			{ sent: false, refusal: "gone", declined: "No" },
+			{ text: "已選：No，但agent 已經不在了，你的回覆沒有送出", sent: false },
+		],
+		[
+			{ sent: false, refusal: "unsent", reason: "交接中" },
+			{ text: "沒有送出：交接中", sent: false, again: true },
+		],
+		[
+			{ sent: false, refusal: "unsent", reason: "rex closed", declined: "No" },
+			{ text: "已選：No，但你的回覆沒有送出：rex closed", sent: false },
+		],
+		[
+			{ sent: false, refusal: "unsure" },
+			{ text: "不確定有沒有送出：出錯了，請到 agent 的畫面確認", sent: false },
+		],
+		[
+			{ sent: false, refusal: "unsure", declined: "No" },
+			{ text: "已選：No，但不確定你的回覆有沒有送出：出錯了，請到 agent 的畫面確認", sent: false },
+		],
+	];
+	for (const [outcome, told] of outcomes) {
+		human.replyOutcome = outcome;
+		page.send({ type: "reply", id: REPLY_ID, target: PROMPT, text: "x" });
+		expect([outcome, await page.next()]).toEqual([outcome, { type: "replied", id: REPLY_ID, ...told }]);
+	}
+});
+
+test("a reply that throws is told unsure and reported", async () => {
+	const human = new FakeHumanPort();
+	human.reply = async () => {
+		throw new Error("db closed");
+	};
+	const errors: unknown[] = [];
+	const server = await startWeb({ host: HOST, port: 0, human, onError: (error) => errors.push(error) });
+	servers.push(server);
+	const page = await open(server.port);
+	page.send({ type: "reply", id: REPLY_ID, target: PROMPT, text: "x" });
+	expect(await page.next()).toEqual({
+		type: "replied",
+		id: REPLY_ID,
+		text: "不確定有沒有送出：出錯了，請到 agent 的畫面確認",
+		sent: false,
+	});
+	expect(errors).toEqual([new Error("db closed")]);
+});
+
+test("a malformed reply is rejected and never reaches reply", async () => {
+	const { human, server } = await serve();
+	const page = await open(server.port);
+	const valid = { type: "reply", id: REPLY_ID, target: PROMPT, text: "x" };
+	for (const message of [
+		{ ...valid, text: "" },
+		{ ...valid, text: " \n " },
+		{ ...valid, id: "1" },
+		{ type: "reply", id: REPLY_ID, text: "x" },
+		{ ...valid, extra: 1 },
+		{ ...valid, target: { ...PROMPT, options: [] } },
+		{ ...valid, target: { ...PROMPT, extra: 1 } },
+		{ ...valid, target: { card: "fix-bug", options: PROMPT.options } },
+		{ ...valid, target: { ...FOREIGN_PROMPT, foreign: undefined } },
+		{ ...valid, target: { question: "" } },
+		{ ...valid, target: { question: "def", job: "fix-bug" } },
+	]) {
+		page.send(message);
+		expect([message, await page.next()]).toEqual([message, { type: "error", text: "not an input" }]);
+	}
+	expect(human.replies).toEqual([]);
+});
+
+test("the final outcome of a page's reply that waited reaches every open page; another interface's reaches none", async () => {
+	const { human, server } = await serve();
+	const page = await open(server.port);
+	const other = await open(server.port);
+	human.emit({ type: "replied", requestId: "telegram:12", outcome: { sent: true, declined: "No" } });
+	human.emit({
+		type: "replied",
+		requestId: `web:${REPLY_ID}`,
+		outcome: { sent: false, refusal: "gone", declined: "No" },
+	});
+	const told = {
+		type: "replied",
+		id: REPLY_ID,
+		text: "已選：No，但agent 已經不在了，你的回覆沒有送出",
+		sent: false,
+	};
+	expect(await page.next()).toEqual(told);
+	expect(await other.next()).toEqual(told);
 });
 
 test("a respond press calls HumanPort respond once, with no say, submit or round, and answers the pressing page", async () => {

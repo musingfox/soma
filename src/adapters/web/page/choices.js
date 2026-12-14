@@ -1,9 +1,13 @@
 // The options of a question soma asked, as buttons in the fox's bubble. A press says that option once: every button
 // is disabled at once, and the question settles on the label the core says was chosen, here or on another interface.
 // A blocked prompt's options are buttons too (`createPrompts`), answered through the core's respond and never resent.
+// An item an agent waits on, a blocked prompt or a job's question, also takes words: a reply line under its buttons.
 
-/** A box of one button per option; the first press calls `onChoose` with the option's id, and later ones do nothing. */
-export function renderChoices(options, onChoose, doc = document) {
+/**
+ * A box of one button per option; the first press calls `onChoose` with the option's id, and later ones do nothing.
+ * With `onReply`, a line under them takes words instead, as one press: `onReply` gets the text, trimmed.
+ */
+export function renderChoices(options, onChoose, doc = document, onReply) {
 	const box = doc.createElement("div");
 	box.className = "choices";
 	for (const { id, label } of options) {
@@ -19,21 +23,67 @@ export function renderChoices(options, onChoose, doc = document) {
 		});
 		box.append(button);
 	}
+	if (onReply !== undefined) box.append(renderReply(box, onReply, doc));
 	return box;
 }
 
-/** Every button disabled while a press is out; a box already pressed or settled is left as it is. */
+/** The reply line of `box`: its words go once, as a press does, and the box waits for their outcome. */
+function renderReply(box, onReply, doc) {
+	const form = doc.createElement("form");
+	form.className = "reply";
+	const field = doc.createElement("input");
+	field.type = "text";
+	field.placeholder = "寫回覆給 agent…";
+	field.setAttribute("aria-label", "回覆給 agent");
+	field.setAttribute("enterkeyhint", "send");
+	const button = doc.createElement("button");
+	button.type = "submit";
+	button.textContent = "回覆";
+	const note = doc.createElement("p");
+	note.className = "reply-note";
+	note.hidden = true;
+	form.append(field, button, note);
+	// A tap on the line must not let the bubble go.
+	form.addEventListener("click", (event) => event.stopPropagation());
+	// Enter while a phone's IME composes picks the word; it does not send.
+	field.addEventListener("keydown", (event) => {
+		if (event.key === "Enter" && event.isComposing) event.preventDefault();
+	});
+	form.addEventListener("submit", (event) => {
+		event.preventDefault();
+		const text = field.value.trim();
+		if (text === "" || box.dataset.state) return;
+		pressChoices(box);
+		onReply(text);
+	});
+	return form;
+}
+
+/** Every button, and the reply line, disabled while a press is out; a box already pressed or settled is left as it is. */
 function pressChoices(box) {
 	if (box.dataset.state) return;
 	box.dataset.state = "pressed";
-	for (const each of box.querySelectorAll("button")) each.disabled = true;
+	for (const each of box.querySelectorAll("button, input")) each.disabled = true;
 }
 
 /** A press that was not sent: the options take a press again, unless the question was settled meanwhile. */
 export function reopenChoices(box) {
 	if (box.dataset.state !== "pressed") return;
 	delete box.dataset.state;
-	for (const each of box.querySelectorAll("button")) each.disabled = false;
+	for (const each of box.querySelectorAll("button, input")) each.disabled = false;
+}
+
+/**
+ * The core's outcome of a reply from `box`: one that sent nothing and leaves the item waiting (`again`) opens the box
+ * to a press or a reply again, its text under the line; any other closes it on its text.
+ */
+export function answerReply(box, { text, again = false }, doc = document) {
+	if (!again) return closeChoices(box, text, doc);
+	reopenChoices(box);
+	const note = box.querySelector(".reply-note");
+	if (note === null) return;
+	note.textContent = text;
+	note.hidden = false;
 }
 
 /** The question is answered: one disabled button with the label chosen. */
@@ -62,14 +112,20 @@ export const PRESS_UNKNOWN = "不確定有沒有送出：出錯了，請到 agen
  * `{ type: "respondForeign", key, option, fingerprint }`, through `send` once, which says whether the socket took it; a
  * press the socket did not take was not sent, so the box takes a press again. Nothing is resent: `respond` may type into
  * the agent before its answer is lost. Each method returns the boxes it closed, so the page can let their bubble go.
+ * With `reply`, each box also takes words: `reply` gets the prompt as a reply's target, the text, and a function to
+ * call with the core's outcome, which returns the prompt's boxes; the page resends it, since the core sends a reply once.
  * - `offer` makes the box for a notice's prompt choices.
  * - `job` closes, with `ELSEWHERE`, every box of the card whose prompt is no longer the one on screen, unless this
- *   page's press on it is out: its answer says what became of it. A foreign agent's box names no card and stays.
+ *   page's press or reply on it is out: its answer says what became of it. A foreign agent's box names no card and
+ *   stays.
  * - `responded` closes the boxes of the pressed prompt with the core's answer: the label chosen, or the refusal's text.
  * - `lost` is the socket closing: every press still out may have reached the agent, so its boxes say `PRESS_UNKNOWN`.
  */
-export function createPrompts(send, doc = document) {
-	/** By prompt: its card, fingerprint and boxes, and the label of this page's press while it is out. */
+export function createPrompts(send, doc = document, reply) {
+	/**
+	 * By prompt: its card, fingerprint and boxes, the label of this page's press while it is out, and whether this page's
+	 * reply is.
+	 */
 	const prompts = new Map();
 	const keyOf = ({ card, key, fingerprint }) => JSON.stringify([card ?? null, key ?? null, fingerprint]);
 	const close = (key, text) => {
@@ -82,7 +138,7 @@ export function createPrompts(send, doc = document) {
 		offer(choices) {
 			const { card, fingerprint, options } = choices;
 			const key = keyOf(choices);
-			const prompt = prompts.get(key) ?? { card, fingerprint, boxes: [], pressed: undefined };
+			const prompt = prompts.get(key) ?? { card, fingerprint, boxes: [], pressed: undefined, replying: false };
 			prompts.set(key, prompt);
 			const press = (option) =>
 				card !== undefined
@@ -99,16 +155,27 @@ export function createPrompts(send, doc = document) {
 					for (const each of prompt.boxes) pressChoices(each);
 				},
 				doc,
+				reply &&
+					((text) => {
+						prompt.replying = true;
+						for (const each of prompt.boxes) pressChoices(each);
+						reply(targetOf(choices), text, (message) => {
+							if (message.again) prompt.replying = false;
+							else if (prompts.get(key) === prompt) prompts.delete(key);
+							for (const each of prompt.boxes) answerReply(each, message, doc);
+							return prompt.boxes;
+						});
+					}),
 			);
-			// A prompt already pressed here, offered again, waits for the same answer.
-			if (prompt.pressed !== undefined) pressChoices(box);
+			// A prompt already pressed or replied to here, offered again, waits for the same answer.
+			if (prompt.pressed !== undefined || prompt.replying) pressChoices(box);
 			prompt.boxes.push(box);
 			return box;
 		},
 		job({ card, state, fingerprint }) {
 			const closed = [];
 			for (const [key, prompt] of prompts) {
-				if (prompt.card !== card || prompt.pressed !== undefined) continue;
+				if (prompt.card !== card || prompt.pressed !== undefined || prompt.replying) continue;
 				if (state === "blocked" && fingerprint === prompt.fingerprint) continue;
 				closed.push(...close(key, ELSEWHERE));
 			}
@@ -126,6 +193,12 @@ export function createPrompts(send, doc = document) {
 			return closed;
 		},
 	};
+}
+
+/** The item a reply to the prompt `choices` answers, as the core gave it. */
+function targetOf({ card, foreign, key, fingerprint, options }) {
+	const listed = options.map(({ id, label }) => ({ id, label }));
+	return card !== undefined ? { card, fingerprint, options: listed } : { foreign, key, fingerprint, options: listed };
 }
 
 /**

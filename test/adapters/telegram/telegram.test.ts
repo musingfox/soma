@@ -1794,6 +1794,31 @@ test("a job's question it no longer waits on is withdrawn from the chat, and a p
 	expect(agents.prompts).toEqual([]);
 });
 
+test("a press on a job's question that races the job moving on sends nothing and says so in the chat", async () => {
+	const { human, agents, turn, settle } = await jobCore();
+	const { api, apiBase } = await bot();
+	start(human, apiBase);
+
+	await turn(AB);
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	// The chat's sends are held, so the withdraw waits behind them while the press comes in.
+	api.stalling.add("sendRichMessage");
+	await human.notify("等一下", "report", "outcome");
+	await vi.waitFor(() => expect(api.methods.filter((method) => method === "sendRichMessage")).toHaveLength(2));
+	agents.emit("pick", { state: "working" });
+	await settle();
+	api.press(`ask/${questionOf(api.sent[0])}/1`, CHAT, 1);
+	const refused = "未送出：agent 已經不在等這個回答";
+	await vi.waitFor(() => expect(api.calls).toHaveLength(2));
+	expect(api.calls.map(({ params }) => params.text ?? params.reply_markup)).toEqual([refused, chosen(refused)]);
+	api.stalling.delete("sendRichMessage");
+	api.release();
+	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	expect(api.calls).toHaveLength(2);
+	expect(agents.prompts).toEqual([]);
+});
+
 test("at summary, a job's question with options is held, then offered again with its buttons after the summary", async () => {
 	const { faux, human, agents, turn, held, advance } = await jobCore({ summary: true });
 	faux.setResponses([fauxAssistantMessage("摘要：pick 在問你選 A 還是 B。"), fauxAssistantMessage("不該有第二輪")]);

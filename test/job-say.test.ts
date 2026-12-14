@@ -120,3 +120,17 @@ test("a reply to a job's question settles it as answered: a later press is refus
 	expect(await human.reply({ question }, "都不要，改用 C", input)).toEqual({ sent: true });
 	expect(agents.prompts).toHaveLength(1);
 });
+
+test("a reply whose send may have reached the agent leaves the question answered, so a second reply sends nothing", async () => {
+	const { agents, human, question, said } = await setup();
+	agents.failure = new Error("socket closed");
+	const reply = (requestId: string) =>
+		human.reply({ question }, "改用 C", { entry: { kind: "chat.telegram" }, requestId });
+
+	expect(await reply("telegram:8")).toEqual({ sent: false, refusal: "unsure" });
+	agents.failure = undefined;
+	// The job still sits at rest on that turn, with no decision recorded: only the question says it was answered.
+	expect(await reply("telegram:9")).toEqual({ sent: false, refusal: "not_waiting" });
+	expect(agents.prompts).toEqual([{ agent: "pick-agent", text: "改用 C" }]);
+	expect(await said()).toBeUndefined();
+});

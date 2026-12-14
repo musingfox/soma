@@ -326,6 +326,9 @@ export function foreignBridge(
 				}, context),
 			);
 			if (!told) return;
+			// Told: a report of the agent that came while it committed, as done settling into idle, finds the turn seen.
+			seen.set(agent.id, result.id);
+			return;
 		}
 		if (signal.aborted) return;
 		seen.set(agent.id, result.id);

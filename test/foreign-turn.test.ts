@@ -430,6 +430,30 @@ describe("a foreign agent's turn end", () => {
 		expect(await soma.notices()).toHaveLength(1);
 	});
 
+	test("a turn end reported again under a new seq while its item commits is judged and told once", async () => {
+		const agents = new FakeAgentPort();
+		const { judge, inputs } = judging(ASKS);
+		let reported = false;
+		// While the item's commit is under way, done settles into idle: a new record over the same transcript end.
+		const settling = () => {
+			if (!reported) {
+				reported = true;
+				show(agents, IDLE, 3, { id: "r2", text: REPLY });
+			}
+			return false;
+		};
+		const soma = await core(await database(), agents, judge, { failing: settling });
+		show(agents, WORKING, 1, { id: "u1" });
+		await soma.settle();
+		show(agents, { state: "done" }, 2, { id: "r2", text: REPLY });
+		await soma.settle();
+		await soma.settle();
+
+		expect(reported).toBe(true);
+		expect(inputs).toHaveLength(1);
+		expect(await soma.notices()).toHaveLength(1);
+	});
+
 	test("a turn end whose judgement a later report of it cut short is judged again with that report", async () => {
 		const agents = new FakeAgentPort();
 		const judged: string[] = [];

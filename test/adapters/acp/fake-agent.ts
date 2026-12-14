@@ -18,11 +18,15 @@
 //   FINISH runs until session/cancel, then ends by itself with a reply, as a turn the cancel came too late for
 //   LATEASK runs until session/cancel, then asks permission, and ends cancelled once answered
 //   ASKHANG asks permission, and once answered never ends the turn
+//   DENY   asks permission, reports the tool call over once answered, appending "<session> result" to
+//          $FAKE_ACP_PROJECTS/events, then, as claude-agent-acp's refusal that does not interrupt, works on for 1 s
+//          unless cancelled, and ends with a reply
 //   QUIET  runs until session/cancel with no reply written, leaving what claude leaves for an interrupted first request
 //   UNWRITTEN never ends the turn, its transcript holding only the record claude writes before the prompt
 //   anything else is echoed.
 // An ASK or TWICE answered cancelled with session/cancel out ends cancelled, leaving what claude leaves for an interrupted
-// tool call. session/cancel appends the session's id to $FAKE_ACP_PROJECTS/cancelled. session/close appends the session's
+// tool call. session/cancel appends the session's id to $FAKE_ACP_PROJECTS/cancelled, and "<session> cancel" to
+// $FAKE_ACP_PROJECTS/events. session/close appends the session's
 // id to $FAKE_ACP_PROJECTS/closed. session/load reads the session's transcript
 // back, as claude-agent-acp does, replaying its prompts, and appends "<session id> <cwd>" to $FAKE_ACP_PROJECTS/loaded;
 // a session with no transcript is refused with -32002, as one that never ran a prompt is.
@@ -286,6 +290,40 @@ const app = agent({ name: "fake-acp" })
 			reply(sessionId, "abandoned");
 			return { stopReason: "end_turn" };
 		}
+		if (text.includes("DENY")) {
+			const toolUseId = `toolu_${randomUUID()}`;
+			write(sessionId, "assistant", [
+				{ type: "tool_use", id: toolUseId, name: "Bash", input: { command: "touch probe.txt" } },
+			]);
+			const { outcome } = await client.request(methods.client.session.requestPermission, {
+				sessionId,
+				toolCall: {
+					toolCallId: toolUseId,
+					title: "touch probe.txt",
+					kind: "execute",
+					rawInput: { command: "touch probe.txt", description: "Create probe.txt" },
+				},
+				options: [
+					{ optionId: "allow-once", name: "Yes", kind: "allow_once" },
+					{ optionId: "allow-with-updates", name: "Yes, and don't ask again for touch", kind: "allow_always" },
+					{ optionId: "reject", name: "No", kind: "reject_once" },
+				],
+			});
+			const refused = outcome.outcome !== "selected" || outcome.optionId === "reject";
+			write(sessionId, "user", [
+				{ type: "tool_result", tool_use_id: toolUseId, is_error: refused, content: refused ? "refused" : "ok" },
+			]);
+			mkdirSync(projects, { recursive: true });
+			appendFileSync(join(projects, "events"), `${sessionId} result\n`);
+			await client.notify(methods.client.session.update, {
+				sessionId,
+				update: { sessionUpdate: "tool_call_update", toolCallId: toolUseId, status: refused ? "failed" : "completed" },
+			});
+			await Promise.race([untilCancelled(sessionId), sleep(1_000)]);
+			if (await wasCancelled(sessionId)) return { stopReason: "cancelled" };
+			reply(sessionId, "結果：完成\nworked on after the answer");
+			return { stopReason: "end_turn" };
+		}
 		if (text.includes("LATEASK")) {
 			await untilCancelled(sessionId);
 			const { outcome } = await client.request(
@@ -349,6 +387,7 @@ const app = agent({ name: "fake-acp" })
 	.onNotification(methods.agent.session.cancel, ({ params }) => {
 		mkdirSync(projects, { recursive: true });
 		appendFileSync(join(projects, "cancelled"), `${params.sessionId}\n`);
+		appendFileSync(join(projects, "events"), `${params.sessionId} cancel\n`);
 		cancelled.add(params.sessionId);
 		cancelling.get(params.sessionId)?.();
 	});

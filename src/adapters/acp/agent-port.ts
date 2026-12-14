@@ -34,6 +34,7 @@ import {
 	type AgentState,
 	type AgentStatusEvent,
 	type Answer,
+	type AnswerOptions,
 	type AnswerOutcome,
 	NotImplemented,
 	PromptRefused,
@@ -75,6 +76,11 @@ export interface AcpAgentPortOptions {
 	readonly pgrep?: string;
 	/** How long a cut waits for the turn to stop once cancelled. Set in tests; TURN_STOP_MS otherwise. */
 	readonly cutMs?: number;
+	/**
+	 * How long an answer that ends the turn waits for the agent to say it took the answer before the turn is cancelled
+	 * anyway; ANSWER_TAKEN_MS otherwise.
+	 */
+	readonly takenMs?: number;
 	/** How long readResult waits for claude to write the reply to a turn the agent reported over. */
 	readonly replyMs?: number;
 	/**
@@ -90,6 +96,8 @@ export interface AcpAgentPortOptions {
 /** A permission request the agent waits on, with the status that shows it and the answer that ends it. */
 type Asked = {
 	readonly fingerprint: string;
+	/** The tool call it asks about, whose update says once the agent has taken the answer. */
+	readonly toolCallId: string;
 	readonly options: readonly PermissionOption[];
 	readonly status: AgentState;
 	/** Answers the request with the option of that id, or cancelled with none. */
@@ -122,6 +130,11 @@ type Agent = {
 	requests: number;
 	/** A cancel is out for the running turn, with what it cut. */
 	cutting?: Cut;
+	/**
+	 * An answer ended the running turn (`AnswerOptions.endTurn`): its cancel goes out once the agent has taken the answer
+	 * to this tool call, or when the timer fires. Permission requests made meanwhile are answered cancelled.
+	 */
+	ending?: { readonly toolCallId: string; readonly timer: NodeJS.Timeout; sent: boolean };
 	/** Told when the running turn ends, whatever ended it; set by a cut waiting for that. */
 	turnOver?: () => void;
 	/** The last turn ended cancelled by a cut: what it wrote is no reply. */
@@ -197,6 +210,8 @@ export type AcpAgentPort = AgentPort & SessionGiver;
  * after 30 s (DEFAULT_FORCE_CANCEL_GRACE_MS in its dist/v1/acp-agent.js), so this gives that its chance first.
  */
 export const TURN_STOP_MS = 35_000;
+/** claude-agent-acp reports a refused tool's failed result well within this once it took the answer. */
+export const ANSWER_TAKEN_MS = 2_000;
 const AUTH_REQUIRED = RequestError.authRequired().code;
 /**
  * What the Claude CLI's refusal to resume a Code Mode session says, in 2.1.318 ("This session was started in Code Mode
@@ -346,6 +361,7 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 	const closeMs = options.closeMs ?? 3_000;
 	const pgrep = options.pgrep ?? "/usr/bin/pgrep";
 	const cutMs = options.cutMs ?? TURN_STOP_MS;
+	const takenMs = options.takenMs ?? ANSWER_TAKEN_MS;
 	const replyMs = options.replyMs ?? 2_000;
 	const recheckMs = options.recheckMs ?? 10_000;
 	const now = options.now ?? Date.now;
@@ -375,6 +391,8 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 
 	/** The end of the agent's turn, whatever ended it: no permission request outlives the turn that made it. */
 	function settle(agent: Agent, status: AgentState): void {
+		clearTimeout(agent.ending?.timer);
+		agent.ending = undefined;
 		agent.cut = agent.cutting !== undefined && status.state === "idle";
 		agent.ended = agent.turning && !agent.cut && (status.state === "done" || status.state === "idle");
 		agent.cutting = undefined;
@@ -382,6 +400,29 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 		for (const asked of agent.asked.splice(0)) asked.answer();
 		emit(agent, status);
 		agent.turnOver?.();
+	}
+
+	/**
+	 * Ends the running turn at the answer just given to `toolCallId`: once the agent says the tool call is over, so the
+	 * answer is in its context first, or after takenMs at most, session/cancel goes out, as a cut sends it, and the
+	 * turn ends idle when the agent stops it. Every other request waiting, and any it makes meanwhile, is answered
+	 * cancelled, as the protocol has a client do once it cancels.
+	 */
+	function endTurn(agent: Agent, toolCallId: string): void {
+		const timer = setTimeout(() => cancelTurn(agent), takenMs);
+		agent.ending = { toolCallId, timer, sent: false };
+		for (const asked of agent.asked.splice(0)) asked.answer();
+		emit(agent, { state: "working" });
+	}
+
+	function cancelTurn(agent: Agent): void {
+		const { ending } = agent;
+		if (ending === undefined || ending.sent || agent.session === undefined) return;
+		ending.sent = true;
+		clearTimeout(ending.timer);
+		agent.connection.agent
+			.notify(methods.agent.session.cancel, { sessionId: agent.session })
+			.catch((error: Error) => onError(new Error(`acp agent ${agent.name}: session/cancel: ${error.message}`)));
 	}
 
 	const readSessions = async (file: string) =>
@@ -424,8 +465,9 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 		const app = client({ name: "soma" })
 			.onRequest(methods.client.session.requestPermission, ({ params, signal }) => {
 				const agent = holder.agent as Agent;
-				// A turn being cut gets no one to ask: the cancel is its answer.
-				if (agent.cutting !== undefined) return Promise.resolve({ outcome: { outcome: "cancelled" as const } });
+				// A turn being cut, or ended by an answer, gets no one to ask: the cancel is its answer.
+				if (agent.cutting !== undefined || agent.ending !== undefined)
+					return Promise.resolve({ outcome: { outcome: "cancelled" as const } });
 				const number = ++agent.requests;
 				const fingerprint = createHash("sha256")
 					.update(`${params.sessionId}\n${number}\n${params.toolCall.toolCallId}\n${JSON.stringify(params.options)}`)
@@ -441,6 +483,7 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 				return new Promise((resolve) => {
 					const asked: Asked = {
 						fingerprint,
+						toolCallId: params.toolCall.toolCallId,
 						options: params.options,
 						status,
 						answer: (optionId) =>
@@ -454,8 +497,15 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 					signal.addEventListener("abort", () => withdraw(agent, asked), { once: true });
 				});
 			})
-			// The turn's progress comes as updates; its state is read off the prompt's response and the requests above.
-			.onNotification(methods.client.session.update, () => {});
+			// The turn's progress comes as updates; its state is read off the prompt's response and the requests above. Only
+			// the end of the tool call an answer that ends the turn is waiting on matters here.
+			.onNotification(methods.client.session.update, ({ params }) => {
+				const { update } = params;
+				const ending = holder.agent?.ending;
+				if (ending === undefined || update.sessionUpdate !== "tool_call_update") return;
+				if (update.toolCallId !== ending.toolCallId) return;
+				if (update.status === "completed" || update.status === "failed") cancelTurn(holder.agent as Agent);
+			});
 		const connection = app.connect(
 			ndJsonStream(
 				Writable.toWeb(child.stdin as Writable) as WritableStream<Uint8Array>,
@@ -1099,8 +1149,12 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 			return asked === undefined ? drawn : `${drawn}${drawn === "" ? "" : "\n\n"}● ${asked.replaceAll("\n", "\n  ")}`;
 		},
 
-		/** Answers the permission request the agent waits on, the one its blocked status shows, by option number. */
-		async respond(agent: string, answer: Answer): Promise<AnswerOutcome> {
+		/**
+		 * Answers the permission request the agent waits on, the one its blocked status shows, by option number. With
+		 * `endTurn` the turn is then cancelled (`endTurn` below): claude-agent-acp takes a refusal of most tools as the
+		 * tool's failed result, and claude works on.
+		 */
+		async respond(agent: string, answer: Answer, options?: AnswerOptions): Promise<AnswerOutcome> {
 			await loading;
 			const target = agents.get(agent);
 			if (target === undefined || target.exited) return { sent: false, refusal: "not_blocked" };
@@ -1115,6 +1169,10 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 			if (option === undefined) return { sent: false, refusal: "unknown_option" };
 			target.asked.shift();
 			asked.answer(option.optionId);
+			if (options?.endTurn === true) {
+				endTurn(target, asked.toolCallId);
+				return { sent: true };
+			}
 			const next = target.asked[0];
 			emit(target, next === undefined ? { state: "working" } : next.status);
 			return { sent: true };

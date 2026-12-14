@@ -96,6 +96,14 @@ export type AnswerRefusal = "not_blocked" | "stale" | "unknown_option" | "auth" 
 export type AnswerOutcome = { readonly sent: true } | { readonly sent: false; readonly refusal: AnswerRefusal };
 
 /**
+ * `endTurn`: the agent's turn ends at this answer, as when the human says no and will say what to do instead, so the
+ * next thing the agent sees is the human's next prompt. An agent side whose agent goes on after the answer (claude over
+ * ACP, which takes most refusals as a tool's failed result and works on) cancels the turn once the agent has taken the
+ * answer; one whose agent stops there by itself (claude in a terminal, whose turn ends at a no) has nothing more to do.
+ */
+export type AnswerOptions = { readonly endTurn?: boolean };
+
+/**
  * What the agent's transcript ends on. `id` names its last record that carries one, whoever wrote it: the user's
  * prompt, a tool result or the assistant's reply. A finished turn re-reported reads the same id, so it is told from a
  * new turn whether that turn ended on a reply or on the user, as an interrupted turn or a denied permission does.
@@ -140,7 +148,7 @@ export interface AgentPort {
 	// no pane to read.
 	readScreen(agent: string): Promise<string>;
 	// Re-reads the screen before sending: a stored status is never trusted to still be on it.
-	respond(agent: string, answer: Answer): Promise<AnswerOutcome>;
+	respond(agent: string, answer: Answer, options?: AnswerOptions): Promise<AnswerOutcome>;
 	stop(agent: string): Promise<void>;
 	// Every foreign agent running now; none where the agent side has no panes but its own.
 	listForeign(): Promise<readonly ForeignAgent[]>;
@@ -154,7 +162,7 @@ export interface AgentPort {
 	// As readScreen, for a foreign agent by its id; throws for an id that names no foreign agent now.
 	readForeignScreen(id: string): Promise<string>;
 	// As respond, for a foreign agent by its id, and never for kind=auth; throws for an id that names no foreign agent now.
-	respondForeign(id: string, answer: Answer): Promise<AnswerOutcome>;
+	respondForeign(id: string, answer: Answer, options?: AnswerOptions): Promise<AnswerOutcome>;
 	// As prompt, for a foreign agent by its id: only an idle or done one, its state read again just before the text is
 	// typed. Throws PromptRefused when it typed nothing, as for a working or blocked one or an id that names no foreign
 	// agent now.

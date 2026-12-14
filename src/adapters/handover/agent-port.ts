@@ -587,14 +587,14 @@ export function createHandoverAgentPort({
 			return (await side(agent)).readScreen(agent);
 		},
 
-		async respond(agent, answer) {
+		async respond(agent, answer, options) {
 			await loading;
 			if (undecided.has(agent)) await look();
 			if (inHand(agent)) {
 				const held: AnswerHeld = { sent: false, refusal: "not_blocked", reason: stillMoving(agent) };
 				return held;
 			}
-			return (await side(agent)).respond(agent, answer);
+			return (await side(agent)).respond(agent, answer, options);
 		},
 
 		async stop(agent) {
@@ -607,7 +607,7 @@ export function createHandoverAgentPort({
 		onForeignStatus: (listener) => to.onForeignStatus(listener),
 		readForeignResult: (id) => to.readForeignResult(id),
 		readForeignScreen: (id) => to.readForeignScreen(id),
-		respondForeign: (id, answer) => to.respondForeign(id, answer),
+		respondForeign: (id, answer, options) => to.respondForeign(id, answer, options),
 		promptForeign: (id, text) => to.promptForeign(id, text),
 		findForeignSession: (sessionId) => to.findForeignSession(sessionId),
 

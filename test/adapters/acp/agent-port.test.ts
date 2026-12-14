@@ -157,6 +157,58 @@ test("a permission request blocks the agent with its options, and respond answer
 	});
 });
 
+test("an answer that ends the turn cancels it once the agent took the answer; without it the refused turn goes on", async () => {
+	const acp = await harness();
+	await acp.start();
+	await acp.until("idle");
+	const events = () => readFile(join(acp.cwd, "..", "projects", "events"), "utf8").catch(() => "");
+	const { acpSessionId: session } = JSON.parse(await readFile(acp.sessionsFile, "utf8"))["card-a"];
+	const refuse = async (endTurn: boolean) => {
+		const from = acp.events.length;
+		await acp.port.prompt("card-a", "DENY");
+		const blocked = await acp.until("blocked", from);
+		const fingerprint = blocked.status.state === "blocked" ? (blocked.status.fingerprint ?? "") : "";
+		const answered = acp.events.length;
+		const answer = { option: "3", fingerprint };
+		expect(
+			await (endTurn ? acp.port.respond("card-a", answer, { endTurn }) : acp.port.respond("card-a", answer)),
+		).toEqual({ sent: true });
+		return answered;
+	};
+
+	let answered = await refuse(false);
+	expect((await acp.until("done", answered)).status).toEqual({ state: "done" });
+	expect((await acp.port.readResult("card-a"))?.text).toBe("結果：完成\nworked on after the answer");
+	expect(await events()).toBe(`${session} result\n`);
+
+	answered = await refuse(true);
+	expect((await acp.until("idle", answered)).status).toEqual({ state: "idle" });
+	expect(states(acp.events, answered)).toEqual(["working", "idle"]);
+	// The cancel went once the agent said the refused call was over, so the no is in its context before the cancel.
+	expect(await events()).toBe(`${session} result\n${session} result\n${session} cancel\n`);
+	const from = acp.events.length;
+	await acp.port.prompt("card-a", "after the no");
+	expect((await acp.until("done", from)).status.state).toBe("done");
+	expect((await acp.port.readResult("card-a"))?.text).toBe("echo: after the no");
+});
+
+test("an answer that ends the turn of an agent that never says it took it is cancelled after takenMs", async () => {
+	const acp = await harness({ takenMs: 100 });
+	await acp.start();
+	await acp.until("idle");
+	const { acpSessionId: session } = JSON.parse(await readFile(acp.sessionsFile, "utf8"))["card-a"];
+	const cancelled = () => readFile(join(acp.cwd, "..", "projects", "cancelled"), "utf8").catch(() => "");
+	const from = acp.events.length;
+	await acp.port.prompt("card-a", "ASKHANG");
+	const blocked = await acp.until("blocked", from);
+	const fingerprint = blocked.status.state === "blocked" ? (blocked.status.fingerprint ?? "") : "";
+
+	expect(await acp.port.respond("card-a", { option: "3", fingerprint }, { endTurn: true })).toEqual({ sent: true });
+	expect(await cancelled()).toBe("");
+	await sleep(300);
+	expect(await cancelled()).toBe(`${session}\n`);
+});
+
 test("the same request asked again gets a fingerprint of its own", async () => {
 	const acp = await harness();
 	await acp.start();

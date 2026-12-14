@@ -5,6 +5,7 @@ import {
 	type AgentState,
 	type AgentStatusEvent,
 	type Answer,
+	type AnswerOptions,
 	type AnswerOutcome,
 	type ForeignAgent,
 	type ForeignStatusEvent,
@@ -15,9 +16,10 @@ import {
 
 export class FakeAgentPort implements AgentPort {
 	readonly prompts: { readonly agent: string; readonly text: string }[] = [];
-	readonly responses: { readonly agent: string; readonly answer: Answer }[] = [];
-	/** Answers sent to foreign agents, by id. */
-	readonly foreignResponses: { readonly id: string; readonly answer: Answer }[] = [];
+	/** Answers sent to agents, with `endTurn` when the answer ended the turn (`AnswerOptions`). */
+	readonly responses: { readonly agent: string; readonly answer: Answer; readonly endTurn?: true }[] = [];
+	/** Answers sent to foreign agents, by id, with `endTurn` as for `responses`. */
+	readonly foreignResponses: { readonly id: string; readonly answer: Answer; readonly endTurn?: true }[] = [];
 	/** Prompts sent to foreign agents, by id. */
 	readonly foreignPrompts: { readonly id: string; readonly text: string }[] = [];
 	readonly started: StartRequest[] = [];
@@ -71,12 +73,12 @@ export class FakeAgentPort implements AgentPort {
 	}
 
 	/** Sends only to the blocked status last emitted, matched by fingerprint, as the rex adapter does. */
-	async respond(agent: string, answer: Answer): Promise<AnswerOutcome> {
+	async respond(agent: string, answer: Answer, options?: AnswerOptions): Promise<AnswerOutcome> {
 		const status = this.#states.get(agent)?.status;
 		if (status?.state !== "blocked") return { sent: false, refusal: "not_blocked" };
 		if (status.kind === "auth") return { sent: false, refusal: "auth" };
 		if (status.fingerprint !== answer.fingerprint) return { sent: false, refusal: "stale" };
-		this.responses.push({ agent, answer });
+		this.responses.push({ agent, answer, ...(options?.endTurn === true && { endTurn: true as const }) });
 		this.emit(agent, { state: "working" });
 		return { sent: true };
 	}
@@ -103,14 +105,14 @@ export class FakeAgentPort implements AgentPort {
 	}
 
 	/** As respond, against the foreign agent's listed status; it turns working once answered. */
-	async respondForeign(id: string, answer: Answer): Promise<AnswerOutcome> {
+	async respondForeign(id: string, answer: Answer, options?: AnswerOptions): Promise<AnswerOutcome> {
 		const found = this.foreign.find(({ agent }) => agent.id === id);
 		if (found === undefined) throw new Error(`no foreign agent ${id}`);
 		const { status } = found.agent;
 		if (status?.state !== "blocked") return { sent: false, refusal: "not_blocked" };
 		if (status.kind === "auth") return { sent: false, refusal: "auth" };
 		if (status.fingerprint !== answer.fingerprint) return { sent: false, refusal: "stale" };
-		this.foreignResponses.push({ id, answer });
+		this.foreignResponses.push({ id, answer, ...(options?.endTurn === true && { endTurn: true as const }) });
 		found.agent = { ...found.agent, status: { state: "working" } };
 		return { sent: true };
 	}

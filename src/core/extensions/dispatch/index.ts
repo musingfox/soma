@@ -303,13 +303,14 @@ export const UndecidedPrompt = defineTask<Undecided, { phase: "wait" }, null>({
 
 /**
  * Sends `answer` to the card's blocked agent and, once sent, records the decision with `reason`. Shared by the respond
- * tool and the human choosing an option themselves, which goes through no model round.
+ * tool and the human choosing an option themselves, which goes through no model round. `endTurn`: the agent's turn ends
+ * at the answer (`AnswerOptions`), as for the no of a reply whose text is the agent's next input.
  */
 export async function answerJob(
 	agents: Pick<AgentPort, "respond">,
 	commit: <T>(change: (tx: Tx) => Promise<T>) => Promise<T>,
 	conversationId: Conversation["id"],
-	{ card, answer, reason }: { card: string; answer: Answer; reason: string },
+	{ card, answer, reason, endTurn = false }: { card: string; answer: Answer; reason: string; endTurn?: boolean },
 ): Promise<HumanAnswerOutcome> {
 	// Copied out as JSON: a doc is a live proxy only valid inside its commit.
 	const job = await commit(async (tx) => {
@@ -317,7 +318,9 @@ export async function answerJob(
 		return found && (JSON.parse(JSON.stringify(found)) as Job);
 	});
 	if (job === undefined) return { sent: false, refusal: "no_job" };
-	const outcome = await agents.respond(job.agent, answer);
+	const outcome = endTurn
+		? await agents.respond(job.agent, answer, { endTurn })
+		: await agents.respond(job.agent, answer);
 	if (outcome.sent) {
 		const decision = decide(job, { action: "answered", ...answer, reason });
 		await commit(async (tx) => {

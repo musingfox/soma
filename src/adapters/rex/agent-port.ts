@@ -1798,6 +1798,7 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 			return screenText(only(await jobs(), agent).blockId);
 		},
 
+		/** `endTurn` needs nothing more here: claude in a terminal ends its turn at a no and waits for input. */
 		async respond(agent: string, answer: Answer): Promise<AnswerOutcome> {
 			const { blockId } = only(await jobs(), agent);
 			return answerOn(sessionId, blockId, answer, true);

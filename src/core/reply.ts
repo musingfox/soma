@@ -162,8 +162,9 @@ export function replies({ root, context, agents, emit, waitMs = REPLY_WAIT_MS, p
 		const { job, refused } = await root.commit((tx) => replyTarget(tx, root.id, card), context);
 		if (job === undefined) return { sent: false, refusal: "not_waiting" };
 		if (refused !== undefined) return { sent: false, refusal: "unsent", reason: refused };
+		// The turn ends at the no, so the text is the next thing the agent sees, on whatever agent side it runs.
 		const answer = { option: no.id, fingerprint };
-		const pressed = await answerJob(agents, commit, root.id, { card, answer, reason: HUMAN_CHOSEN });
+		const pressed = await answerJob(agents, commit, root.id, { card, answer, reason: HUMAN_CHOSEN, endTurn: true });
 		if (!pressed.sent) return refusalOf(pressed);
 		await noted(requestId, no.label);
 		const sent = await whenTaken(() => agents.prompt(job.agent, text), no.label);
@@ -186,7 +187,7 @@ export function replies({ root, context, agents, emit, waitMs = REPLY_WAIT_MS, p
 		if (no === undefined) return { sent: false, refusal: "no_decline" };
 		const agent = await foreignOf(key);
 		if (agent === undefined) return { sent: false, refusal: "not_waiting" };
-		const pressed = await agents.respondForeign(agent.id, { option: no.id, fingerprint });
+		const pressed = await agents.respondForeign(agent.id, { option: no.id, fingerprint }, { endTurn: true });
 		if (!pressed.sent) return refusalOf(pressed);
 		await noted(requestId, no.label);
 		const sent = await whenTaken(() => agents.promptForeign(agent.id, text), no.label);

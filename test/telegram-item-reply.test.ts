@@ -19,7 +19,13 @@ import { openHarness } from "../src/core/harness.ts";
 import { openHumanPort } from "../src/core/human-port.ts";
 import { NOTICE } from "../src/core/notice.ts";
 import { openItemMessages, openOutbox } from "../src/core/outbox.ts";
-import { type AgentState, type Answer, type AnswerOutcome, PromptRefused } from "../src/ports/agent.ts";
+import {
+	type AgentState,
+	type Answer,
+	type AnswerOptions,
+	type AnswerOutcome,
+	PromptRefused,
+} from "../src/ports/agent.ts";
 
 const context = BACKGROUND_CONTEXT;
 const TOKEN = "123:test";
@@ -74,8 +80,8 @@ class RexLike extends FakeAgentPort {
 		super.emit(agent, status, seq);
 	}
 
-	override async respond(agent: string, answer: Answer): Promise<AnswerOutcome> {
-		const outcome = await super.respond(agent, answer);
+	override async respond(agent: string, answer: Answer, options?: AnswerOptions): Promise<AnswerOutcome> {
+		const outcome = await super.respond(agent, answer, options);
 		if (outcome.sent) this.calls.push(`respond ${agent} ${answer.option}`);
 		if (outcome.sent && answer.option === "3" && this.restAfterNo !== undefined)
 			setTimeout(() => this.emit(agent, { state: "idle" }), this.restAfterNo);
@@ -90,8 +96,8 @@ class RexLike extends FakeAgentPort {
 		await super.prompt(agent, text);
 	}
 
-	override async respondForeign(id: string, answer: Answer): Promise<AnswerOutcome> {
-		const outcome = await super.respondForeign(id, answer);
+	override async respondForeign(id: string, answer: Answer, options?: AnswerOptions): Promise<AnswerOutcome> {
+		const outcome = await super.respondForeign(id, answer, options);
 		if (outcome.sent) this.calls.push(`respondForeign ${answer.option}`);
 		const found = this.foreign.find(({ agent }) => agent.id === id);
 		if (outcome.sent && answer.option === "3" && found !== undefined && this.restAfterNo !== undefined)
@@ -310,6 +316,10 @@ test("free text in reply to a job's blocked item presses its no, then sends the 
 	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
 	expect(api.sent[1]).toMatchObject({ text: `已選：${NO}，並送出你的回覆`, reply_to: reply.message.message_id });
 	expect(agents.calls).toEqual(["respond card-a 3", "prompt card-a 改成只讀 README，不要建檔"]);
+	// The no ends the agent's turn, so the text is the next thing it sees, whatever agent side it runs on.
+	expect(agents.responses).toEqual([
+		{ agent: "card-a", answer: { option: "3", fingerprint: PERMISSION.fingerprint }, endTurn: true },
+	]);
 	expect(buttonsOf(api, item)).toEqual(chosen(`已選：${NO}`));
 	expect((await run.job())?.decisions.slice(-2)).toEqual([
 		expect.objectContaining({ action: "answered", option: "3", reason: HUMAN_CHOSEN }),
@@ -325,6 +335,9 @@ test("free text in reply to a foreign agent's blocked item presses its no, then 
 	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
 	expect(api.sent[1]?.text).toBe(`已選：${NO}，並送出你的回覆`);
 	expect(agents.calls).toEqual(["respondForeign 3", "promptForeign 先別建檔，告訴我你要做什麼"]);
+	expect(agents.foreignResponses).toEqual([
+		{ id: ID, answer: { option: "3", fingerprint: PERMISSION.fingerprint }, endTurn: true },
+	]);
 	expect(await run.rootInputs()).toEqual(NONE);
 });
 

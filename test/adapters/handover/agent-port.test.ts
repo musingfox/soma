@@ -432,6 +432,19 @@ test("a prompt on a job blocked is cancelled, with the quote of it, and the hand
 	off();
 });
 
+test("an answer that ends the turn reaches the side the job runs on, which cancels its turn over ACP", async () => {
+	const both = await sides();
+	await inTurn(both, "DENY", "blocked");
+	const blocked = both.acp.events.at(-1)?.status as Extract<AgentState, { state: "blocked" }>;
+	const { acpSessionId } = await both.entry();
+	const from = both.acp.events.length;
+
+	const answer = { option: "3", fingerprint: blocked.fingerprint as string };
+	expect(await both.agents.respond("card-a", answer, { endTurn: true })).toEqual({ sent: true });
+	await both.acp.until("idle", from);
+	expect(await both.cancelled()).toBe(`${acpSessionId}\n`);
+});
+
 test("every prompt waiting is answered cancelled", async () => {
 	const both = await sides();
 	await inTurn(both, "TWICE", "blocked");

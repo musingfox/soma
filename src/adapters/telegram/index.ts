@@ -284,8 +284,12 @@ const replying = (messageId: number) => ({
 	reply_parameters: { message_id: messageId, allow_sending_without_reply: true },
 });
 
-/** What the chat is told of a reply to an item, as a reply to it, worded as a press's result is. */
+/**
+ * What the chat is told of a reply to an item, as a reply to it, worded as a press's result is. A reply whose text
+ * waits after the no is told so only if asked; the chat tells it once the text went, or did not.
+ */
 export function replyText(outcome: ReplyOutcome): string {
+	if (outcome.sent === "pending") return `已選：${outcome.declined}，你的回覆等 agent 停下來就送出`;
 	if (outcome.sent) {
 		if ("chose" in outcome) return `已選：${outcome.chose}`;
 		return outcome.declined === undefined ? "已送出你的回覆" : `已選：${outcome.declined}，並送出你的回覆`;
@@ -303,8 +307,10 @@ export function replyText(outcome: ReplyOutcome): string {
 			return `未送出：${REFUSALS.auth}`;
 		case "unreadable":
 			return "未送出：畫面讀不出選項，或游標停不到選項上，可以再回覆一次";
-		case "busy":
-			return `${declined ?? ""}agent 一直沒有停下來接收輸入，你的回覆未送出`;
+		case "blocked":
+			return `${declined ?? ""}agent 停在另一個提示上，沒有接收輸入，你的回覆未送出`;
+		case "gone":
+			return `${declined ?? ""}agent 已經不在了，你的回覆未送出`;
 		case "unsent":
 			return declined === undefined ? `未送出：${outcome.reason}` : `${declined}你的回覆未送出：${outcome.reason}`;
 		case "unsure":
@@ -405,7 +411,8 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
  * choices gets a button per option; a press from that chat goes to the agent, a job or a foreign one, as the human's own
  * answer. A message carrying an item, a decision item or a job's 需要你 question, is recorded in `items`, and a message
  * from that chat replying to one goes to the item's agent through `HumanPort.reply`, with no round, the chat told how
- * it went in a reply to it. A message Telegram delivers again keeps its requestId, so the core admits it, or sends a
+ * it went in a reply to it; a text that waits for its agent after the no is marked received, and told once the core's
+ * `replied` event says how it went, while the polling goes on. A message Telegram delivers again keeps its requestId, so the core admits it, or sends a
  * reply on, once; the update offset only lives in memory. A round's draft offers a stop button; a press from that chat asks the
  * core to stop the round, which ends with only a 🫡 reaction. Polling that fails for `outageAlertMs` calls `alert` once,
  * and the poll that then succeeds tells the chat when Telegram was unreachable. A message sent in parts is recorded in
@@ -923,6 +930,10 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 				settle(event.requestId);
 				react(event.requestId, "stopped");
 			}
+		} else if (event.type === "replied") {
+			// The text of a reply from this chat that waited after the no went, or will not: told as a reply to it.
+			const messageId = Number(event.requestId.slice(REQUEST_PREFIX.length));
+			if (mine && Number.isInteger(messageId)) send(replyText(event.outcome), undefined, { replyTo: messageId });
 		}
 	});
 	/**
@@ -1029,7 +1040,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	 * round, and the chat is told how it went in a reply to it. A blocked prompt's buttons are held as a press holds them,
 	 * and settle on the option the reply chose, the one that says no included; a question's are settled by the core's
 	 * `said`. The requestId is the one an input of the message would have, so a reply delivered again after a restart
-	 * sends nothing twice.
+	 * sends nothing twice. A text that waits for its agent after the no is never waited for here.
 	 */
 	const itemReply = async (messageId: number, text: string, { target, buttons }: ItemMessage) => {
 		const held = !("question" in target) && buttons !== undefined && !settled.has(buttons) ? buttons : undefined;
@@ -1048,13 +1059,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			outcome = { sent: false, refusal: "unsure" };
 		}
 		if (held !== undefined) {
-			const chosen = outcome.sent
-				? "chose" in outcome
-					? outcome.chose
-					: outcome.declined
-				: "declined" in outcome
-					? outcome.declined
-					: undefined;
+			const chosen = "chose" in outcome ? outcome.chose : "declined" in outcome ? outcome.declined : undefined;
 			const meanwhile = pressing.get(held);
 			pressing.delete(held);
 			if (chosen !== undefined || meanwhile !== undefined) {
@@ -1066,7 +1071,9 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 				});
 			} else settled.delete(held);
 		}
-		send(replyText(outcome), undefined, { replyTo: messageId });
+		// The text waits for its agent off this loop; its outcome comes as a `replied` event, told then.
+		if (outcome.sent === "pending") react(`${REQUEST_PREFIX}${messageId}`, "received");
+		else send(replyText(outcome), undefined, { replyTo: messageId });
 	};
 
 	// Telegram failed every poll of this bot for hours on 2026-11-19 and 2026-11-23 while soma ran, and a silent chat

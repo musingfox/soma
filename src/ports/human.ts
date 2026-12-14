@@ -64,19 +64,22 @@ export function replyTarget(choices: Choices | undefined): ReplyTarget | undefin
 
 /**
  * What became of a reply to an item. `chose`: the text named one of the prompt's buttons, and it was pressed. `declined`:
- * the prompt's option that says no went first, and the text after it, when it went. `not_waiting`: the agent no longer
- * waits on the item, so nothing was sent. `no_button`: the text is a number that is no button's position, the item
- * having `buttons` of them, so nothing was sent. `no_decline`: the text named no button and the prompt has no option
- * that says no, so nothing was sent. `busy`: the agent took no input within the wait after the no. `unsent`: the agent side
- * refused the text before typing anything, for `reason`. `unsure`: sending failed after some of it may have reached
- * the agent, or a reply delivered again finds its first delivery cut short.
+ * the prompt's option that says no went first, and the text after it, when it went. `pending`: the no went, and the text
+ * waits for the agent to take input; the reply's final outcome comes later, as a `replied` event. `not_waiting`: the
+ * agent no longer waits on the item, so nothing was sent. `no_button`: the text is a number that is no button's
+ * position, the item having `buttons` of them, so nothing was sent. `no_decline`: the text named no button and the
+ * prompt has no option that says no, so nothing was sent. `blocked`: after the no the agent stopped on another prompt
+ * instead of taking input, and `gone`: it went away, so the text was not sent. `unsent`: the agent side refused the
+ * text before typing anything, for `reason`. `unsure`: sending failed after some of it may have reached the agent, or a
+ * restart found it may have gone.
  */
 export type ReplyOutcome =
 	| { readonly sent: true; readonly chose: string }
 	| { readonly sent: true; readonly declined?: string }
+	| { readonly sent: "pending"; readonly declined: string }
 	| { readonly sent: false; readonly refusal: "not_waiting" | "no_decline" | "auth" | "unreadable" }
 	| { readonly sent: false; readonly refusal: "no_button"; readonly buttons: number }
-	| { readonly sent: false; readonly refusal: "busy"; readonly declined: string }
+	| { readonly sent: false; readonly refusal: "blocked" | "gone"; readonly declined: string }
 	| { readonly sent: false; readonly refusal: "unsent"; readonly reason: string; readonly declined?: string }
 	| { readonly sent: false; readonly refusal: "unsure"; readonly declined?: string };
 
@@ -149,6 +152,8 @@ export type SomaEvent =
 	// A question's option was pressed on some interface: every client settles that question's options on `label`.
 	| { readonly type: "said"; readonly question: string; readonly label: string }
 	| { readonly type: "job"; readonly card: string; readonly agent: string; readonly status: AgentState }
+	// The final outcome of the reply with this requestId, whose text waited for its agent after the no (`pending`).
+	| { readonly type: "replied"; readonly requestId: string; readonly outcome: ReplyOutcome }
 	// soma's own run: working while a round of the root conversation runs, whoever started it.
 	| { readonly type: "run"; readonly state: "working" | "idle" };
 
@@ -170,9 +175,11 @@ export interface HumanPort {
 	/**
 	 * The human's reply to an item's message, sent by code to the item's agent with no model round and no root input. On
 	 * a blocked prompt, a text that names a button (its position, 1 at the top, or its label) presses it; any other text
-	 * presses the option that says no, then goes to the agent as its next input once it takes one. On a job's 需要你
-	 * question the text goes to the job as its next prompt, while the job still waits on that turn. Once per
-	 * `requestId`: a reply delivered again gets the first one's outcome, and sends nothing.
+	 * presses the option that says no, ending the agent's turn there, and is `pending`: the text goes to the agent as its
+	 * next input once it takes one, kept in soma's db until then, and the reply's final outcome comes as a `replied`
+	 * event under `requestId`. On a job's 需要你 question the text goes to the job as its next prompt, while the job still
+	 * waits on that turn. Once per `requestId`: a reply delivered again gets the first one's outcome, or `pending`, and
+	 * sends nothing.
 	 */
 	reply(target: ReplyTarget, text: string, input: Omit<HumanInput, "content">): Promise<ReplyOutcome>;
 	/**

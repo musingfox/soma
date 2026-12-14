@@ -88,11 +88,21 @@ class RexLike extends FakeAgentPort {
 		return outcome;
 	}
 
+	/** A prompt that never returns once typed, as one whose send hangs. */
+	hangPrompt = false;
+	/** Refuses the next prompt as busy, as an agent that began a turn after the last look. */
+	busyOnce = false;
+
 	override async prompt(agent: string, text: string): Promise<void> {
 		const state = this.states.get(agent);
+		if (this.busyOnce) {
+			this.busyOnce = false;
+			throw new PromptRefused(`rex agent ${agent} began a turn`, { busy: true });
+		}
 		if (state !== "idle" && state !== "done")
 			throw new PromptRefused(`rex agent ${agent} is ${state}: a prompt goes only to idle or done`, { busy: true });
 		this.calls.push(`prompt ${agent} ${text}`);
+		if (this.hangPrompt) await new Promise(() => {});
 		await super.prompt(agent, text);
 	}
 
@@ -131,7 +141,7 @@ async function bot() {
  * decision items, the foreign bridge, and Telegram against `apiBase` with its outbox and item messages in the db. Each
  * judgement recommends option 1. `stop` ends it as a restart would.
  */
-async function soma(db: string, agents: RexLike, apiBase: string) {
+async function soma(db: string, agents: RexLike, apiBase: string, ready?: Promise<void>) {
 	const faux = fauxProvider();
 	faux.setResponses(Array.from({ length: 5 }, () => fauxAssistantMessage("好。")));
 	const models = createModels();
@@ -152,7 +162,10 @@ async function soma(db: string, agents: RexLike, apiBase: string) {
 		doc.jobs.push(job);
 	}, context);
 	harness.resume();
-	const human = await openHumanPort(harness, root, agents, context, { replyPollMs: 20, replyWaitMs: 2_000 });
+	const human = await openHumanPort(harness, root, agents, context, {
+		replyPollMs: 20,
+		...(ready !== undefined && { ready }),
+	});
 	const bridge = eventBridge(root, agents, context, items);
 	const handled: Promise<void>[] = [];
 	const unlisten = agents.onStatus((event) => handled.push(bridge.handle(event)));
@@ -341,15 +354,65 @@ test("free text in reply to a foreign agent's blocked item presses its no, then 
 	expect(await run.rootInputs()).toEqual(NONE);
 });
 
-test("free text after a no the agent never comes to rest from is not sent, and the chat is told the no went", async () => {
+/** The chat's reply to the human's message `messageId`, once there is one. */
+const answerTo = async (api: FakeBotApi, messageId: number, timeout = 2_000) => {
+	await vi.waitFor(() => expect(api.sent.some((sent) => sent.reply_to === messageId)).toBe(true), { timeout });
+	return api.sent.filter((sent) => sent.reply_to === messageId);
+};
+
+test("the text waits off the update loop for as long as the agent works, and goes once it takes input", async () => {
 	const { agents, api, run, item } = await blockedJob();
 	agents.restAfterNo = undefined;
 
+	const reply = api.deliver("改做別的", CHAT, item);
+	await vi.waitFor(() => expect(agents.calls).toEqual(["respond card-a 3"]));
+	// Told received, and the no on the item's buttons, while the text waits.
+	await vi.waitFor(() => expect(api.reactions).toContainEqual({ message_id: reply.message.message_id, emoji: "👀" }));
+	expect(buttonsOf(api, item)).toEqual(chosen(`已選：${NO}`));
+	// Other updates go on meanwhile.
+	api.deliver("你好", CHAT);
+	await vi.waitFor(async () => expect(await run.chatInputs()).toBe(1), { timeout: 1_000 });
+	await pause();
+	expect(api.sent.some((sent) => sent.reply_to === reply.message.message_id)).toBe(false);
+
+	// Seen at rest, it still refuses the first try as busy, which typed nothing: the text goes at a later one.
+	agents.busyOnce = true;
+	agents.emit("card-a", { state: "idle" });
+	expect(await answerTo(api, reply.message.message_id)).toMatchObject([{ text: `已選：${NO}，並送出你的回覆` }]);
+	expect(agents.busyOnce).toBe(false);
+	expect(agents.calls).toEqual(["respond card-a 3", "prompt card-a 改做別的"]);
+});
+
+test("a stop is not held by a text waiting for its agent", async () => {
+	const { agents, api, run, item } = await blockedJob();
+	agents.restAfterNo = undefined;
 	api.deliver("改做別的", CHAT, item);
-	await vi.waitFor(() => expect(api.sent).toHaveLength(2), { timeout: 5_000 });
-	expect(api.sent[1]?.text).toBe(`已選：${NO}，但agent 一直沒有停下來接收輸入，你的回覆未送出`);
-	expect(agents.calls).toEqual(["respond card-a 3"]);
-	expect(await run.rootInputs()).toEqual(NONE);
+	await vi.waitFor(() => expect(agents.calls).toEqual(["respond card-a 3"]));
+
+	const started = Date.now();
+	await run.stop();
+	expect(Date.now() - started).toBeLessThan(1_000);
+});
+
+test("after the no, an agent on another prompt or gone gets no text, and the chat is told the no went and why", async () => {
+	const { agents, api, item } = await blockedJob();
+	agents.restAfterNo = undefined;
+	const reply = api.deliver("改做別的", CHAT, item);
+	await vi.waitFor(() => expect(agents.calls).toEqual(["respond card-a 3"]));
+	agents.emit("card-a", { ...PERMISSION, fingerprint: "2222222222222222" });
+	expect(await answerTo(api, reply.message.message_id)).toMatchObject([
+		{ text: `已選：${NO}，但agent 停在另一個提示上，沒有接收輸入，你的回覆未送出` },
+	]);
+
+	const foreign = await blockedForeign();
+	foreign.agents.restAfterNo = undefined;
+	const other = foreign.api.deliver("改做別的", CHAT, foreign.item);
+	await vi.waitFor(() => expect(foreign.agents.calls).toEqual(["respondForeign 3"]));
+	foreign.agents.foreign.length = 0;
+	expect(await answerTo(foreign.api, other.message.message_id)).toMatchObject([
+		{ text: `已選：${NO}，但agent 已經不在了，你的回覆未送出` },
+	]);
+	expect([...agents.calls, ...foreign.agents.calls]).toEqual(["respond card-a 3", "respondForeign 3"]);
 });
 
 test("free text in reply to a prompt with no option that says no sends nothing and says why", async () => {
@@ -474,21 +537,44 @@ test("the same reply delivered again after a restart sends nothing twice, and te
 	expect(await again.rootInputs()).toEqual(NONE);
 });
 
-test("a reply a crash cut short before its outcome was known is unsure when delivered again, and sends nothing", async () => {
+test("a text a crash left waiting is sent by the next start once its agent takes input, once", async () => {
 	const { db, agents, api, apiBase, run, item } = await blockedJob();
-	// The agent never comes to rest, and soma dies while the text waits for it.
 	agents.restAfterNo = undefined;
 	const reply = api.deliver("不要建檔", CHAT, item);
-	await vi.waitFor(() => expect(agents.calls).toEqual(["respond card-a 3"]));
+	await vi.waitFor(() => expect(api.reactions).toContainEqual({ message_id: reply.message.message_id, emoji: "👀" }));
+	// The next poll confirmed the update, so it is not delivered again: only the db holds the text.
+	await pause();
 	await run.crash();
-	expect(api.sent.some((sent) => sent.reply_to === reply.message.message_id)).toBe(false);
+
+	// The job's status is the one from before the restart until the reconcile: the text waits for it.
+	let reconciled = () => {};
+	const again = await soma(db, agents, apiBase, new Promise<void>((resolve) => (reconciled = resolve)));
 	agents.emit("card-a", { state: "idle" });
+	await pause();
+	expect(agents.calls).toEqual(["respond card-a 3"]);
+	reconciled();
+	expect(await answerTo(api, reply.message.message_id)).toMatchObject([{ text: `已選：${NO}，並送出你的回覆` }]);
+	await pause();
+	expect(agents.calls).toEqual(["respond card-a 3", "prompt card-a 不要建檔"]);
+	expect(await again.rootInputs()).toEqual(NONE);
+});
+
+test("a text a crash cut short while it may have been typing is told unsure by the next start, and not sent again", async () => {
+	const { db, agents, api, apiBase, run, item } = await blockedJob();
+	agents.hangPrompt = true;
+	const reply = api.deliver("不要建檔", CHAT, item);
+	await vi.waitFor(() => expect(agents.calls).toEqual(["respond card-a 3", "prompt card-a 不要建檔"]));
+	await run.crash();
+	agents.hangPrompt = false;
 
 	api.redeliver(reply);
 	await soma(db, agents, apiBase);
-	await vi.waitFor(() => expect(api.sent.some((sent) => sent.reply_to === reply.message.message_id)).toBe(true));
-	expect(api.sent.at(-1)?.text).toBe(`已選：${NO}，但不確定你的回覆有沒有送出：出錯了，請到 agent 的畫面確認`);
-	expect(agents.calls).toEqual(["respond card-a 3"]);
+	await answerTo(api, reply.message.message_id);
+	await pause();
+	// The update delivered again may find the outcome recorded and tell it once more: never anything else.
+	const told = api.sent.filter((sent) => sent.reply_to === reply.message.message_id).map(({ text }) => text);
+	expect(new Set(told)).toEqual(new Set([`已選：${NO}，但不確定你的回覆有沒有送出：出錯了，請到 agent 的畫面確認`]));
+	expect(agents.calls).toEqual(["respond card-a 3", "prompt card-a 不要建檔"]);
 });
 
 test("a restart between the item and the reply still finds the item: the reply reaches its agent", async () => {

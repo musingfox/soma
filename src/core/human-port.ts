@@ -110,9 +110,13 @@ export interface PushOptions {
 	readonly summarizer?: Summarizer;
 	/** How long a summary's model call may take; 120 s by default. */
 	readonly summaryMs?: number;
-	/** How long a reply's text waits, after the no, for the agent to take input (`REPLY_WAIT_MS`), and how often it tries. */
-	readonly replyWaitMs?: number;
+	/** How often a reply's text waiting after the no looks whether its agent takes input; every second by default. */
 	readonly replyPollMs?: number;
+	/**
+	 * Resolves once the job statuses hold what the agent side lists now, as after the startup reconcile: the texts a
+	 * restart left waiting look at their agents only then.
+	 */
+	readonly ready?: Promise<void>;
 }
 
 const FIFTEEN_MINUTES = 15 * 60_000;
@@ -271,10 +275,11 @@ export async function openHumanPort(
 	}
 
 	const listeners = new Set<(event: SomaEvent) => void>();
-	// Notices from before the first subscriber, such as the startup reconcile's, which nothing replays.
+	// Notices from before the first subscriber, such as the startup reconcile's, which nothing replays, and the outcomes
+	// of replies a restart left waiting.
 	let unheard: SomaEvent[] | undefined = [];
 	const emit = (event: SomaEvent) => {
-		if (unheard !== undefined && event.type === "notice") unheard.push(event);
+		if (unheard !== undefined && (event.type === "notice" || event.type === "replied")) unheard.push(event);
 		for (const listener of listeners) listener(event);
 	};
 
@@ -661,9 +666,10 @@ export async function openHumanPort(
 		context,
 		agents,
 		emit,
-		...(push?.replyWaitMs !== undefined && { waitMs: push.replyWaitMs }),
 		...(push?.replyPollMs !== undefined && { pollMs: push.replyPollMs }),
+		...(push?.ready !== undefined && { ready: push.ready }),
 	});
+	await toAgents.resume();
 
 	return {
 		async submit(input) {
@@ -768,6 +774,7 @@ export async function openHumanPort(
 			return toAgents.reply(target, text, input.requestId);
 		},
 		async close() {
+			toAgents.close();
 			clearInterval(checker);
 			clearInterval(summarizer);
 			summary?.close();

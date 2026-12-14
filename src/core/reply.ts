@@ -17,11 +17,15 @@ import { declineOf, isNumber, namedOption } from "./domain/reply.ts";
 import { type Asked, answered, Questions } from "./extensions/ask/index.ts";
 import { answerJob, Dispatches, recordReply, replyTarget } from "./extensions/dispatch/index.ts";
 
-type Stored = { requestId: string; declined?: string; outcome?: JsonValue };
+/** The text of a reply waiting, after the no, for the agent to take input: a job's, by its card, or a foreign agent's. */
+type Pending = { text: string; fingerprint: string } & ({ card: string } | { foreign: string });
+
+type Stored = { requestId: string; declined?: string; pending?: Pending; sending?: true; outcome?: JsonValue };
 
 /**
- * The replies to items, by the requestId of the message that carried each: claimed before anything goes to an agent,
- * with the option that says no once it went, and the outcome once known. The newest `REPLIES_KEPT` are kept.
+ * The replies to items, by the requestId of the message that carried each: claimed before anything goes to an agent;
+ * with the option that says no and the text still to send, `pending`, in the commit after the no went; `sending` while
+ * the text may be going; and the outcome once known. The newest `REPLIES_KEPT` are kept.
  */
 export const Replies = defineDoc<{ replies: Stored[] }>({
 	kind: "soma.replies",
@@ -35,8 +39,7 @@ export const Replies = defineDoc<{ replies: Stored[] }>({
 
 /** An update is delivered again only while it is among the last few unconfirmed; these many replies are far more. */
 export const REPLIES_KEPT = 200;
-/** How long a text waits, after the no, for the agent to take input: rex's claude takes it at once, ACP's once its turn ends. */
-export const REPLY_WAIT_MS = 60_000;
+/** How often a text waiting after the no looks whether its agent takes input. */
 const REPLY_POLL_MS = 1_000;
 /** How much of a reply's text the `said` event settles a question's buttons with. */
 const SAID_LABEL = 40;
@@ -46,8 +49,9 @@ export interface ReplyOptions {
 	readonly context: Context;
 	readonly agents: Pick<AgentPort, "respond" | "prompt" | "listForeign" | "respondForeign" | "promptForeign">;
 	readonly emit: (event: SomaEvent) => void;
-	readonly waitMs?: number;
 	readonly pollMs?: number;
+	/** Resolves once the job statuses hold what the agent side lists now; the texts a restart left waiting wait for it. */
+	readonly ready?: Promise<void>;
 }
 
 const copy = <T>(value: T): T => JSON.parse(JSON.stringify(value)) as T;
@@ -59,14 +63,18 @@ function refusalOf(outcome: Extract<HumanAnswerOutcome, { sent: false }>): Reply
 	return { sent: false, refusal: "not_waiting" };
 }
 
-/** What a send that ended `sent` says of a reply after the no `declined`, when one went. */
-type Sent = { readonly sent: true } | Extract<ReplyOutcome, { sent: false; refusal: "busy" | "unsent" | "unsure" }>;
-
 /**
  * The paths a human's answer takes to an agent without a model round, other than a press on a blocked prompt: a press
  * on a job's question, and a reply to an item's message (`HumanPort.say`, `HumanPort.reply`).
  */
-export function replies({ root, context, agents, emit, waitMs = REPLY_WAIT_MS, pollMs = REPLY_POLL_MS }: ReplyOptions) {
+export function replies({
+	root,
+	context,
+	agents,
+	emit,
+	pollMs = REPLY_POLL_MS,
+	ready = Promise.resolve(),
+}: ReplyOptions) {
 	const commit = <T>(change: (tx: Tx) => Promise<T>) => root.commit(change, context);
 
 	/**
@@ -117,36 +125,129 @@ export function replies({ root, context, agents, emit, waitMs = REPLY_WAIT_MS, p
 		return agents.respondForeign(agent.id, answer);
 	};
 
-	/**
-	 * Sends a text once the agent takes input: a refusal for being busy, which typed nothing, is tried again every
-	 * `pollMs` until `waitMs` passed. Any other refusal is final, and a failure may have typed some of it.
-	 */
-	async function whenTaken(send: () => Promise<void>, declined: string): Promise<Sent> {
-		const until = Date.now() + waitMs;
-		for (;;) {
-			try {
-				await send();
-				return { sent: true };
-			} catch (error) {
-				if (!(error instanceof PromptRefused)) {
-					console.error("[soma] reply after a no:", error);
-					return { sent: false, refusal: "unsure", declined };
-				}
-				if (!error.busy) return { sent: false, refusal: "unsent", reason: error.message, declined };
-				if (Date.now() >= until) return { sent: false, refusal: "busy", declined };
-			}
-			await new Promise((resolve) => setTimeout(resolve, pollMs));
-		}
-	}
-
-	/** Keeps on the reply's record that the option that says no went, so a reply delivered again can say so. */
-	const noted = (requestId: string, declined: string) =>
+	/** Changes the record of the reply `requestId`, as a copy; one gone from the doc is left so. */
+	const change = (requestId: string, update: (record: Stored) => Stored) =>
 		root.commit(async (tx) => {
 			const doc = await tx.doc(Replies, root.id);
 			const index = doc.replies.findIndex((each) => each.requestId === requestId);
 			const found = doc.replies[index];
-			if (found !== undefined) doc.replies[index] = { ...copy(found), declined };
+			if (found !== undefined) doc.replies[index] = update(copy(found));
 		}, context);
+
+	const read = (requestId: string) =>
+		root.commit(async (tx) => {
+			const found = (await tx.doc(Replies, root.id)).replies.find((each) => each.requestId === requestId);
+			return found && copy(found);
+		}, context);
+
+	/** The final outcome of a reply whose text waited: recorded, the text no longer pending, then told. */
+	async function finish(requestId: string, outcome: ReplyOutcome): Promise<void> {
+		await change(requestId, ({ pending: _sent, sending: _done, ...rest }) => ({
+			...rest,
+			outcome: copy(outcome) as JsonValue,
+		}));
+		emit({ type: "replied", requestId, outcome });
+	}
+
+	type Look = "ready" | "wait" | Extract<ReplyOutcome, { sent: false }>;
+
+	/**
+	 * Whether the agent of a text waiting after the no takes input now: a job by the dispatch list, a foreign agent by
+	 * the listing. One still shown on the item's prompt has not been seen past it yet, and one working is in the turn
+	 * the no is ending; one on another prompt, gone, or ended in error will not take it.
+	 */
+	async function look(pending: Pending, declined: string): Promise<Look> {
+		const status =
+			"card" in pending
+				? await root.commit(async (tx) => {
+						const { job, refused } = await replyTarget(tx, root.id, pending.card);
+						return refused === undefined ? job?.status : { refused };
+					}, context)
+				: (await agents.listForeign()).find(({ id }) => id === pending.foreign)?.status;
+		if (status !== undefined && "refused" in status)
+			return { sent: false, refusal: "unsent", reason: status.refused, declined };
+		if (status === undefined || status.state === "error") return { sent: false, refusal: "gone", declined };
+		if (status.state === "idle" || status.state === "done") return "ready";
+		if (status.state === "blocked" && status.fingerprint !== pending.fingerprint)
+			return { sent: false, refusal: "blocked", declined };
+		return "wait";
+	}
+
+	const stop = new AbortController();
+	const pause = () =>
+		new Promise<void>((resolve) => {
+			const wake = () => {
+				clearTimeout(timer);
+				stop.signal.removeEventListener("abort", wake);
+				resolve();
+			};
+			const timer = setTimeout(wake, pollMs);
+			stop.signal.addEventListener("abort", wake, { once: true });
+		});
+	// By requestId, the texts this process is delivering.
+	const delivering = new Set<string>();
+
+	/**
+	 * Sends the text a reply left waiting after the no once its agent takes input, however long that is, off every
+	 * caller's path. The record is `sending` while the prompt may be typing, and back to waiting after a refusal for
+	 * being busy, which typed nothing; so a restart that finds it `sending` tells the reply unsure and sends nothing, and
+	 * one that finds it waiting goes on waiting. A close stops the wait; a prompt under way is left to end on its own.
+	 */
+	async function deliver(requestId: string): Promise<void> {
+		if (delivering.has(requestId)) return;
+		delivering.add(requestId);
+		try {
+			await ready;
+			for (;;) {
+				if (stop.signal.aborted) return;
+				const record = await read(requestId);
+				const { pending, declined = "" } = record ?? {};
+				if (pending === undefined || record?.outcome !== undefined) return;
+				if (record?.sending === true) return await finish(requestId, { sent: false, refusal: "unsure", declined });
+				const seen = await look(pending, declined);
+				if (seen === "wait") {
+					await pause();
+					continue;
+				}
+				if (seen !== "ready") return await finish(requestId, seen);
+				if (stop.signal.aborted) return;
+				await change(requestId, (each) => ({ ...each, sending: true }));
+				try {
+					if ("card" in pending) {
+						const job = (await root.commit((tx) => replyTarget(tx, root.id, pending.card), context)).job;
+						if (job === undefined) return await finish(requestId, { sent: false, refusal: "gone", declined });
+						await agents.prompt(job.agent, pending.text);
+					} else await agents.promptForeign(pending.foreign, pending.text);
+				} catch (error) {
+					if (error instanceof PromptRefused && error.busy) {
+						await change(requestId, ({ sending: _not, ...rest }) => rest);
+						await pause();
+						continue;
+					}
+					if (error instanceof PromptRefused)
+						return await finish(requestId, { sent: false, refusal: "unsent", reason: error.message, declined });
+					console.error("[soma] reply after a no:", error);
+					return await finish(requestId, { sent: false, refusal: "unsure", declined });
+				}
+				if ("card" in pending)
+					await root
+						.commit((tx) => recordReply(tx, root.id, pending.card, pending.text, HUMAN_TYPED), context)
+						.catch((error: unknown) => console.error("[soma] reply decision:", error));
+				return await finish(requestId, { sent: true, declined });
+			}
+		} catch (error) {
+			if (!stop.signal.aborted) console.error(`[soma] reply ${requestId} after a no:`, error);
+		} finally {
+			delivering.delete(requestId);
+		}
+	}
+
+	/** The no went: the text waits in the reply's record, in one commit, and is delivered from there. */
+	async function waiting(requestId: string, declined: string, pending: Pending): Promise<ReplyOutcome> {
+		await change(requestId, (record) => ({ ...record, declined, pending }));
+		void deliver(requestId);
+		return { sent: "pending", declined };
+	}
 
 	async function toJob(target: PromptChoices, text: string, requestId: string): Promise<ReplyOutcome> {
 		const { card, fingerprint, options } = target;
@@ -166,13 +267,7 @@ export function replies({ root, context, agents, emit, waitMs = REPLY_WAIT_MS, p
 		const answer = { option: no.id, fingerprint };
 		const pressed = await answerJob(agents, commit, root.id, { card, answer, reason: HUMAN_CHOSEN, endTurn: true });
 		if (!pressed.sent) return refusalOf(pressed);
-		await noted(requestId, no.label);
-		const sent = await whenTaken(() => agents.prompt(job.agent, text), no.label);
-		if (!sent.sent) return sent;
-		await root
-			.commit((tx) => recordReply(tx, root.id, card, text, HUMAN_TYPED), context)
-			.catch((error: unknown) => console.error("[soma] reply decision:", error));
-		return { sent: true, declined: no.label };
+		return waiting(requestId, no.label, { card, fingerprint, text });
 	}
 
 	async function toForeign(target: ForeignChoices, text: string, requestId: string): Promise<ReplyOutcome> {
@@ -189,9 +284,7 @@ export function replies({ root, context, agents, emit, waitMs = REPLY_WAIT_MS, p
 		if (agent === undefined) return { sent: false, refusal: "not_waiting" };
 		const pressed = await agents.respondForeign(agent.id, { option: no.id, fingerprint }, { endTurn: true });
 		if (!pressed.sent) return refusalOf(pressed);
-		await noted(requestId, no.label);
-		const sent = await whenTaken(() => agents.promptForeign(agent.id, text), no.label);
-		return sent.sent ? { sent: true, declined: no.label } : sent;
+		return waiting(requestId, no.label, { foreign: agent.id, fingerprint, text });
 	}
 
 	/** A job's question, settled with the text in the commit that finds the job waiting on it, as a press settles it. */
@@ -221,8 +314,8 @@ export function replies({ root, context, agents, emit, waitMs = REPLY_WAIT_MS, p
 
 	/**
 	 * `HumanPort.reply`. Claimed under its requestId before anything is sent, so a reply delivered again after a restart
-	 * returns the outcome the first one recorded, or, when the first one was cut short before it recorded one, is unsure,
-	 * and sends nothing either way.
+	 * returns the outcome the first one recorded, or `pending` while its text waits, delivered from the record, or, when
+	 * the first one was cut short before it recorded either, is unsure, and sends nothing in any case.
 	 */
 	async function reply(target: ReplyTarget, typed: string, requestId: string): Promise<ReplyOutcome> {
 		const text = typed.trim();
@@ -235,7 +328,12 @@ export function replies({ root, context, agents, emit, waitMs = REPLY_WAIT_MS, p
 		}, context);
 		if (first !== undefined) {
 			const declined = first.declined === undefined ? {} : { declined: first.declined };
-			return (first.outcome as ReplyOutcome | undefined) ?? { sent: false, refusal: "unsure", ...declined };
+			if (first.outcome !== undefined) return first.outcome as ReplyOutcome;
+			if (first.pending !== undefined && first.declined !== undefined) {
+				void deliver(requestId);
+				return { sent: "pending", declined: first.declined };
+			}
+			return { sent: false, refusal: "unsure", ...declined };
 		}
 		let outcome: ReplyOutcome;
 		try {
@@ -255,16 +353,31 @@ export function replies({ root, context, agents, emit, waitMs = REPLY_WAIT_MS, p
 				.catch(() => undefined);
 			outcome = { sent: false, refusal: "unsure", ...(declined !== undefined && { declined }) };
 		}
-		await root
-			.commit(async (tx) => {
-				const doc = await tx.doc(Replies, root.id);
-				const index = doc.replies.findIndex((each) => each.requestId === requestId);
-				const found = doc.replies[index];
-				if (found !== undefined) doc.replies[index] = { ...copy(found), outcome: copy(outcome) as JsonValue };
-			}, context)
-			.catch((error: unknown) => console.error("[soma] reply outcome:", error));
+		if (outcome.sent === "pending") return outcome;
+		await change(requestId, (record) => ({ ...record, outcome: copy(outcome) as JsonValue })).catch((error: unknown) =>
+			console.error("[soma] reply outcome:", error),
+		);
 		return outcome;
 	}
 
-	return { promptJob, respondForeign, reply };
+	/** Delivers every text a restart left waiting in the doc, each once the job statuses are caught up (`ready`). */
+	async function resume(): Promise<void> {
+		const left = await root.commit(
+			async (tx) =>
+				(await tx.doc(Replies, root.id)).replies
+					.filter((each) => each.pending !== undefined && each.outcome === undefined)
+					.map((each) => each.requestId),
+			context,
+		);
+		for (const requestId of left) void deliver(requestId);
+	}
+
+	return {
+		promptJob,
+		respondForeign,
+		reply,
+		resume,
+		/** Stops every wait; a prompt under way ends on its own, and its record tells the next start. */
+		close: () => stop.abort(),
+	};
 }

@@ -61,6 +61,9 @@ export type Job = {
 	// The prompt of the last block handed to the model or the human, until a status other than blocked is seen: the
 	// same prompt observed again is not handed over twice. `status` cannot tell, since reconcile writes it unobserved.
 	readonly handedOver?: HandedOver;
+	// When the human answers prompts, the id of the last block whose decision item is being judged
+	// (`blockedRequestId`): an item judged for an earlier block of the same prompt is not told.
+	readonly heldItem?: string;
 	// Absent for a job with no deferral pending that soma has not stopped.
 	readonly reclaim?: Reclaim;
 	// The time of the handover mark whose return to ACP the human was last told of; a return of that time is not told again.

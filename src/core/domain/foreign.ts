@@ -51,11 +51,18 @@ export const foreignKey = (id: string) => createHash("sha256").update(id, "utf8"
 /** The option of a blocked prompt to recommend to the human, by its id, and why. */
 export type Recommendation = { readonly option: string; readonly reason: string };
 
-/** What the judgement of a blocked foreign prompt reads: where the agent is, what it last said, and the prompt. */
+/**
+ * What the judgement of a blocked prompt reads: where the agent is, what it last said, the prompt, and for a job the repo
+ * it was dispatched into and any rule it works under.
+ */
 export type JudgementInput = {
-	/** `where(agent)`, as the item names the agent. */
+	/** How the item names the agent. */
 	readonly where: string;
 	readonly cwd?: string;
+	/** A job's repo, of which its agent runs in a worktree, when its working directory is not known. */
+	readonly repo?: string;
+	/** A rule the agent works under, which the recommendation must keep (`TICKET_RULE`). */
+	readonly rule?: string;
 	readonly kind: Blocked["kind"];
 	readonly screen: string;
 	readonly options: readonly Choice[];
@@ -69,6 +76,15 @@ export type JudgementInput = {
  */
 export type Judge = (input: JudgementInput, signal: AbortSignal) => Promise<string>;
 
+/**
+ * A ticket job's rule: its brief forbids code changes in prose only, and its permission prompt is where soma can hold it
+ * to that.
+ */
+export const TICKET_RULE =
+	"This is a ticket job: its agent must only write one task card in the vault, and change no code. An Edit or Write " +
+	"of any file outside the vault, and any command that changes code, commits or dispatches, should be refused: the " +
+	"option that says no.";
+
 // Room for the two sentences the prompt asks for; a longer reason is not the answer asked for.
 export const REASON_LIMIT = 200;
 // The screen and the reply as the judgement reads them, past which their start is cut: their end is what matters.
@@ -78,7 +94,7 @@ const REPLY_LIMIT = 2_000;
 const tail = (text: string, limit: number) => (text.length > limit ? `…${text.slice(-limit)}` : text);
 
 /** The judgement's instructions and its one user message. */
-export function judgementPrompt({ where, cwd, kind, screen, options, lastReply }: JudgementInput): {
+export function judgementPrompt({ where, cwd, repo, rule, kind, screen, options, lastReply }: JudgementInput): {
 	system: string;
 	user: string;
 } {
@@ -96,6 +112,8 @@ export function judgementPrompt({ where, cwd, kind, screen, options, lastReply }
 	const user = [
 		`Agent: ${where}`,
 		...(cwd === undefined ? [] : [`Working directory: ${cwd}`]),
+		...(repo === undefined ? [] : [`Repository: ${repo} (the agent works in a worktree of it)`]),
+		...(rule === undefined ? [] : [`The agent's rule, which your recommendation must keep: ${rule}`]),
 		`Prompt kind: ${kind}`,
 		...(lastReply === undefined || lastReply.trim() === ""
 			? ["The agent's last reply could not be read."]

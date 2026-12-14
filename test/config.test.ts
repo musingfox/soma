@@ -118,6 +118,13 @@ const fields = [
 		values: [true, false, true],
 	},
 	{
+		name: "answerPrompts",
+		env: ["SOMA_ANSWER_PROMPTS", "model"],
+		file: { answerPrompts: "human" },
+		read: (c) => c.answerPrompts,
+		values: ["model", "human", "model"],
+	},
+	{
 		name: "telegram.botToken",
 		env: ["TELEGRAM_BOT_TOKEN", "env-token"],
 		file: { telegram: { botToken: "file-token" } },
@@ -394,6 +401,7 @@ describe("invalid environment variables", () => {
 		["SOMA_COMPACT_AT", "100k"],
 		["SOMA_PROGRAM_STATUS", "yes"],
 		["SOMA_REFLECTION", "off"],
+		["SOMA_ANSWER_PROMPTS", "soma"],
 		["TELEGRAM_CHAT_ID", "me"],
 		["SOMA_LANGUAGE", "繁體中文"],
 		["SOMA_AGENT_ADAPTER", "tmux"],
@@ -606,6 +614,17 @@ describe("the permission warning", () => {
 describe("SOMA_REFLECTION", () => {
 	test("SOMA_REFLECTION=0 turns it off over a config file that turns it on", () => {
 		expect(resolveConfig({ reflection: true }, { SOMA_REFLECTION: "0" }, HOME).reflection).toBe(false);
+	});
+});
+
+describe("answerPrompts", () => {
+	test("a value other than model or human in the file throws naming the field", () => {
+		const path = write(JSON.stringify({ answerPrompts: "agent" }));
+		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: answerPrompts:`);
+	});
+	test("a boolean in the file throws too: the value names who answers", () => {
+		const path = write(JSON.stringify({ answerPrompts: true }));
+		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: answerPrompts:`);
 	});
 });
 

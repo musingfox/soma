@@ -5,6 +5,7 @@ import {
 	type ForeignAction,
 	foreignKey,
 	type Judge,
+	type JudgementInput,
 	observeForeign,
 	offered,
 	parseJudgement,
@@ -48,8 +49,8 @@ function noticeContent(agent: ForeignAgent, { kind, msg }: Blocked, full = false
 }
 
 /** A blocked prompt the human can answer from soma: one with a fingerprint and options read, other than auth. */
-type Answerable = Blocked & { readonly kind: Exclude<Blocked["kind"], "auth">; readonly fingerprint: string };
-const answerable = (status: Blocked): status is Answerable =>
+export type Answerable = Blocked & { readonly kind: Exclude<Blocked["kind"], "auth">; readonly fingerprint: string };
+export const answerable = (status: Blocked): status is Answerable =>
 	status.kind !== "auth" && status.fingerprint !== undefined && (status.options?.length ?? 0) > 0;
 
 /** What the prompt asks, in one line: its screen text without the option lines, which the buttons offer. */
@@ -63,10 +64,13 @@ function asks({ msg = "", options = [] }: Blocked): string {
 	return text.length > ASKS_LIMIT ? `${text.slice(0, ASKS_LIMIT)}…` : text;
 }
 
-/** The decision item's text: where the agent is and what it waits on, then the recommended option and why. */
-function itemContent(agent: ForeignAgent, status: Answerable, recommendation: Recommendation | undefined): string {
+/**
+ * A decision item's text: where the agent is, as `where` names it, and what it waits on, then the recommended option
+ * and why.
+ */
+export function itemContent(where: string, status: Answerable, recommendation: Recommendation | undefined): string {
 	const asked = asks(status);
-	const head = `要你決定：${where(agent)}在等你${WAITS_ON[status.kind]}${asked === "" ? "" : `：「${asked}」`}。`;
+	const head = `要你決定：${where}在等你${WAITS_ON[status.kind]}${asked === "" ? "" : `：「${asked}」`}。`;
 	const chosen = status.options?.find((option) => option.id === recommendation?.option);
 	return chosen === undefined || recommendation === undefined
 		? `${head}\n${NO_RECOMMENDATION}`
@@ -74,7 +78,7 @@ function itemContent(agent: ForeignAgent, status: Answerable, recommendation: Re
 }
 
 /** A decision item's full material for the summary: its text, the whole screen and the last reply the judgement read. */
-function itemDetail(content: string, { msg }: Blocked, lastReply?: string): string {
+export function itemDetail(content: string, { msg }: Blocked, lastReply?: string): string {
 	const screen = msg ? `\n\n畫面全文：\n${screenBlock(msg)}` : "";
 	const reply = lastReply?.trim() ? `\n\n它上一輪的回覆：\n${lastReply.trim()}` : "";
 	return `${content}${screen}${reply}`;
@@ -89,6 +93,44 @@ function itemChoices(agent: ForeignAgent, status: Answerable, recommendation: Re
 	};
 }
 
+const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
+
+/** What a judgement gave: the model's recommendation, if any, and the agent's last reply it read, if it got that far. */
+export type Judged = { readonly recommendation?: Recommendation; readonly lastReply?: string };
+
+/**
+ * The model's recommendation on `status`, or none when the judgement failed, timed out after `judgeMs`, was aborted by
+ * `signal` or said anything else; `read` gives the agent's last reply, which `inputOf` puts in what the judge reads, and
+ * counts against the same bound. A judgement that gave nothing is told to `log` under `name`, unless it was aborted.
+ */
+export async function judgePrompt(
+	{ judge, judgeMs, log }: { judge: Judge; judgeMs: number; log: (message: string) => void },
+	name: string,
+	status: Answerable,
+	read: () => Promise<string | undefined>,
+	inputOf: (lastReply: string | undefined) => JudgementInput,
+	signal: AbortSignal,
+): Promise<Judged> {
+	let lastReply: string | undefined;
+	const bound = AbortSignal.any([signal, AbortSignal.timeout(judgeMs)]);
+	const gaveUp = new Promise<never>((_, reject) =>
+		bound.addEventListener("abort", () => reject(bound.reason), { once: true }),
+	);
+	const judged = (async () => {
+		lastReply = await read().catch(() => undefined);
+		return judge(inputOf(lastReply), bound);
+	})();
+	try {
+		const text = await Promise.race([judged, gaveUp]);
+		const recommendation = parseJudgement(text, status.options ?? []);
+		if (recommendation === undefined) log(`${name}: no recommendation in ${JSON.stringify(text.slice(0, 300))}`);
+		return { ...(recommendation && { recommendation }), ...(lastReply !== undefined && { lastReply }) };
+	} catch (error) {
+		if (!signal.aborted) log(`${name}: ${bound.aborted ? `timed out after ${judgeMs} ms` : messageOf(error)}`);
+		return lastReply === undefined ? {} : { lastReply };
+	}
+}
+
 export interface ForeignBridgeOptions {
 	/** The model's judgement of a decision item's prompt; see `modelJudge`. */
 	readonly judge: Judge;
@@ -96,8 +138,6 @@ export interface ForeignBridgeOptions {
 	/** Where a judgement that gave nothing is told, once per judgement. */
 	readonly log?: (message: string) => void;
 }
-
-const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
 /**
  * Host-side rule over foreign agents' statuses (ARCHITECTURE.md "Foreign agents"), outside the model loop. A blocked
@@ -142,48 +182,26 @@ export function foreignBridge(
 		return result;
 	}
 
-	/**
-	 * The model's recommendation, or none when the judgement failed, timed out, was aborted or said anything else, and
-	 * the agent's last reply it read, if it got that far.
-	 */
-	async function recommend(
-		agent: ForeignAgent,
-		status: Answerable,
-		signal: AbortSignal,
-	): Promise<{ recommendation?: Recommendation; lastReply?: string }> {
-		let lastReply: string | undefined;
-		const bound = AbortSignal.any([signal, AbortSignal.timeout(judgeMs)]);
-		const gaveUp = new Promise<never>((_, reject) =>
-			bound.addEventListener("abort", () => reject(bound.reason), { once: true }),
+	const recommend = (agent: ForeignAgent, status: Answerable, signal: AbortSignal) =>
+		judgePrompt(
+			{ judge, judgeMs, log },
+			agent.id,
+			status,
+			async () => (await agents.readForeignResult(agent.id))?.text,
+			(lastReply) => ({
+				where: where(agent),
+				...(agent.cwd !== undefined && { cwd: agent.cwd }),
+				kind: status.kind,
+				screen: status.msg ?? "",
+				options: status.options ?? [],
+				...(lastReply !== undefined && { lastReply }),
+			}),
+			signal,
 		);
-		const judged = (async () => {
-			lastReply = (await agents.readForeignResult(agent.id).catch(() => undefined))?.text;
-			return judge(
-				{
-					where: where(agent),
-					...(agent.cwd !== undefined && { cwd: agent.cwd }),
-					kind: status.kind,
-					screen: status.msg ?? "",
-					options: status.options ?? [],
-					...(lastReply !== undefined && { lastReply }),
-				},
-				bound,
-			);
-		})();
-		try {
-			const text = await Promise.race([judged, gaveUp]);
-			const recommendation = parseJudgement(text, status.options ?? []);
-			if (recommendation === undefined) log(`${agent.id}: no recommendation in ${JSON.stringify(text.slice(0, 300))}`);
-			return { ...(recommendation && { recommendation }), ...(lastReply !== undefined && { lastReply }) };
-		} catch (error) {
-			if (!signal.aborted) log(`${agent.id}: ${bound.aborted ? `timed out after ${judgeMs} ms` : messageOf(error)}`);
-			return lastReply === undefined ? {} : { lastReply };
-		}
-	}
 
 	async function apply({ agent, watched }: ForeignStatusEvent, signal: AbortSignal): Promise<void> {
 		const { status } = agent;
-		let judged: { recommendation?: Recommendation; lastReply?: string } = {};
+		let judged: Judged = {};
 		if (status.state === "blocked" && answerable(status)) {
 			const told = await serially(() =>
 				conversation.commit(async (tx) => {
@@ -229,7 +247,7 @@ export function foreignBridge(
 					return;
 				}
 				const { recommendation, lastReply } = judged;
-				const content = itemContent(agent, status, recommendation);
+				const content = itemContent(where(agent), status, recommendation);
 				await tx.appendEntry(
 					conversation.id,
 					withDetail(

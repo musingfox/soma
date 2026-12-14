@@ -23,6 +23,13 @@ function canonicalLanguage(tag: string): string | undefined {
 export const AGENT_ADAPTERS = ["rex", "acp"] as const;
 export type AgentAdapter = (typeof AGENT_ADAPTERS)[number];
 
+/**
+ * Who answers a job's blocked prompt: the root model, with `respond` or `escalate`, or the human, from a decision item
+ * whose recommendation the model only writes (ARCHITECTURE.md "Event bridge").
+ */
+export const PROMPT_ANSWERERS = ["model", "human"] as const;
+export type PromptAnswerer = (typeof PROMPT_ANSWERERS)[number];
+
 /** The interfaces whose push policy the config sets. */
 export const INTERFACES = ["telegram", "terminal", "web"] as const;
 export type Interface = (typeof INTERFACES)[number];
@@ -112,6 +119,7 @@ const FileConfig = z
 		repo: z.string().min(1),
 		reposDir: z.string().refine(isAbsolute, "Expected an absolute path"),
 		reflection: z.boolean(),
+		answerPrompts: z.enum(PROMPT_ANSWERERS),
 		dream: z.unknown(),
 		agentAdapter: z.enum(AGENT_ADAPTERS),
 		rex: z.unknown(),
@@ -183,6 +191,8 @@ export interface Config {
 	 */
 	readonly reposDir?: string;
 	readonly reflection: boolean;
+	/** Who answers a job's blocked prompt; unset, the model, as soma did before the option. */
+	readonly answerPrompts: PromptAnswerer;
 	/** Off unless the file's `dream` is an object; file only, so it costs nothing unless written there. */
 	readonly dream?: DreamConfig;
 	readonly anthropicApiKey?: string;
@@ -294,6 +304,14 @@ export function resolveConfig(file: FileConfig | undefined, env: Env, home: stri
 	const reposDir =
 		parseEnv("SOMA_REPOS_DIR", (v) => (isAbsolute(v) ? v : undefined), "an absolute path") ?? file?.reposDir;
 	const reflection = parseEnv("SOMA_REFLECTION", (v) => ({ 1: true, 0: false })[v], "1 or 0") ?? file?.reflection;
+	const answerPrompts =
+		parseEnv(
+			"SOMA_ANSWER_PROMPTS",
+			(v) => PROMPT_ANSWERERS.find((answerer) => answerer === v),
+			PROMPT_ANSWERERS.map((answerer) => `"${answerer}"`).join(" or "),
+		) ??
+		file?.answerPrompts ??
+		"model";
 	const anthropicApiKey = file?.anthropic?.apiKey;
 	const exaApiKey = fromEnv("EXA_API_KEY") ?? file?.exa?.apiKey;
 	const token = fromEnv("TELEGRAM_BOT_TOKEN") ?? file?.telegram?.botToken;
@@ -346,6 +364,7 @@ export function resolveConfig(file: FileConfig | undefined, env: Env, home: stri
 		// Unset, the checkout this code runs from; a release directory is not a git repo, so prod sets it.
 		repo: fromEnv("SOMA_REPO") ?? file?.repo ?? dirname(dirname(fileURLToPath(import.meta.url))),
 		reflection: reflection ?? true,
+		answerPrompts,
 		compactAt,
 		...((agentAdapter === "rex" || (agentAdapter === "acp" && namesHangar(file, fromEnv, path))) && {
 			rex: resolveRex(file, fromEnv, home, path),

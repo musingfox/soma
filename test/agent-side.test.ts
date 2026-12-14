@@ -73,7 +73,7 @@ test("main.ts builds its dispatch extension from the whole side it opened, as th
 	const main = readFileSync(join(import.meta.dirname, "../src/main.ts"), "utf8");
 
 	expect(main).toContain("const side = openAgentPort(config);");
-	expect(main).toContain("dispatchOver(side, readCard),");
+	expect(main).toContain("dispatchOver(side, readCard, config.answerPrompts),");
 	expect(main).not.toContain("dispatchExtension");
 	expect(main).toContain("handoverBridge(root, side.settling, context)");
 	expect(main.indexOf("await side.settling?.heard();")).toBeGreaterThan(main.indexOf("handoverBridge("));
@@ -86,9 +86,9 @@ test("main.ts starts in the order the reconcile needs: moves told first, then th
 	const order = [
 		"handoverBridge(root, side.settling, context).listen(",
 		"await side.settling?.heard();",
-		"await reconcileDispatches(root, agents, context, await dormant());",
+		"await reconcileDispatches(root, agents, context, await dormant(), prompted);",
 		"\nreconciled();",
-		"eventBridge(root, agents, context).listen(",
+		"eventBridge(root, agents, context, prompted).listen(",
 	].map((line) => main.indexOf(line));
 
 	expect(order).not.toContain(-1);

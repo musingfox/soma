@@ -30,6 +30,7 @@ import { deferExtension } from "./core/extensions/defer/index.ts";
 import { eventBridge, handoverBridge, reconcileDispatches } from "./core/extensions/dispatch/bridge.ts";
 import { foreignBridge } from "./core/extensions/dispatch/foreign.ts";
 import { hostDispatcher } from "./core/extensions/dispatch/host.ts";
+import { promptItems } from "./core/extensions/dispatch/item.ts";
 import { modelJudge } from "./core/extensions/dispatch/judge.ts";
 import { reclaimer, releaser } from "./core/extensions/dispatch/reclaim.ts";
 import { keepJobsFile } from "./core/extensions/dispatch/sidecar.ts";
@@ -87,6 +88,14 @@ const context = BACKGROUND_CONTEXT;
 const models = anthropicModels(anthropicAuthContext(config.anthropicApiKey));
 const side = openAgentPort(config);
 const { agents, dormant } = side;
+// The judgement of a decision item's prompt, a foreign agent's or a job's, is a direct request to the root's model,
+// outside every conversation.
+const rootModel = models.getModel("anthropic", config.model);
+const judge = modelJudge(models, rootModel, config.model);
+// Registered whatever the config says, so an item a soma left pending is told after a change of it; the bridges are
+// given it only when the human answers prompts.
+const items = promptItems(agents, judge);
+const prompted = config.answerPrompts === "human" ? items : undefined;
 // A job a deferral's rerun makes due again is reclaimed after the reconcile, which may otherwise skip it while the
 // rerun still has it `sending`, or take that reclaim's `stopping` for one a crash cut short and stop the agent twice.
 let reconciled: () => void = () => {};
@@ -137,7 +146,7 @@ const extensions = [
 	stopGuard,
 	memory,
 	schedule((id, c) => harness.abortTask(id, c)),
-	dispatchOver(side, readCard),
+	dispatchOver(side, readCard, config.answerPrompts),
 	defers.extension,
 	...(config.reflection ? [reflections.extension] : []),
 	...dreams.extensions,
@@ -156,6 +165,8 @@ const extensions = [
 	interfaces(storage, { texts, on: () => on }),
 	// After it for the same reason: added on 2026-11-18, when `interface` was already in the root's transcript.
 	tools,
+	// A task only, no tool or section.
+	items.extension,
 ];
 // The root compacts past `compactAt`, with pi-durable's own summary prompt; after a summary the prompt planner states
 // every section and tool once more, so soma writes no line of its own about what the model can do.
@@ -179,7 +190,6 @@ const policies = {
 };
 // A summary is written by a direct request to the root's model, outside every conversation, so it has no tool; its text
 // then joins the root's context as that model's own message.
-const rootModel = models.getModel("anthropic", config.model);
 const summarizer = {
 	complete: directModel(models, rootModel, config.model, SUMMARY_TOKENS),
 	model: { api: rootModel?.api ?? "anthropic-messages", provider: "anthropic", id: config.model },
@@ -213,12 +223,13 @@ const unlistenSettled =
 	side.settling &&
 	handoverBridge(root, side.settling, context).listen((error) => console.error("[soma] handover bridge:", error));
 await side.settling?.heard();
-await reconcileDispatches(root, agents, context, await dormant());
+// A job's prompt found blocked is judged by its own task, so the reconcile waits on no judgement.
+await reconcileDispatches(root, agents, context, await dormant(), prompted);
 reconciled();
-const unlisten = eventBridge(root, agents, context).listen((error) => console.error("[soma] event bridge:", error));
+const unlisten = eventBridge(root, agents, context, prompted).listen((error) =>
+	console.error("[soma] event bridge:", error),
+);
 // Its first look at the foreign agents is at once, so a prompt that appeared while soma was down is pushed now.
-// The judgement of a decision item's prompt is a direct request to the root's model, outside every conversation.
-const judge = modelJudge(models, rootModel, config.model);
 const unlistenForeign = foreignBridge(root, agents, context, { judge }).listen((error) =>
 	console.error("[soma] foreign bridge:", error),
 );

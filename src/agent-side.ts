@@ -10,12 +10,16 @@ import { dispatchExtension } from "./core/extensions/dispatch/index.ts";
 import type { AgentPort } from "./ports/agent.ts";
 import type { AgentHandover, HandoverSettling } from "./ports/handover.ts";
 
-/** The dispatch extension over a side as `openAgentPort` opened it, its handover with it: without one, every show_job answers no_hangar. */
+/**
+ * The dispatch extension over a side as `openAgentPort` opened it, its handover with it: without one, every show_job
+ * answers no_hangar. `answerPrompts` is the config's.
+ */
 export function dispatchOver(
 	{ agents, handover }: { readonly agents: AgentPort; readonly handover?: AgentHandover },
 	readCard: (repo: string, card: string) => Promise<string>,
+	answerPrompts?: Config["answerPrompts"],
 ) {
-	return dispatchExtension(agents, readCard, handover);
+	return dispatchExtension(agents, readCard, handover, answerPrompts);
 }
 
 /**

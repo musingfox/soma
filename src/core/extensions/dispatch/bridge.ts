@@ -20,7 +20,9 @@ import { dispatchSignal, reblockSignal } from "../../domain/signal.ts";
 import { noticeEntry, withDetail } from "../../notice.ts";
 import { askForJob } from "../ask/index.ts";
 import { recordFact } from "../memory/index.ts";
+import { answerable } from "./foreign.ts";
 import { commitCut, commitMove, commitRefusal, Dispatches, JOB_DONE, UndecidedPrompt } from "./index.ts";
+import { type PromptItems, tellUnreadPrompt } from "./item.ts";
 import { reclaimer, releaser } from "./reclaim.ts";
 
 export { JOB_DONE };
@@ -63,8 +65,13 @@ function wakeContent(job: Job, status: Extract<AgentState, { state: "blocked" }>
  * An idle or done agent with a deferral pending is stopped after its turn is recorded (`reclaimer`), and a hand-off's
  * job is looked at after each status recorded (`releaser`), which stops it at rest with none pending and no window; a
  * job soma stopped takes no more statuses: what its closed window reports is no news.
+ *
+ * Given `items`, the human answers prompts (config `answerPrompts: "human"`): a block the model would be woken for
+ * submits no input and creates no `UndecidedPrompt`. One with a fingerprint and options read creates, in the commit of
+ * its seq, the task that judges it and tells it as a decision item (`promptItems`), so no event waits on a judgement;
+ * one without is told as it was read, in that same commit, with the decision.
  */
-export function eventBridge(conversation: Conversation, agents: AgentPort, context: Context) {
+export function eventBridge(conversation: Conversation, agents: AgentPort, context: Context, items?: PromptItems) {
 	// One event at a time: each reads the job, acts, then commits what it saw.
 	let queue = Promise.resolve();
 	const reclaim = reclaimer(conversation, agents, context);
@@ -102,7 +109,7 @@ export function eventBridge(conversation: Conversation, agents: AgentPort, conte
 				: undefined;
 		// Each side effect precedes the commit of its seq, so a crash in between redoes it on restart:
 		// the requestId makes the second submit return the first.
-		if (action === "wake" && event.status.state === "blocked") {
+		if (action === "wake" && event.status.state === "blocked" && items === undefined) {
 			const { kind } = event.status;
 			await conversation.submit(
 				{
@@ -162,14 +169,21 @@ export function eventBridge(conversation: Conversation, agents: AgentPort, conte
 				const signal = reblockSignal(current, event.status, event.seq, Date.now());
 				if (signal !== undefined) await recordFact(tx, signal);
 			}
-			// With the seq too, so a resent event or a restart waits on the wake's round once.
-			if (wake !== undefined) {
+			// With the seq too, so a resent event or a restart waits on the wake's round once, or judges its item once.
+			if (wake !== undefined && event.status.state === "blocked") {
 				const requestId = blockedRequestId(job.agent, event.seq);
-				await tx.createTask(
-					UndecidedPrompt,
-					{ requestId, wake },
-					{ ownership: { kind: "conversation" }, conversationId: conversation.id, background: true },
-				);
+				const task = {
+					ownership: { kind: "conversation" as const },
+					conversationId: conversation.id,
+					background: true,
+				};
+				const { status } = event;
+				if (items === undefined) await tx.createTask(UndecidedPrompt, { requestId, wake }, task);
+				else if (answerable(status)) {
+					doc.jobs[index] = { ...(doc.jobs[index] as Job), heldItem: requestId };
+					const read = JSON.parse(JSON.stringify(status)) as typeof status;
+					await tx.createTask(items.task, { requestId, wake, status: read }, task);
+				} else await tellUnreadPrompt(tx, conversation.id, index, status);
 			}
 			if (action === "complete") {
 				// Told now, in the commit of its seq, so a resent event or a restart tells it once. A moved job's reply is
@@ -315,12 +329,14 @@ export function handoverBridge(conversation: Conversation, settling: HandoverSet
  * `dormant` names the agents the agent side lists with no process, since they ended with soma, and no status, so their
  * jobs keep the last one soma recorded. A job among them that was in a turn lost it: the turn is recorded over, once,
  * as one with no outcome. The human is told once of those that were not done or failed, with which had a turn cut.
+ * `items` is the event bridge's: given, a block found is a decision item whose judgement no step here waits for.
  */
 export async function reconcileDispatches(
 	conversation: Conversation,
 	agents: AgentPort,
 	context: Context,
 	dormant: readonly string[] = [],
+	items?: PromptItems,
 ) {
 	// Only jobs the listing could have seen: one dispatched while it ran is missing from it, not gone.
 	const known = await conversation.commit(async (tx) => {
@@ -334,7 +350,7 @@ export async function reconcileDispatches(
 		return new Set(doc.jobs.map((job) => job.agent));
 	}, context);
 	const listed = await agents.list();
-	const bridge = eventBridge(conversation, agents, context);
+	const bridge = eventBridge(conversation, agents, context, items);
 	for (const { name, status, seq } of listed) {
 		if (status !== undefined && seq !== undefined) await bridge.handle({ agent: name, status, seq });
 	}

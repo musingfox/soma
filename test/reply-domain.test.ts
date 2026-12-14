@@ -34,6 +34,21 @@ test("a bare number is told apart from text, so one that is no button's position
 	expect(isNumber("")).toBe(false);
 });
 
+test("full-width digits and letters, and the mark with an ASCII colon, name a button as their plain forms do", () => {
+	expect(namedOption(offered, "１")).toBe(offered[0]);
+	expect(namedOption(offered, " ３ ")).toBe(offered[2]);
+	expect(namedOption(offered, "Ｙｅｓ")).toBe(offered[0]);
+	expect(namedOption(offered, "ｙｅｓ")).toBe(offered[0]);
+	expect(namedOption(offered, "建議:Yes")).toBe(offered[0]);
+	expect(namedOption(offered, "建議: yes")).toBe(offered[0]);
+	expect(namedOption(offered, "建議：Ｙｅｓ")).toBe(offered[0]);
+	expect(namedOption([{ id: "1", label: "建議:Ｙｅｓ" }], "yes")?.id).toBe("1");
+	expect(namedOption(offered, "４")).toBeUndefined();
+	expect(isNumber("４")).toBe(true);
+	expect(isNumber("１２")).toBe(true);
+	expect(isNumber("１.")).toBe(false);
+});
+
 test("the option that says no is the first whose label starts with No, Reject, Deny or Decline as a word", () => {
 	expect(declineOf(offered)).toBe(offered[2]);
 	expect(declineOf([{ id: "1", label: "建議：No" }])?.id).toBe("1");

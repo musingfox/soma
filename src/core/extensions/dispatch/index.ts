@@ -762,8 +762,9 @@ export function dispatchExtension(
 		description:
 			"Send a foreign agent a new prompt, as if typed at its pane: only one that is idle or done. Its state is read " +
 			"again just before sending, and one that is working or blocked is refused with the reason, so the text never " +
-			"lands in the middle of a turn or answers a dialog. No notice comes when its turn ends: read its reply with " +
-			'foreign_result, or its pane with screen. sent: "unknown" means sending failed after some of the text may have ' +
+			"lands in the middle of a turn or answers a dialog. No notice comes to you when its turn ends: read its reply with " +
+			"foreign_result, or its pane with screen. A reply that asks the human something is told to them as an item they " +
+			'answer without you. sent: "unknown" means sending failed after some of the text may have ' +
 			"reached the agent; look with foreign_agents and screen before sending again.",
 		parameters: obj({
 			id: str({ description: "The agent's id as foreign_agents listed it" }),

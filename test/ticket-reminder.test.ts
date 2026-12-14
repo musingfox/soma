@@ -244,7 +244,7 @@ test("a job that is no ticket is refused as before: no reminder after a press or
 	expect(await run.decisions()).not.toContainEqual(expect.objectContaining({ reason: TICKET_REMINDED }));
 });
 
-test("when the model answers prompts, a ticket job's refusal by the human sends no reminder", async () => {
+test("when the model answers prompts, a ticket job's refusal by the human, a press or a reply, sends no reminder", async () => {
 	const db = await database();
 	const agents = new RexLike();
 	const run = await soma(db, agents, { answerPrompts: "model" });
@@ -257,6 +257,16 @@ test("when the model answers prompts, a ticket job's refusal by the human sends 
 	await pause(300);
 	expect(agents.responses).toEqual([{ agent: "card-a", answer: ANSWER_NO }]);
 	expect(agents.calls).toEqual(["respond card-a 3"]);
+
+	agents.emit("card-a", PERMISSION);
+	await run.settle();
+	await run.human.reply(TARGET, "不要 commit", { requestId: "web:m", entry: { kind: "chat.web" } });
+	await vi.waitFor(() =>
+		expect(agents.calls).toEqual(["respond card-a 3", "respond card-a 3", "prompt card-a 不要 commit"]),
+	);
+	await pause(300);
+	expect(agents.calls).toHaveLength(3);
+	expect(await run.decisions()).not.toContainEqual(expect.objectContaining({ reason: TICKET_REMINDED }));
 });
 
 test("a reminder a crash left waiting is sent by the next start once its jobs are caught up, once", async () => {

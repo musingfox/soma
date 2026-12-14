@@ -300,6 +300,25 @@ test("a reminder that cannot go, its agent on another prompt, is told by a notic
 	expect(run.events.filter((event) => event.type === "replied")).toEqual([]);
 });
 
+test("a reminder a crash cut off while it may have been typing is told unsure, not as unsent, and not sent again", async () => {
+	const { db, agents, run } = await blocked();
+	agents.hangPrompt = true;
+	await run.human.respond("card-a", ANSWER_NO);
+	await vi.waitFor(() => expect(agents.calls).toEqual(["respond card-a 3", `prompt card-a ${TICKET_REMINDER}`]));
+	await run.crash();
+
+	agents.hangPrompt = false;
+	const again = await soma(db, agents);
+	agents.emit("card-a", { state: "idle" });
+	await vi.waitFor(() =>
+		expect(again.notices()).toEqual([
+			`agent card-a（卡片 card-a）：你選了「${NO}」，但不確定依 ticket 規則提醒它只寫卡片的那段話有沒有送出，` +
+				"請到 agent 的畫面確認。",
+		]),
+	);
+	expect(agents.calls).toHaveLength(2);
+});
+
 test("main.ts gives the human port who answers prompts, so the reminder follows its setting", () => {
 	const main = readFileSync(join(import.meta.dirname, "../src/main.ts"), "utf8");
 	const port = main.slice(main.indexOf("openHumanPort(harness, root, agents, context, {"));

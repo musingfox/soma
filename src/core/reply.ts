@@ -46,7 +46,10 @@ function ticketNo(job: Job | undefined, answer: Answer): Choice | undefined {
 	return no?.id === answer.option ? no : undefined;
 }
 
-/** What the human is told when a press's reminder did not go, in a notice: its press has no message to reply to. */
+/**
+ * What the human is told when a press's reminder did not go, or may not have, in a notice: its press has no message to
+ * reply to. One that may have been typed is told unsure, so the human looks before sending the rule again.
+ */
 function unreminded(job: Pick<Job, "agent" | "card"> | undefined, card: string, outcome: ReplyOutcome): string {
 	const who = `agent ${job?.agent ?? card}（卡片 ${card}）`;
 	const declined = "declined" in outcome && outcome.declined !== undefined ? `你選了「${outcome.declined}」，` : "";
@@ -59,7 +62,9 @@ function unreminded(job: Pick<Job, "agent" | "card"> | undefined, card: string, 
 					? "但 agent 已經不在了，"
 					: outcome.refusal === "unsent"
 						? `但 agent 那邊拒收（${outcome.reason}），`
-						: "但不確定有沒有送出，請到 agent 的畫面確認；";
+						: undefined;
+	if (why === undefined)
+		return `${who}：${declined}但不確定依 ticket 規則提醒它只寫卡片的那段話有沒有送出，請到 agent 的畫面確認。`;
 	return `${who}：${declined}${why}依 ticket 規則提醒它只寫卡片的那段話沒有送出，它可能停著等指示。`;
 }
 

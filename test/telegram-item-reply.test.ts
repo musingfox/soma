@@ -117,6 +117,17 @@ class RexLike extends FakeAgentPort {
 		return outcome;
 	}
 
+	/** How many of the next listings fail, as a rex server that resets the connection. */
+	failListings = 0;
+
+	override async listForeign() {
+		if (this.failListings > 0) {
+			this.failListings -= 1;
+			throw new Error("rex: connection reset");
+		}
+		return super.listForeign();
+	}
+
 	override async promptForeign(id: string, text: string): Promise<void> {
 		await super.promptForeign(id, text);
 		this.calls.push(`promptForeign ${text}`);
@@ -381,6 +392,21 @@ test("the text waits off the update loop for as long as the agent works, and goe
 	expect(await answerTo(api, reply.message.message_id)).toMatchObject([{ text: `已選：${NO}，並送出你的回覆` }]);
 	expect(agents.busyOnce).toBe(false);
 	expect(agents.calls).toEqual(["respond card-a 3", "prompt card-a 改做別的"]);
+});
+
+test("a look at the agent that fails while the text waits is tried again, and the text still goes", async () => {
+	const { agents, api, run, item } = await blockedForeign();
+	agents.restAfterNo = undefined;
+	const reply = api.deliver("先別建檔", CHAT, item);
+	await vi.waitFor(() => expect(agents.calls).toEqual(["respondForeign 3"]));
+
+	agents.failListings = 2;
+	await vi.waitFor(() => expect(agents.failListings).toBe(0));
+	const found = agents.foreign.find(({ agent }) => agent.id === ID);
+	if (found !== undefined) found.agent = { ...found.agent, status: { state: "idle" } };
+	expect(await answerTo(api, reply.message.message_id)).toMatchObject([{ text: `已選：${NO}，並送出你的回覆` }]);
+	expect(agents.calls).toEqual(["respondForeign 3", "promptForeign 先別建檔"]);
+	expect(await run.rootInputs()).toEqual(NONE);
 });
 
 test("a stop is not held by a text waiting for its agent", async () => {

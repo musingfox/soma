@@ -187,53 +187,88 @@ export function replies({
 	// By requestId, the texts this process is delivering.
 	const delivering = new Set<string>();
 
+	/** `finish`, tried again after each failure to record it, until it is recorded or a close stops it. */
+	async function told(requestId: string, outcome: ReplyOutcome): Promise<void> {
+		for (;;) {
+			try {
+				return await finish(requestId, outcome);
+			} catch (error) {
+				if (stop.signal.aborted) return;
+				console.error(`[soma] reply ${requestId} after a no, its outcome tried again:`, error);
+				await pause();
+			}
+		}
+	}
+
 	/**
 	 * Sends the text a reply left waiting after the no once its agent takes input, however long that is, off every
 	 * caller's path. The record is `sending` while the prompt may be typing, and back to waiting after a refusal for
 	 * being busy, which typed nothing; so a restart that finds it `sending` tells the reply unsure and sends nothing, and
-	 * one that finds it waiting goes on waiting. A close stops the wait; a prompt under way is left to end on its own.
+	 * one that finds it waiting goes on waiting. A look at the record or the agent that fails, as a listing the agent side
+	 * cannot give, is a wait too: tried again until a close. A close stops the wait; a prompt under way is left to end on
+	 * its own.
 	 */
 	async function deliver(requestId: string): Promise<void> {
 		if (delivering.has(requestId)) return;
 		delivering.add(requestId);
 		try {
 			await ready;
+			// The `sending` mark this loop last set is known to have typed nothing: a busy refusal whose clearing failed.
+			let untyped = false;
 			for (;;) {
 				if (stop.signal.aborted) return;
-				const record = await read(requestId);
-				const { pending, declined = "" } = record ?? {};
-				if (pending === undefined || record?.outcome !== undefined) return;
-				if (record?.sending === true) return await finish(requestId, { sent: false, refusal: "unsure", declined });
-				const seen = await look(pending, declined);
-				if (seen === "wait") {
+				let due: { pending: Pending; declined: string; agent?: string } | undefined;
+				try {
+					const record = await read(requestId);
+					const { pending, declined = "" } = record ?? {};
+					if (pending === undefined || record?.outcome !== undefined) return;
+					if (record?.sending === true && !untyped)
+						return await told(requestId, { sent: false, refusal: "unsure", declined });
+					const seen = await look(pending, declined);
+					if (seen !== "wait" && seen !== "ready") return await told(requestId, seen);
+					if (seen === "ready") {
+						const job =
+							"card" in pending
+								? (await root.commit((tx) => replyTarget(tx, root.id, pending.card), context)).job
+								: undefined;
+						if ("card" in pending && job === undefined)
+							return await told(requestId, { sent: false, refusal: "gone", declined });
+						if (stop.signal.aborted) return;
+						await change(requestId, (each) => ({ ...each, sending: true }));
+						untyped = false;
+						due = { pending, declined, ...(job !== undefined && { agent: job.agent }) };
+					}
+				} catch (error) {
+					if (stop.signal.aborted) return;
+					console.error(`[soma] reply ${requestId} after a no, looked at again:`, error);
+				}
+				if (due === undefined) {
 					await pause();
 					continue;
 				}
-				if (seen !== "ready") return await finish(requestId, seen);
-				if (stop.signal.aborted) return;
-				await change(requestId, (each) => ({ ...each, sending: true }));
+				const { pending, declined, agent } = due;
 				try {
-					if ("card" in pending) {
-						const job = (await root.commit((tx) => replyTarget(tx, root.id, pending.card), context)).job;
-						if (job === undefined) return await finish(requestId, { sent: false, refusal: "gone", declined });
-						await agents.prompt(job.agent, pending.text);
-					} else await agents.promptForeign(pending.foreign, pending.text);
+					if (agent !== undefined) await agents.prompt(agent, pending.text);
+					else if ("foreign" in pending) await agents.promptForeign(pending.foreign, pending.text);
 				} catch (error) {
 					if (error instanceof PromptRefused && error.busy) {
-						await change(requestId, ({ sending: _not, ...rest }) => rest);
+						untyped = true;
+						await change(requestId, ({ sending: _not, ...rest }) => rest).catch((failed: unknown) =>
+							console.error(`[soma] reply ${requestId} after a no:`, failed),
+						);
 						await pause();
 						continue;
 					}
 					if (error instanceof PromptRefused)
-						return await finish(requestId, { sent: false, refusal: "unsent", reason: error.message, declined });
+						return await told(requestId, { sent: false, refusal: "unsent", reason: error.message, declined });
 					console.error("[soma] reply after a no:", error);
-					return await finish(requestId, { sent: false, refusal: "unsure", declined });
+					return await told(requestId, { sent: false, refusal: "unsure", declined });
 				}
 				if ("card" in pending)
 					await root
 						.commit((tx) => recordReply(tx, root.id, pending.card, pending.text, HUMAN_TYPED), context)
 						.catch((error: unknown) => console.error("[soma] reply decision:", error));
-				return await finish(requestId, { sent: true, declined });
+				return await told(requestId, { sent: true, declined });
 			}
 		} catch (error) {
 			if (!stop.signal.aborted) console.error(`[soma] reply ${requestId} after a no:`, error);

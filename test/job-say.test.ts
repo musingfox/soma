@@ -4,7 +4,7 @@ import { fauxProvider } from "@earendil-works/pi-ai/providers/faux";
 import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durable";
 import { afterEach, expect, test } from "vitest";
 import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";
-import { askForJob, Questions } from "../src/core/extensions/ask/index.ts";
+import { askForJob, Questions, saidQuestions } from "../src/core/extensions/ask/index.ts";
 import { Dispatches } from "../src/core/extensions/dispatch/index.ts";
 import { openHumanPort } from "../src/core/human-port.ts";
 import { PromptRefused } from "../src/ports/agent.ts";
@@ -57,7 +57,7 @@ async function setup() {
 	const said = async () => (await harness.snapshot(Questions, root.id, context))?.questions[question]?.said;
 	const press = (option: string) =>
 		human.say(question, option, { entry: { kind: "chat.terminal" }, requestId: `terminal:${option}` });
-	return { harness, root, agents, seen, question, said, press };
+	return { harness, root, agents, human, seen, question, said, press };
 }
 
 test("a press on a job's question sends the label to its agent, settles it everywhere, and starts no round", async () => {
@@ -105,4 +105,18 @@ test("a press whose prompt fails after it may have typed stays settled, so the l
 	expect(await press("2")).toEqual({ said: false, refusal: "settled", label: "A" });
 	expect(agents.prompts).toHaveLength(1);
 	expect(seen.filter((event) => event.type === "said")).toEqual([]);
+});
+
+test("a reply to a job's question settles it as answered: a later press is refused with the text, and it is offered no more", async () => {
+	const { root, agents, human, seen, question, press } = await setup();
+	const input = { entry: { kind: "chat.telegram" }, requestId: "telegram:7" };
+
+	expect(await human.reply({ question }, " 都不要，改用 C ", input)).toEqual({ sent: true });
+	expect(agents.prompts).toEqual([{ agent: "pick-agent", text: "都不要，改用 C" }]);
+	expect(seen.filter((event) => event.type === "said")).toEqual([{ type: "said", question, label: "都不要，改用 C" }]);
+	expect(await root.commit((tx) => saidQuestions(tx, root.id), context)).toEqual(new Set([question]));
+	expect(await press("1")).toEqual({ said: false, refusal: "settled", label: "都不要，改用 C" });
+	// The same reply again sends nothing and gets its first outcome.
+	expect(await human.reply({ question }, "都不要，改用 C", input)).toEqual({ sent: true });
+	expect(agents.prompts).toHaveLength(1);
 });

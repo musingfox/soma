@@ -193,6 +193,8 @@ test.each([
 	["no question", [], [job()]],
 	["soma's own question, which names no job", [{ options }], [job()]],
 	["a question already said", [{ ...listed, said: "1" }], [job()]],
+	["a question replied to", [{ ...listed, replied: "都不要" }], [job()]],
+	["a job's question that lists no options", [{ ...listed, options: [] }], [job()]],
 	["a job that no longer waits", [listed], [job({ status: { state: "working" } })]],
 	["a job gone", [listed], []],
 ])("the model is shown no question for %s", (_case, questions, jobs) => {

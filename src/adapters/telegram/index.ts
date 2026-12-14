@@ -103,6 +103,8 @@ export const ABILITIES = [
 const EMPTY_ANSWER = "（這一輪沒有文字回答）";
 // What Telegram answers a message whose entities it cannot place: https://core.telegram.org/bots/api#formatting-options
 const ENTITY_REFUSAL = /can't parse entities|can't find end tag|unsupported start tag|entity/i;
+// Telegram's refusal of an edit that would leave the buttons as they are: they already show what the edit puts there.
+const NOT_MODIFIED = /message is not modified/i;
 
 // The one reaction a message from the human carries, replaced as the round moves on; a bot without premium gets one.
 // Each is in ReactionTypeEmoji's list: https://core.telegram.org/bots/api#reactiontypeemoji
@@ -736,17 +738,34 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			if (!signal.aborted) onError(error);
 		});
 	// What an event puts in place of the buttons of each message here it settles.
+	/**
+	 * Replaces the buttons of `messageId` with one disabled button saying `text`, waiting out flood control as a send
+	 * does, and records the message settled once the edit went, or was refused as changing nothing. One that failed is
+	 * reported and not recorded, so the next start settles it again.
+	 */
+	const settleButtons = async (messageId: number, text: string) => {
+		try {
+			await patiently("editMessageReplyMarkup", {
+				chat_id: chatId,
+				message_id: messageId,
+				reply_markup: { inline_keyboard: [[{ text, disabled: {} }]] },
+			});
+		} catch (error) {
+			if (!(error instanceof Refused) || !NOT_MODIFIED.test(error.message)) {
+				if (!signal.aborted) onError(error);
+				return false;
+			}
+		}
+		await settledFor(messageId);
+		return true;
+	};
+	// A message whose edit failed takes the next event that settles it.
 	const settleShown = async (messageIds: number[], text: string) => {
 		for (const messageId of messageIds) {
 			if (pressing.has(messageId)) pressing.set(messageId, text);
 			if (settled.has(messageId)) continue;
 			settled.add(messageId);
-			await quietly("editMessageReplyMarkup", {
-				chat_id: chatId,
-				message_id: messageId,
-				reply_markup: { inline_keyboard: [[{ text, disabled: {} }]] },
-			});
-			await settledFor(messageId);
+			if (!(await settleButtons(messageId, text))) settled.delete(messageId);
 		}
 	};
 	// One at a time, so a later stage's reaction is the one that stays.
@@ -1007,12 +1026,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	type CallbackQuery = NonNullable<z.infer<typeof UpdateSchema>["callback_query"]>;
 	const settleOn = async (query: CallbackQuery, messageId: number, result: string) => {
 		await quietly("answerCallbackQuery", { callback_query_id: query.id, text: result });
-		await quietly("editMessageReplyMarkup", {
-			chat_id: chatId,
-			message_id: messageId,
-			reply_markup: { inline_keyboard: [[{ text: result, disabled: {} }]] },
-		});
-		await settledFor(messageId);
+		await settleButtons(messageId, result);
 	};
 	// A press that can be made again: its buttons stay, unless an event settled the message while it was in flight.
 	const reopen = async (query: CallbackQuery, messageId: number, text: string) => {
@@ -1102,13 +1116,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			const meanwhile = pressing.get(held);
 			pressing.delete(held);
 			if (chosen !== undefined || meanwhile !== undefined) {
-				const shows = chosen === undefined ? meanwhile : `已選：${chosen}`;
-				await quietly("editMessageReplyMarkup", {
-					chat_id: chatId,
-					message_id: held,
-					reply_markup: { inline_keyboard: [[{ text: shows, disabled: {} }]] },
-				});
-				await settledFor(held);
+				await settleButtons(held, chosen === undefined ? (meanwhile ?? "") : `已選：${chosen}`);
 			} else settled.delete(held);
 		}
 		// The text waits for its agent off this loop; its outcome comes as a `replied` event, told then.

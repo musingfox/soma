@@ -504,3 +504,68 @@ test("an item message recorded before settles were kept is left as it shows at t
 	expect(api.calls).toEqual([]);
 	expect((await again.recorded()).map(({ settled }) => settled)).toEqual([undefined]);
 });
+
+describe("a Telegram edit that settles an item", () => {
+	const kind = KINDS[0] as Kind;
+	const attempts = (api: FakeBotApi) => api.methods.filter((method) => method === "editMessageReplyMarkup").length;
+
+	test("refused stays unsettled, and the next start settles it", async () => {
+		const { db, agents, api, apiBase, run, messageId } = await told(kind);
+		api.failing.add("editMessageReplyMarkup");
+		kind.moveOn(agents);
+		await run.settle();
+		await vi.waitFor(() => expect(attempts(api)).toBe(1));
+		await pause();
+		expect((await run.recorded()).map(({ settled }) => settled)).toEqual([false]);
+		await run.stop();
+
+		api.failing.delete("editMessageReplyMarkup");
+		const again = await soma(db, agents, apiBase);
+		await vi.waitFor(() => expect(buttonsOf(api, messageId)).toEqual(chosen(ELSEWHERE)));
+		await vi.waitFor(async () => expect((await again.recorded()).map(({ settled }) => settled)).toEqual([true]));
+	});
+
+	test("refused is made again at the next change of the items waiting", async () => {
+		const { agents, api, run, messageId } = await told(kind);
+		api.failing.add("editMessageReplyMarkup");
+		kind.moveOn(agents);
+		await run.settle();
+		await vi.waitFor(() => expect(attempts(api)).toBe(1));
+		await pause();
+		api.failing.delete("editMessageReplyMarkup");
+		(KINDS[1] as Kind).tell(agents, run.settle);
+		await run.settle();
+		await vi.waitFor(() => expect(buttonsOf(api, messageId)).toEqual(chosen(ELSEWHERE)));
+		await vi.waitFor(async () => expect((await run.recorded())[0]?.settled).toBe(true));
+	});
+
+	test("held off by flood control goes once the wait is over", async () => {
+		const { agents, api, run, messageId } = await told(kind);
+		api.flooding.set("editMessageReplyMarkup", [1]);
+		kind.moveOn(agents);
+		await run.settle();
+		await vi.waitFor(() => expect(buttonsOf(api, messageId)).toEqual(chosen(ELSEWHERE)), { timeout: 3000 });
+		expect(attempts(api)).toBe(2);
+		await vi.waitFor(async () => expect((await run.recorded()).map(({ settled }) => settled)).toEqual([true]));
+	});
+
+	test("refused as changing nothing counts as settled", async () => {
+		const { agents, api, run } = await told(kind);
+		const unchanged = { ok: false, error_code: 400, description: "Bad Request: message is not modified" };
+		api.answering.set("editMessageReplyMarkup", [unchanged]);
+		kind.moveOn(agents);
+		await run.settle();
+		await vi.waitFor(() => expect(attempts(api)).toBe(1));
+		await vi.waitFor(async () => expect((await run.recorded()).map(({ settled }) => settled)).toEqual([true]));
+	});
+
+	test("after a press, refused, leaves the message unsettled", async () => {
+		const { agents, api, run, data } = await told(kind);
+		api.failing.add("editMessageReplyMarkup");
+		api.press(data, CHAT);
+		await vi.waitFor(() => expect(attempts(api)).toBe(1));
+		await pause();
+		expect(kind.sent(agents)).toBe(1);
+		expect((await run.recorded()).map(({ settled }) => settled)).toEqual([false]);
+	});
+});

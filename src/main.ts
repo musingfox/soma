@@ -92,16 +92,16 @@ const { agents, dormant } = side;
 // outside every conversation.
 const rootModel = models.getModel("anthropic", config.model);
 const judge = modelJudge(models, rootModel, config.model);
-// Registered whatever the config says, so an item a soma left pending is told after a change of it; the bridges are
-// given it only when the human answers prompts.
-const items = promptItems(agents, judge);
-const prompted = config.answerPrompts === "human" ? items : undefined;
 // A job a deferral's rerun makes due again is reclaimed after the reconcile, which may otherwise skip it while the
 // rerun still has it `sending`, or take that reclaim's `stopping` for one a crash cut short and stop the agent twice.
 let reconciled: () => void = () => {};
 const ready = new Promise<void>((resolve) => {
 	reconciled = resolve;
 });
+// Registered whatever the config says, so an item a soma left pending is told after a change of it; the bridges are
+// given it only when the human answers prompts. An item the tasks resume looks at its job only after the reconcile.
+const items = promptItems(agents, judge, { ready });
+const prompted = config.answerPrompts === "human" ? items : undefined;
 const defers = deferExtension(agents, {
 	reclaim: (agent) => ready.then(() => reclaimer(root, agents, context)(agent)),
 	release: (agent) => ready.then(() => releaser(root, agents, context)(agent)),

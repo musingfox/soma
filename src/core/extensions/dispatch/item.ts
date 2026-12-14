@@ -54,6 +54,12 @@ export interface PromptItemsOptions {
 	readonly judgeMs?: number;
 	/** Where a judgement that gave nothing is told, once per judgement. */
 	readonly log?: (message: string) => void;
+	/**
+	 * Resolves once this process's reconcile has recorded the agents' listing. An item resumed at startup looks at its job
+	 * only then: before, the job holds the status from before the restart, still blocked on a prompt the agent may have
+	 * gone past while soma was down.
+	 */
+	readonly ready?: Promise<void>;
 }
 
 /**
@@ -63,13 +69,17 @@ export interface PromptItemsOptions {
  * `judgeMs`, then in one commit with the job read, tells the human one question whose choices answer the job through
  * `HumanPort.respond`, the recommended option first and marked, and records the decision. A job past the prompt by then,
  * answered since or blocked on it again under a later seq is told nothing for it. A judgement cut by a stop commits
- * nothing, pi-durable fencing an ended invocation's commits, so the run that resumes it after a restart judges again.
- * Registered always, so an item a soma left pending is told whatever the config says now.
+ * nothing, pi-durable fencing an ended invocation's commits, so the run that resumes it after a restart judges again,
+ * once `ready` says the job holds what the agent side lists now. Registered always, so an item a soma left pending is told whatever the config says now.
  */
 export function promptItems(
 	agents: Pick<AgentPort, "readResult">,
 	judge: Judge,
-	{ judgeMs = JUDGE_MS, log = (message) => console.error(`[soma] job judgement: ${message}`) }: PromptItemsOptions = {},
+	{
+		judgeMs = JUDGE_MS,
+		log = (message) => console.error(`[soma] job judgement: ${message}`),
+		ready = Promise.resolve(),
+	}: PromptItemsOptions = {},
 ) {
 	const task = defineTask<Item, { phase: "judge" }, null>({
 		name: "soma.dispatch.item",
@@ -79,6 +89,11 @@ export function promptItems(
 			judge: async (task, runtime, context) => {
 				const item = task.input;
 				const { wake, status } = item;
+				// A stop while it waits ends the invocation, which commits nothing; the next start waits again.
+				await new Promise<void>((resolve, reject) => {
+					runtime.signal.addEventListener("abort", () => reject(runtime.signal.reason), { once: true });
+					ready.then(resolve, reject);
+				});
 				const found = (await runtime.snapshot(Dispatches, runtime.conversationId, context))?.jobs.find(
 					(each) => each.agent === wake.agent,
 				);

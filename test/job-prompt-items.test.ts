@@ -1,6 +1,8 @@
+import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { BACKGROUND_CONTEXT, type Context } from "@earendil-works/chord/context";
 import { createModels } from "@earendil-works/pi-ai/models";
 import { fauxAssistantMessage, fauxProvider } from "@earendil-works/pi-ai/providers/faux";
@@ -53,7 +55,12 @@ type Answer = (input: JudgementInput, signal: AbortSignal) => Promise<string>;
  * One core process over `db`, the human answering prompts, with card-a (and card-b) recorded working; `ticket` makes
  * card-a a ticket job. The faux root model's call count is every root round.
  */
-async function core(db: string, agents: FakeAgentPort, answer: Answer, { ticket = false, judgeMs = 5_000 } = {}) {
+async function core(
+	db: string,
+	agents: FakeAgentPort,
+	answer: Answer,
+	{ ticket = false, judgeMs = 5_000, ready }: { ticket?: boolean; judgeMs?: number; ready?: Promise<void> } = {},
+) {
 	const faux = fauxProvider();
 	faux.setResponses(Array.from({ length: 5 }, () => fauxAssistantMessage("好。")));
 	const models = createModels();
@@ -66,7 +73,7 @@ async function core(db: string, agents: FakeAgentPort, answer: Answer, { ticket 
 			judged.push(input);
 			return answer(input, signal);
 		},
-		{ judgeMs, log: (message) => logged.push(message) },
+		{ judgeMs, log: (message) => logged.push(message), ...(ready !== undefined && { ready }) },
 	);
 	const harness = await openHarness(
 		db,
@@ -384,6 +391,48 @@ test("a restart during the judgement judges again and tells the item once; the s
 	expect(items[0]?.content).toContain("建議選「No」");
 	expect(second.judged).toHaveLength(1);
 	await noRootRound(second);
+});
+
+test("an item resumed at a restart tells nothing of a prompt the agent went past while soma was down", async () => {
+	const db = await database();
+	const agents = new FakeAgentPort();
+	const slow = gated();
+	const first = await core(db, agents, slow.answer);
+	agents.emit("card-a", prompt, 31);
+	await first.handled();
+	await slow.started;
+	await stop(first);
+
+	// While soma is down the prompt is answered at the pane: the listing says working, and reads as slowly as rex's does.
+	const later = new FakeAgentPort();
+	later.emit("card-a", { state: "working" }, 32);
+	later.emit("card-b", { state: "working" }, 33);
+	const listing = later.list.bind(later);
+	later.list = async () => {
+		await delay(200);
+		return listing();
+	};
+	let reconciled = () => {};
+	const ready = new Promise<void>((resolve) => {
+		reconciled = resolve;
+	});
+	const second = await core(db, later, async () => NO, { ready });
+	await reconcileDispatches(second.root, later, context, [], second.items);
+	reconciled();
+	await second.settle();
+
+	expect(await second.notices()).toEqual([]);
+	expect(second.judged).toEqual([]);
+	expect((await second.job())?.status).toEqual({ state: "working" });
+	expect((await second.job())?.decisions).toEqual([]);
+});
+
+test("main.ts holds the items it resumes until its reconcile is done", () => {
+	const main = readFileSync(join(import.meta.dirname, "../src/main.ts"), "utf8");
+
+	expect(main).toContain("const items = promptItems(agents, judge, { ready });");
+	expect(main.indexOf("const ready = new Promise")).toBeLessThan(main.indexOf("promptItems(agents, judge, { ready })"));
+	expect(main.indexOf("\nreconciled();")).toBeGreaterThan(main.indexOf("await reconcileDispatches("));
 });
 
 test("the startup's reconcile waits on no judgement, and the live bridge after it adds no item", async () => {

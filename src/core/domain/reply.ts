@@ -2,16 +2,26 @@ import type { Choice } from "../../ports/agent.ts";
 import { RECOMMENDED } from "./foreign.ts";
 
 /** A button's label as its option has it, without the recommendation's mark `offered` puts on one. */
-const bare = (label: string) => (label.startsWith(RECOMMENDED) ? label.slice(RECOMMENDED.length) : label).trim();
+const bare = (label: string) => {
+	const trimmed = label.trim();
+	return (trimmed.startsWith(RECOMMENDED) ? trimmed.slice(RECOMMENDED.length) : trimmed).trim();
+};
+
+/** A label as a reply names it: trimmed, with or without the recommendation's mark, in any case. */
+const named = (label: string) => bare(label).toLowerCase();
+
+/** Whether a reply's text is a bare number, which can only name a button by its position. */
+export const isNumber = (text: string) => /^\d+$/.test(text.trim());
 
 /**
  * The button a reply's text names, among `options` in the order the item's message shows them: its position, 1 being
- * the top button (the recommended one, when there is one), or exactly its label without the recommendation's mark.
+ * the top button (the recommended one, when there is one), or its label, compared trimmed and in any case, with or
+ * without the recommendation's mark. A number that is no button's position names none.
  */
 export function namedOption(options: readonly Choice[], text: string): Choice | undefined {
 	const typed = text.trim();
-	if (/^[1-9]\d*$/.test(typed)) return options[Number(typed) - 1];
-	return options.find((option) => bare(option.label) === typed);
+	if (isNumber(typed)) return options[Number(typed) - 1];
+	return options.find((option) => named(option.label) === named(typed));
 }
 
 /**

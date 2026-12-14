@@ -13,7 +13,7 @@ import type {
 } from "../ports/human.ts";
 import { awaitsAnswer, HUMAN_CHOSEN, HUMAN_TYPED } from "./domain/dispatch.ts";
 import { foreignKey } from "./domain/foreign.ts";
-import { declineOf, namedOption } from "./domain/reply.ts";
+import { declineOf, isNumber, namedOption } from "./domain/reply.ts";
 import { type Asked, answered, Questions } from "./extensions/ask/index.ts";
 import { answerJob, Dispatches, recordReply, replyTarget } from "./extensions/dispatch/index.ts";
 
@@ -156,6 +156,7 @@ export function replies({ root, context, agents, emit, waitMs = REPLY_WAIT_MS, p
 			const outcome = await answerJob(agents, commit, root.id, { card, answer, reason: HUMAN_CHOSEN });
 			return outcome.sent ? { sent: true, chose: named.label } : refusalOf(outcome);
 		}
+		if (isNumber(text)) return { sent: false, refusal: "no_button", buttons: options.length };
 		const no = declineOf(options);
 		if (no === undefined) return { sent: false, refusal: "no_decline" };
 		const { job, refused } = await root.commit((tx) => replyTarget(tx, root.id, card), context);
@@ -180,6 +181,7 @@ export function replies({ root, context, agents, emit, waitMs = REPLY_WAIT_MS, p
 			const outcome = await respondForeign(key, { option: named.id, fingerprint });
 			return outcome.sent ? { sent: true, chose: named.label } : refusalOf(outcome);
 		}
+		if (isNumber(text)) return { sent: false, refusal: "no_button", buttons: options.length };
 		const no = declineOf(options);
 		if (no === undefined) return { sent: false, refusal: "no_decline" };
 		const agent = await foreignOf(key);

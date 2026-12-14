@@ -286,6 +286,23 @@ test("a reply of an option's number or its exact label to a foreign agent's item
 	expect(await run.rootInputs()).toEqual(NONE);
 });
 
+test("a label in another case or with its mark presses that button; a number that is no button's position sends nothing", async () => {
+	const { agents, api, run, item } = await blockedJob();
+
+	const wrong = api.deliver("4", CHAT, item);
+	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
+	expect(api.sent[1]).toMatchObject({ text: "未送出：這個項目只有 1 到 3 號按鈕", reply_to: wrong.message.message_id });
+	expect(agents.calls).toEqual([]);
+	// Its buttons stay, for a press or another reply.
+	expect(buttonsOf(api, item)).toBeUndefined();
+
+	api.deliver(" 建議：YES ", CHAT, item);
+	await vi.waitFor(() => expect(api.sent).toHaveLength(3));
+	expect(api.sent[2]?.text).toBe("已選：建議：Yes");
+	expect(agents.calls).toEqual(["respond card-a 1"]);
+	expect(await run.rootInputs()).toEqual(NONE);
+});
+
 test("free text in reply to a job's blocked item presses its no, then sends the text once the agent takes input", async () => {
 	const { agents, api, run, item } = await blockedJob();
 

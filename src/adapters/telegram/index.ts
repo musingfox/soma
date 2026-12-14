@@ -295,6 +295,8 @@ export function replyText(outcome: ReplyOutcome): string {
 	switch (outcome.refusal) {
 		case "not_waiting":
 			return "未送出：這個項目已經不在等回答了";
+		case "no_button":
+			return `未送出：這個項目只有${outcome.buttons === 1 ? " 1 號按鈕" : ` 1 到 ${outcome.buttons} 號按鈕`}`;
 		case "no_decline":
 			return "未送出：這個提示沒有表示「不」的選項；要選哪個，回覆按鈕的編號或文字，或到 agent 的畫面回答";
 		case "auth":

@@ -65,8 +65,9 @@ export function replyTarget(choices: Choices | undefined): ReplyTarget | undefin
 /**
  * What became of a reply to an item. `chose`: the text named one of the prompt's buttons, and it was pressed. `declined`:
  * the prompt's option that says no went first, and the text after it, when it went. `not_waiting`: the agent no longer
- * waits on the item, so nothing was sent. `no_decline`: the text named no button and the prompt has no option that says
- * no, so nothing was sent. `busy`: the agent took no input within the wait after the no. `unsent`: the agent side
+ * waits on the item, so nothing was sent. `no_button`: the text is a number that is no button's position, the item
+ * having `buttons` of them, so nothing was sent. `no_decline`: the text named no button and the prompt has no option
+ * that says no, so nothing was sent. `busy`: the agent took no input within the wait after the no. `unsent`: the agent side
  * refused the text before typing anything, for `reason`. `unsure`: sending failed after some of it may have reached
  * the agent, or a reply delivered again finds its first delivery cut short.
  */
@@ -74,6 +75,7 @@ export type ReplyOutcome =
 	| { readonly sent: true; readonly chose: string }
 	| { readonly sent: true; readonly declined?: string }
 	| { readonly sent: false; readonly refusal: "not_waiting" | "no_decline" | "auth" | "unreadable" }
+	| { readonly sent: false; readonly refusal: "no_button"; readonly buttons: number }
 	| { readonly sent: false; readonly refusal: "busy"; readonly declined: string }
 	| { readonly sent: false; readonly refusal: "unsent"; readonly reason: string; readonly declined?: string }
 	| { readonly sent: false; readonly refusal: "unsure"; readonly declined?: string };

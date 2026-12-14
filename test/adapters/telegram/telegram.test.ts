@@ -1211,12 +1211,17 @@ test("a push arrives as the core delivers it here: ringing, silently, or not at 
 });
 
 const elsewhere = chosen("已在別處處理");
+/** The items still waiting: card-a's prompts of these fingerprints, and nothing else. */
+const waitingOn = (...fingerprints: string[]) => ({
+	type: "items" as const,
+	open: { prompts: fingerprints.map((fingerprint) => ({ card: "card-a", fingerprint })), foreign: [], questions: [] },
+});
 
-test("a prompt's buttons go once its job leaves that prompt, unless a press here already settled it", async () => {
+test("a prompt's buttons go once it no longer waits, unless a press here already settled it", async () => {
 	const human = new FakeHumanPort();
 	const { api, apiBase } = await bot();
 	start(human, apiBase);
-	const blocked = { state: "blocked", kind: "permission", fingerprint: "f00d" } as const;
+	human.emit(waitingOn("f00d"));
 
 	human.emit({ type: "notice", kind: "question", class: "action", content: "要讓它執行嗎？", choices });
 	human.emit({
@@ -1228,12 +1233,11 @@ test("a prompt's buttons go once its job leaves that prompt, unless a press here
 		delivery: { "chat.telegram": "ring" },
 	});
 	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
-	human.emit({ type: "job", card: "card-a", agent: "card-a", status: blocked });
-	human.emit({ type: "job", card: "card-b", agent: "card-b", status: { state: "working" } });
+	human.emit(waitingOn("f00d"));
 	await new Promise((resolve) => setTimeout(resolve, 100));
 	expect(api.calls).toEqual([]);
 
-	human.emit({ type: "job", card: "card-a", agent: "card-a", status: { state: "working" } });
+	human.emit(waitingOn());
 	await vi.waitFor(() => expect(api.calls).toHaveLength(2));
 	// The fake numbers its messages from 1: these are the two prompts.
 	expect(api.calls.map(({ method, params }) => [method, params.message_id, params.reply_markup])).toEqual([
@@ -1241,6 +1245,7 @@ test("a prompt's buttons go once its job leaves that prompt, unless a press here
 		["editMessageReplyMarkup", 2, elsewhere],
 	]);
 
+	human.emit(waitingOn("beef"));
 	human.emit({
 		type: "notice",
 		kind: "question",
@@ -1251,9 +1256,52 @@ test("a prompt's buttons go once its job leaves that prompt, unless a press here
 	await vi.waitFor(() => expect(api.sent).toHaveLength(3));
 	api.press("1:beef:card-a", CHAT);
 	await vi.waitFor(() => expect(api.calls).toHaveLength(4));
-	human.emit({ type: "job", card: "card-a", agent: "card-a", status: { state: "idle" } });
+	human.emit(waitingOn());
 	await new Promise((resolve) => setTimeout(resolve, 100));
 	expect(api.calls).toHaveLength(4);
+
+	// One told while it no longer waits, as the core says first, is settled as soon as it is sent.
+	human.emit({
+		type: "notice",
+		kind: "question",
+		class: "action",
+		content: "第四次",
+		choices: { ...choices, fingerprint: "cafe" },
+	});
+	await vi.waitFor(() => expect(api.calls).toHaveLength(5));
+	expect(api.calls.at(-1)?.params).toMatchObject({ message_id: 4, reply_markup: elsewhere });
+});
+
+test("a job's question shown with no buttons gets a disabled one once it no longer waits; a said after shows the answer", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	start(human, apiBase);
+	const asking = { question: "q1", options: [], job: "card-a" };
+	const listing = { question: "q2", options: [{ id: "1", label: "A" }], job: "card-a" };
+	const waiting = (...questions: string[]) => ({
+		type: "items" as const,
+		open: { prompts: [], foreign: [], questions },
+	});
+	human.emit(waiting("q1", "q2"));
+	human.emit({ type: "notice", kind: "question", class: "action", content: "要用哪個 server？", choices: asking });
+	human.emit({ type: "notice", kind: "question", class: "action", content: "選？", choices: listing });
+	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
+	expect(api.sent[0]?.reply_markup).toBeUndefined();
+
+	human.emit(waiting());
+	await vi.waitFor(() => expect(api.calls).toHaveLength(2));
+	expect(api.calls.map(({ params }) => [params.message_id, params.reply_markup])).toEqual([
+		[1, elsewhere],
+		[2, elsewhere],
+	]);
+	human.emit({ type: "said", question: "q2", label: "A" });
+	await vi.waitFor(() => expect(api.calls).toHaveLength(3));
+	expect(api.calls[2]?.params).toMatchObject({ message_id: 2, reply_markup: chosen("已選：A") });
+	// Said once, it is not edited again.
+	human.emit({ type: "said", question: "q2", label: "A" });
+	human.emit(waiting());
+	await new Promise((resolve) => setTimeout(resolve, 100));
+	expect(api.calls).toHaveLength(3);
 });
 
 test("a question soma asks arrives with a button per option; a press is the human's answer and runs a round", async () => {
@@ -1718,32 +1766,31 @@ test("a job's 需要你 reply listing options arrives with their buttons; a pres
 	expect(api.drafts).toEqual([]);
 });
 
-test("a press on a job's question it no longer waits on sends nothing and says so in the chat", async () => {
+test("a job's question it no longer waits on is withdrawn from the chat, and a press on it sends nothing", async () => {
 	const { human, agents, turn, settle } = await jobCore();
 	const { api, apiBase } = await bot();
 	start(human, apiBase);
-	const refused = chosen("未送出：agent 已經不在等這個回答");
 
 	await turn(AB);
 	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
 	// Prompted some other way: the human typed into its window, and it works on that.
 	agents.emit("pick", { state: "working" });
 	await settle();
-	api.press(`ask/${questionOf(api.sent[0])}/1`, CHAT);
+	await vi.waitFor(() => expect(api.calls).toHaveLength(1));
+	expect(api.calls[0]?.params).toMatchObject({ message_id: 1, reply_markup: elsewhere });
+	// A press Telegram had already taken from the old buttons.
+	api.press(`ask/${questionOf(api.sent[0])}/1`, CHAT, 1);
 	await vi.waitFor(() => expect(api.calls).toHaveLength(2));
-	expect(api.calls.map(({ params }) => params.text ?? params.reply_markup)).toEqual([
-		"未送出：agent 已經不在等這個回答",
-		refused,
-	]);
+	expect(api.calls[1]).toMatchObject({ method: "answerCallbackQuery" });
+	expect(api.calls[1]?.params.text).toBeUndefined();
 
 	// Asked again, and the job ends before the press.
 	await turn(AB);
 	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
 	agents.emit("pick", { state: "error" });
 	await settle();
-	api.press(`ask/${questionOf(api.sent[1])}/2`, CHAT);
-	await vi.waitFor(() => expect(api.calls).toHaveLength(4));
-	expect(api.calls.at(-1)?.params.reply_markup).toEqual(refused);
+	await vi.waitFor(() => expect(api.calls).toHaveLength(3));
+	expect(api.calls[2]?.params).toMatchObject({ message_id: 2, reply_markup: elsewhere });
 	expect(agents.prompts).toEqual([]);
 });
 
@@ -2236,7 +2283,7 @@ test("a prompt too long for a rich message is split into HTML parts that each pa
 	expect(api.sent.at(-1)?.reply_markup).toBeDefined();
 	expect(api.sent.at(-1)?.text).toContain('<pre><code class="language-py">');
 
-	human.emit({ type: "job", card: "card-a", agent: "card-a", status: { state: "working" } });
+	human.emit(waitingOn());
 	await vi.waitFor(() => expect(api.calls).toHaveLength(1));
 	// The fake numbers its messages from 1, so the last part's id is the count of parts.
 	expect(api.calls[0]?.params.message_id).toBe(api.sent.length);

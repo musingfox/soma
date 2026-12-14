@@ -8,6 +8,7 @@ import {
 	reopenChoices,
 	settleChoices,
 	waiting,
+	withdrawChoices,
 } from "./choices.js";
 import { STATES } from "./fox.js";
 import { renderMarkdown } from "./markdown.js";
@@ -211,6 +212,10 @@ function fly(words) {
 const pending = new Map();
 /** The option boxes of the questions soma asked while the page was open, by question id. */
 const questions = new Map();
+/** The ids of those a job's or a foreign agent's question, which settle once their agent no longer waits on them. */
+const followed = new Set();
+/** The ids of the questions still waiting, as the core last gave them. */
+let waitingQuestions;
 /**
  * Replies to items, by id, with what shows each outcome: resent with the same id after a reconnect until the core gives
  * a final one, as the core sends each reply once and answers a resend with what became of the first.
@@ -310,7 +315,27 @@ function questionBox(question, options, replies) {
 		});
 	const box = renderChoices(options, (option) => choose(question, option), document, replies ? reply : undefined);
 	questions.set(question, box);
+	if (replies) {
+		followed.add(question);
+		if (waitingQuestions !== undefined && !waitingQuestions.includes(question)) withdrawChoices(box);
+	}
 	return box;
+}
+
+/**
+ * The items still waiting: the box of every prompt and followed question not among them closes, unless this page's
+ * press or reply on it is out.
+ */
+function itemsWaiting(items) {
+	const boxes = prompts.open(items);
+	waitingQuestions = items.questions;
+	for (const question of followed) {
+		const box = questions.get(question);
+		if (box === undefined || items.questions.includes(question) || box.dataset.state) continue;
+		withdrawChoices(box);
+		boxes.push(box);
+	}
+	closed(boxes);
 }
 
 /** The box a notice offers: its options, or only a reply line for a job's question that lists none. */
@@ -359,9 +384,9 @@ function receive(message) {
 		}
 		say("failure", message.text, { label: "失敗", quiet: !message.loud });
 		if (message.loud) ring();
-	} else if (message.type === "job") {
-		// Answered on any interface, or moved past: the prompt's buttons go.
-		closed(prompts.job(message));
+	} else if (message.type === "items") {
+		// Answered on any interface, or moved past: the item's buttons and reply line go.
+		itemsWaiting(message);
 	} else if (message.type === "responded") {
 		closed(prompts.responded(message));
 	} else if (message.type === "replied") {

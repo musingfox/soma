@@ -123,6 +123,8 @@ test("a prompt's options are one button each; a press sends one respond with the
 	expect(waiting(box)).toBe(false);
 });
 
+/** No item waits any more. */
+const NOTHING = { prompts: [], foreign: [] };
 const foreign = {
 	foreign: "block:3f2b8c1e-6d4a-4f7e-9b2a-1c5d8e7f9a0b",
 	key: "a1b2c3d4e5f6",
@@ -143,8 +145,8 @@ test("a foreign agent's prompt is buttons in the core's order; a press sends one
 	press(box, 0);
 	press(box, 1);
 	expect(sent).toEqual([{ type: "respondForeign", key: "a1b2c3d4e5f6", option: "2", fingerprint: "f1" }]);
-	// A job event names a card, never a foreign prompt; the core's answer to the press closes it.
-	expect(controller.job({ card: "fix-bug", state: "idle" })).toEqual([]);
+	// No longer waiting, a prompt pressed here is left to the core's answer to the press, which closes it.
+	expect(controller.open(NOTHING)).toEqual([]);
 	expect(controller.responded({ key: "a1b2c3d4e5f6", fingerprint: "f1", sent: true })).toEqual([box]);
 	expect(buttons(box)).toEqual([["已選：建議：No", true]]);
 });
@@ -192,27 +194,44 @@ test("the core's answer to the press closes the prompt: the label sent, or the r
 	expect(waiting(other)).toBe(true);
 });
 
-test("a job event withdraws a card's prompts once its status is no longer that blocked fingerprint", () => {
+test("the items still waiting withdraw every prompt not among them, a job's or a foreign agent's", () => {
 	const { controller } = prompts();
 	const box = controller.offer(prompt);
 	const other = controller.offer({ ...prompt, card: "other" });
-	expect(controller.job({ card: "fix-bug", state: "blocked", fingerprint: "f1" })).toEqual([]);
-	expect(controller.job({ card: "other", state: "idle" })).toEqual([other]);
+	const theirs = controller.offer(foreign);
+	const both = {
+		prompts: [{ card: "fix-bug", fingerprint: "f1" }],
+		foreign: [{ key: "a1b2c3d4e5f6", fingerprint: "f1" }],
+	};
+	expect(controller.open(both)).toEqual([other]);
 	expect(waiting(box)).toBe(true);
-	expect(controller.job({ card: "fix-bug", state: "blocked", fingerprint: "f9" })).toEqual([box]);
+	expect(waiting(theirs)).toBe(true);
+	// Another fingerprint of the same card or agent is not that prompt.
+	expect(
+		controller.open({
+			prompts: [{ card: "fix-bug", fingerprint: "f9" }],
+			foreign: [{ key: "a1b2c3d4e5f6", fingerprint: "f9" }],
+		}),
+	).toEqual([box, theirs]);
 	expect(buttons(box)).toEqual([[ELSEWHERE, true]]);
 	expect(buttons(other)).toEqual([[ELSEWHERE, true]]);
+	expect(buttons(theirs)).toEqual([[ELSEWHERE, true]]);
+});
 
-	// Blocked with no fingerprint read is not that prompt either.
-	const again = controller.offer({ ...prompt, fingerprint: "f3" });
-	expect(controller.job({ card: "fix-bug", state: "blocked" })).toEqual([again]);
+test("a prompt offered while it is not among the items still waiting is withdrawn at once", () => {
+	const { controller } = prompts();
+	controller.open({ prompts: [{ card: "fix-bug", fingerprint: "f1" }], foreign: [] });
+	expect(waiting(controller.offer(prompt))).toBe(true);
+	const gone = controller.offer({ ...prompt, fingerprint: "f2" });
+	expect(buttons(gone)).toEqual([[ELSEWHERE, true]]);
+	expect(buttons(controller.offer(foreign))).toEqual([[ELSEWHERE, true]]);
 });
 
 test("a prompt pressed here is left to the core's answer when the job moves on before it comes", () => {
 	const { controller } = prompts();
 	const box = controller.offer(prompt);
 	press(box, 0);
-	expect(controller.job({ card: "fix-bug", state: "working" })).toEqual([]);
+	expect(controller.open(NOTHING)).toEqual([]);
 	expect(controller.responded({ card: "fix-bug", fingerprint: "f1", sent: true })).toEqual([box]);
 	expect(buttons(box)).toEqual([["已選：Yes", true]]);
 });
@@ -315,12 +334,16 @@ test("a prompt's reply names it as the core gave it, holds every box of it, and 
 	press(second, 0);
 	expect(sent).toEqual([]);
 	expect(controller.lost()).toEqual([]);
-	expect(controller.job({ card: "fix-bug", state: "working" })).toEqual([]);
+	expect(controller.open(NOTHING)).toEqual([]);
 	expect(replies[0]?.answered({ text: "已選：No，並送出你的回覆" })).toEqual([first, second]);
 	expect(buttons(second)).toEqual([["已選：No，並送出你的回覆", true]]);
-	// Closed, the prompt is no longer held here: a job event leaves its boxes as they are, and one offered again is
-	// new, as after a press's answer.
-	expect(controller.job({ card: "fix-bug", state: "idle" })).toEqual([]);
+	// Closed, the prompt is no longer held here: the items still waiting leave its boxes as they are, and one offered
+	// again is new, as after a press's answer.
+	const both = {
+		prompts: [{ card: "fix-bug", fingerprint: "f1" }],
+		foreign: [{ key: "a1b2c3d4e5f6", fingerprint: "f1" }],
+	};
+	expect(controller.open(both)).toEqual([]);
 	expect(waiting(controller.offer(prompt))).toBe(true);
 
 	const other = controller.offer({ ...foreign, options: foreign.options.map((each) => ({ ...each, hint: "x" })) });

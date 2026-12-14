@@ -9,6 +9,7 @@ export function reopenChoices(box: HTMLElement): void;
 type Replied = { readonly text: string; readonly again?: boolean };
 export function answerReply(box: HTMLElement, message: Replied, doc?: Document): void;
 export function settleChoices(box: HTMLElement, label: string, doc?: Document): void;
+export function withdrawChoices(box: HTMLElement, doc?: Document): void;
 export function answerShown(answer: { readonly text: string; readonly asked?: boolean }): {
 	bubble: boolean;
 	ring: boolean;
@@ -31,7 +32,10 @@ export function createPrompts(
 	reply?: (target: Target, text: string, answered: (message: Replied) => HTMLElement[]) => unknown,
 ): {
 	offer(choices: Prompt & { readonly fingerprint: string; readonly options: readonly Option[] }): HTMLElement;
-	job(job: { readonly card: string; readonly state: string; readonly fingerprint?: string }): HTMLElement[];
+	open(items: {
+		readonly prompts: readonly { readonly card: string; readonly fingerprint: string }[];
+		readonly foreign: readonly { readonly key: string; readonly fingerprint: string }[];
+	}): HTMLElement[];
 	responded(
 		message: Prompt & { readonly fingerprint: string } & ({ sent: true } | { sent: false; text: string }),
 	): HTMLElement[];

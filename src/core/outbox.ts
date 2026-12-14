@@ -94,7 +94,7 @@ export function openOutbox(root: Conversation, client: string, context: Context)
 	};
 }
 
-type StoredItem = { client: string; messageIds: number[]; target: JsonValue; buttons?: number };
+type StoredItem = { client: string; messageIds: number[]; target: JsonValue; buttons?: number; settled?: true };
 
 /** The item messages of every client, oldest first, the newest `ITEMS_KEPT` of them. */
 export const ItemMessagesDoc = defineDoc<{ messages: StoredItem[] }>({
@@ -131,6 +131,26 @@ export function openItemMessages(root: Conversation, client: string, context: Co
 				return found === undefined
 					? undefined
 					: (JSON.parse(JSON.stringify({ target: found.target, buttons: found.buttons })) as ItemMessage);
+			}, context),
+		settle: (messageId) =>
+			root.commit(async (tx) => {
+				const doc = await tx.doc(ItemMessagesDoc, root.id);
+				const index = doc.messages.findLastIndex(
+					(each) => each.client === client && each.messageIds.includes(messageId),
+				);
+				const found = doc.messages[index];
+				if (found === undefined || found.settled === true) return;
+				doc.messages[index] = { ...(JSON.parse(JSON.stringify(found)) as StoredItem), settled: true };
+			}, context),
+		unsettled: () =>
+			root.commit(async (tx) => {
+				const { messages } = await tx.doc(ItemMessagesDoc, root.id);
+				return messages
+					.filter((each) => each.client === client && each.settled !== true)
+					.map(
+						({ messageIds, target, buttons }) =>
+							JSON.parse(JSON.stringify({ messageIds, target, buttons })) as ItemMessage & { messageIds: number[] },
+					);
 			}, context),
 	};
 }

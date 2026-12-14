@@ -841,7 +841,7 @@ test("the core's job event reaches every open page as the card, its state and a 
 		]);
 });
 
-test("two pages offering a prompt withdraw it on one job event; the press of one reaches respond once", async () => {
+test("two pages offering a prompt withdraw it on one items event; the press of one reaches respond once", async () => {
 	const { document } = parseHTML("<!doctype html><html><body></body></html>");
 	const { human, server } = await serve();
 	/** A page's socket driving a page's prompt controller, as page.js does. */
@@ -856,7 +856,7 @@ test("two pages offering a prompt withdraw it on one job event; the press of one
 			const message = JSON.parse(String(event.data)) as WebMessage;
 			if (message.type === "notice" && message.choices !== undefined && "card" in message.choices)
 				boxes.push(controller.offer(message.choices));
-			else if (message.type === "job") controller.job(message);
+			else if (message.type === "items") controller.open(message);
 			else if (message.type === "responded") controller.responded(message);
 		});
 		return { boxes };
@@ -877,14 +877,14 @@ test("two pages offering a prompt withdraw it on one job event; the press of one
 	expect(human.answers).toEqual([{ card: "fix-bug", answer: { option: "1", fingerprint: "f1" } }]);
 	expect(texts(b.boxes[0])).toEqual(["Yes", "No"]);
 
-	// The agent moved past the prompt: one job event withdraws it on every page.
-	human.emit({ type: "job", card: "fix-bug", agent: "fix-bug-1", status: { state: "working" } });
+	// The agent moved past the prompt: one items event withdraws it on every page.
+	human.emit({ type: "items", open: { prompts: [], foreign: [], questions: [] } });
 	await vi.waitFor(() => expect(texts(b.boxes[0])).toEqual(["已在別處處理"]));
 	expect(texts(a.boxes[0])).toEqual(["已選：Yes"]);
 	expect(human.answers).toHaveLength(1);
 });
 
-test("two pages offering a prompt answered on another interface both withdraw it on one job event", async () => {
+test("two pages offering a prompt answered on another interface both withdraw it on one items event", async () => {
 	const { document } = parseHTML("<!doctype html><html><body></body></html>");
 	const { human, server } = await serve();
 	const pages = await Promise.all(
@@ -896,20 +896,28 @@ test("two pages offering a prompt answered on another interface both withdraw it
 				const message = JSON.parse(String(event.data)) as WebMessage;
 				if (message.type === "notice" && message.choices !== undefined && "card" in message.choices)
 					boxes.push(controller.offer(message.choices));
-				else if (message.type === "job") controller.job(message);
+				else if (message.type === "items") controller.open(message);
 			});
 			return boxes;
 		}),
 	);
 	human.emit({ type: "notice", kind: "question", class: "action", content: "要讓它執行嗎？", choices: PROMPT });
 	await vi.waitFor(() => expect(pages.map((boxes) => boxes.length)).toEqual([1, 1]));
-	// Still blocked on the same prompt: nothing changes.
-	const blocked = { state: "blocked", kind: "permission", fingerprint: "f1" } as const;
-	human.emit({ type: "job", card: "fix-bug", agent: "fix-bug-1", status: blocked });
-	human.emit({ type: "job", card: "other", agent: "other-1", status: { state: "idle" } });
-	human.emit({ type: "job", card: "fix-bug", agent: "fix-bug-1", status: { ...blocked, fingerprint: "f2" } });
+	// Still waiting on the same prompt: nothing changes.
+	const waiting = (fingerprint: string) => ({
+		prompts: [{ card: "fix-bug", fingerprint }],
+		foreign: [],
+		questions: [],
+	});
+	human.emit({ type: "items", open: waiting("f1") });
+	await new Promise((resolve) => setTimeout(resolve, 100));
 	const texts = (box: HTMLElement | undefined) =>
 		[...(box?.querySelectorAll("button") ?? [])].map((each) => each.textContent);
+	expect(pages.map((boxes) => texts(boxes[0]))).toEqual([
+		["Yes", "No"],
+		["Yes", "No"],
+	]);
+	human.emit({ type: "items", open: waiting("f2") });
 	await vi.waitFor(() => expect(pages.map((boxes) => texts(boxes[0]))).toEqual([["已在別處處理"], ["已在別處處理"]]));
 });
 

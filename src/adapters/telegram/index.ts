@@ -10,7 +10,10 @@ import {
 	type HumanPort,
 	isForeignPrompt,
 	isPrompt,
+	isSaid,
+	itemOpen,
 	type NoticeKind,
+	type OpenItems,
 	type ReplyOutcome,
 	type ReplyTarget,
 	replyTarget,
@@ -127,7 +130,7 @@ const CALLBACK_DATA_LIMIT = 64;
 // The one button that replaces a settled keyboard is disabled, so it does nothing when pressed:
 // https://core.telegram.org/bots/api#inlinekeyboardbutton. Older messages carry one with the data "-" instead,
 // which names no answer, so a press on it only gets answered.
-// What replaces the buttons of a prompt answered on another interface, or by the model.
+// What replaces the buttons of an item answered on another interface, or by the model, or that its agent moved past.
 const ELSEWHERE = "已在別處處理";
 
 const ButtonSchema = z.object({ text: z.string(), callback_data: z.string().optional() }).passthrough();
@@ -412,7 +415,9 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
  * answer. A message carrying an item, a decision item, a job's 需要你 question or a foreign agent's turn end that asks,
  * is recorded in `items`, and a message
  * from that chat replying to one goes to the item's agent through `HumanPort.reply`, with no round, the chat told how
- * it went in a reply to it; a text that waits for its agent after the no is marked received, and told once the core's
+ * it went in a reply to it; once the core says the item no longer waits, its buttons are replaced by one disabled
+ * button saying so, the settle recorded in `items`, so a restart settles a message a stop left live and leaves a
+ * settled one as it is; a text that waits for its agent after the no is marked received, and told once the core's
  * `replied` event says how it went, while the polling goes on. A message Telegram delivers again keeps its requestId, so the core admits it, or sends a
  * reply on, once; the update offset only lives in memory. A round's draft offers a stop button; a press from that chat asks the
  * core to stop the round, which ends with only a 🫡 reaction. Polling that fails for `outageAlertMs` calls `alert` once,
@@ -454,9 +459,15 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	// By message, the presses still in flight and what an event settled each message with meanwhile: the event leaves
 	// the message to the press, and a press that then fails shows that instead of offering its buttons again.
 	const pressing = new Map<number, string | undefined>();
-	// By card and fingerprint, the messages here showing that prompt's buttons; lost on a restart.
-	const shown = new Map<string, { card: string; fingerprint: string; messageIds: number[] }>();
-	// By question, the messages here showing the options of a question soma asked; lost on a restart.
+	// By the message showing its buttons, or its last part when it has none, the item each message here carries while it
+	// is not settled; read back from `items` at a restart.
+	const live = new Map<number, ReplyTarget>();
+	// The items still waiting, as the core last said.
+	let waiting: OpenItems | undefined;
+	// Messages settled as answered elsewhere, which the `said` of their question shows the answer on after all.
+	const elsewhere = new Set<number>();
+	// By question, the messages here showing the options of a question, or a job's or a foreign agent's question
+	// that lists none; filled from `items` too at a restart, for those.
 	const asked = new Map<string, number[]>();
 	const now = options.now ?? Date.now;
 	const setTimer =
@@ -514,28 +525,50 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			typeof sent === "object" && sent !== null ? (sent as { message_id?: unknown }).message_id : undefined;
 		return typeof messageId === "number" ? messageId : undefined;
 	};
-	// The message that carries a prompt's keyboard, whichever way it went.
+	// The message that carries a question's keyboard, whichever way it went.
 	const keep = (prompt: Choices | undefined, sent: unknown) => {
 		const messageId = messageIdOf(sent);
-		// A foreign agent's prompt is not withdrawn once answered elsewhere: a press there is refused instead.
-		if (prompt === undefined || messageId === undefined || isForeignPrompt(prompt)) return;
-		if (!isPrompt(prompt)) {
-			asked.set(prompt.question, [...(asked.get(prompt.question) ?? []), messageId]);
-			return;
-		}
-		const key = `${prompt.card}\n${prompt.fingerprint}`;
-		const entry = shown.get(key) ?? { card: prompt.card, fingerprint: prompt.fingerprint, messageIds: [] };
-		entry.messageIds.push(messageId);
-		shown.set(key, entry);
+		if (prompt === undefined || messageId === undefined || !isSaid(prompt)) return;
+		asked.set(prompt.question, [...(asked.get(prompt.question) ?? []), messageId]);
 	};
 	const { outbox, items } = options;
+	/**
+	 * Follows the item message `messageIds` carrying `target` until it settles, by its buttons, or its last part when it
+	 * has none, which a question's `said` settles too. One whose item no longer waits is settled at once: the core says
+	 * which items wait before it sends a notice of one.
+	 */
+	const follow = async (target: ReplyTarget, messageIds: readonly number[], buttons?: number) => {
+		const shows = buttons ?? messageIds.at(-1);
+		if (shows === undefined) return;
+		live.set(shows, target);
+		const offering = "question" in target ? (asked.get(target.question) ?? []) : undefined;
+		if ("question" in target && !offering?.includes(shows)) asked.set(target.question, [...(offering ?? []), shows]);
+		if (waiting !== undefined && !itemOpen(waiting, target)) await withdraw(waiting);
+	};
 	// The item a message carries, recorded once Telegram accepted it, so a reply to any of its parts answers that item. A
 	// record that cannot be written is reported, and a reply to that message is an input.
 	const remember = async (target: ReplyTarget | undefined, messageIds: readonly number[], buttons?: number) => {
-		if (items === undefined || target === undefined || messageIds.length === 0) return;
-		await items.record(messageIds, { target, ...(buttons !== undefined && { buttons }) }).catch((error: unknown) => {
+		if (target === undefined || messageIds.length === 0) return;
+		if (items !== undefined)
+			await items.record(messageIds, { target, ...(buttons !== undefined && { buttons }) }).catch((error: unknown) => {
+				if (!signal.aborted) onError(error);
+			});
+		await follow(target, messageIds, buttons);
+	};
+	// That the message showing `messageId` is settled, so a restart leaves it as it is; one not recorded is left.
+	const settledFor = async (messageId: number) => {
+		live.delete(messageId);
+		await items?.settle(messageId).catch((error: unknown) => {
 			if (!signal.aborted) onError(error);
 		});
+	};
+	/** Settles every message here whose item is not among `now`, unless a press or a reply here on it is out. */
+	const withdraw = async (now: OpenItems) => {
+		for (const [messageId, target] of [...live]) {
+			if (itemOpen(now, target)) continue;
+			if (!settled.has(messageId)) elsewhere.add(messageId);
+			await settleShown([messageId], ELSEWHERE);
+		}
 	};
 	// Whether a write to the delivery record went; one that did not is reported.
 	const recorded = (write: Promise<void>) =>
@@ -601,6 +634,12 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		if (!signal.aborted) onError(error);
 	};
 	let sending = (async () => {
+		// The item messages a stop left unsettled, settled once the core says their items no longer wait.
+		const unsettled = await (items?.unsettled() ?? Promise.resolve([])).catch((error: unknown) => {
+			onError(error);
+			return [];
+		});
+		for (const { target, messageIds, buttons } of unsettled) await follow(target, messageIds, buttons);
 		if (outbox === undefined) return;
 		const records = await outbox.pending().catch((error: unknown) => {
 			onError(error);
@@ -707,6 +746,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 				message_id: messageId,
 				reply_markup: { inline_keyboard: [[{ text, disabled: {} }]] },
 			});
+			await settledFor(messageId);
 		}
 	};
 	// One at a time, so a later stage's reaction is the one that stays.
@@ -888,25 +928,21 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 				if (options.voice === true && delivery === "ring") speak(event.content);
 			}
 		} else if (event.type === "said") {
-			// Pressed here or elsewhere: every message here offering that question shows the choice. Queued behind the
-			// sends, so it sees them.
+			// Pressed or replied to here or elsewhere: every message here offering that question shows the choice, one
+			// already settled as answered elsewhere included. Queued behind the sends, so it sees them.
 			const { question } = event;
 			sending = sending.then(async () => {
 				const messageIds = asked.get(question) ?? [];
 				asked.delete(question);
+				for (const messageId of messageIds) if (elsewhere.delete(messageId)) settled.delete(messageId);
 				await settleShown(messageIds, `已選：${event.label}`);
 			});
-		} else if (event.type === "job") {
-			// Answered elsewhere: the prompt is no longer on the job's screen. Queued behind the sends, so it sees them.
-			const { card, status } = event;
-			sending = sending.then(async () => {
-				for (const [key, prompt] of shown) {
-					if (prompt.card !== card) continue;
-					if (status.state === "blocked" && status.fingerprint === prompt.fingerprint) continue;
-					shown.delete(key);
-					await settleShown(prompt.messageIds, ELSEWHERE);
-				}
-			});
+		} else if (event.type === "items") {
+			// Answered elsewhere, or moved past by its agent: the item no longer waits. Queued behind the sends, so it sees
+			// them, and the record of what was shown, so it settles them after a restart too.
+			waiting = event.open;
+			const now = event.open;
+			sending = sending.then(() => withdraw(now));
 		} else if (event.type === "partial") {
 			for (const requestId of event.requestIds)
 				if (requestId.startsWith(REQUEST_PREFIX)) stream(requestId, event.content);
@@ -976,6 +1012,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			message_id: messageId,
 			reply_markup: { inline_keyboard: [[{ text: result, disabled: {} }]] },
 		});
+		await settledFor(messageId);
 	};
 	// A press that can be made again: its buttons stay, unless an event settled the message while it was in flight.
 	const reopen = async (query: CallbackQuery, messageId: number, text: string) => {
@@ -1071,6 +1108,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 					message_id: held,
 					reply_markup: { inline_keyboard: [[{ text: shows, disabled: {} }]] },
 				});
+				await settledFor(held);
 			} else settled.delete(held);
 		}
 		// The text waits for its agent off this loop; its outcome comes as a `replied` event, told then.

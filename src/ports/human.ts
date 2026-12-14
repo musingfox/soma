@@ -71,6 +71,26 @@ export function replyTarget(choices: Choices | undefined): ReplyTarget | undefin
 }
 
 /**
+ * The items an agent still waits on the human for, which an interface may still take an answer to: each job's blocked
+ * prompt by its card and fingerprint, each foreign agent's prompt told to the human by its key and fingerprint, and the
+ * questions of jobs and of foreign agents' turn ends whose agent still waits on that turn. An item an interface shows
+ * that is not among them is settled there.
+ */
+export type OpenItems = {
+	readonly prompts: readonly { readonly card: string; readonly fingerprint: string }[];
+	readonly foreign: readonly { readonly key: string; readonly fingerprint: string }[];
+	readonly questions: readonly string[];
+};
+
+/** Whether the item a reply to `target` answers is among `open`. */
+export function itemOpen(open: OpenItems, target: ReplyTarget): boolean {
+	if ("question" in target) return open.questions.includes(target.question);
+	if ("key" in target)
+		return open.foreign.some(({ key, fingerprint }) => key === target.key && fingerprint === target.fingerprint);
+	return open.prompts.some(({ card, fingerprint }) => card === target.card && fingerprint === target.fingerprint);
+}
+
+/**
  * What became of a reply to an item. `chose`: the text named one of the prompt's buttons, and it was pressed. `declined`:
  * the prompt's option that says no went first, and the text after it, when it went. `pending`: the no went, and the text
  * waits for the agent to take input; the reply's final outcome comes later, as a `replied` event. `not_waiting`: the
@@ -161,6 +181,10 @@ export type SomaEvent =
 	// A question's option was pressed on some interface: every client settles that question's options on `label`.
 	| { readonly type: "said"; readonly question: string; readonly label: string }
 	| { readonly type: "job"; readonly card: string; readonly agent: string; readonly status: AgentState }
+	// The items still waiting, whenever they change, and to a new subscriber first: every client settles an item it shows
+	// that is not among them. Emitted before the notices of the commit that changed them, so a notice's item is among
+	// the last ones emitted while it still waits.
+	| { readonly type: "items"; readonly open: OpenItems }
 	// The final outcome of the reply with this requestId, whose text waited for its agent after the no (`pending`).
 	| { readonly type: "replied"; readonly requestId: string; readonly outcome: ReplyOutcome }
 	// soma's own run: working while a round of the root conversation runs, whoever started it.

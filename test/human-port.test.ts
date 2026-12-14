@@ -20,6 +20,8 @@ import type { SomaEvent } from "../src/ports/human.ts";
 import { ringing } from "./ringing.ts";
 
 const context = BACKGROUND_CONTEXT;
+/** What a new subscriber is told first while no item waits. */
+const NO_ITEMS = { type: "items", open: { prompts: [], foreign: [], questions: [] } };
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
 	for (const close of cleanup.splice(0).reverse()) await close();
@@ -54,6 +56,7 @@ test("a submitted input shows the run working, then idle with its answer", async
 	await vi.waitFor(() => expect(seen.at(-1)).toEqual(answer));
 	expect(seen).toEqual([
 		{ type: "run", state: "idle" },
+		NO_ITEMS,
 		{ type: "run", state: "working" },
 		{ type: "run", state: "idle" },
 		answer,
@@ -83,6 +86,7 @@ test("a follow-up input that starts the next run in the commit ending the first 
 	await vi.waitFor(() => expect(seen.at(-1)).toMatchObject({ type: "answer", requestId: "terminal:2" }));
 	expect(seen).toEqual([
 		{ type: "run", state: "idle" },
+		NO_ITEMS,
 		{ type: "run", state: "working" },
 		{ type: "run", state: "idle" },
 		{ type: "answer", requestId: "terminal:1", content: "一" },
@@ -196,7 +200,7 @@ test("a job state written to the dispatch list reaches subscribers once, and new
 	]);
 	const late: SomaEvent[] = [];
 	human.subscribe((event) => late.push(event));
-	expect(late).toEqual([{ type: "run", state: "idle" }, blocked]);
+	expect(late).toEqual([{ type: "run", state: "idle" }, NO_ITEMS, blocked]);
 });
 
 test("a notice written without a class is a fault: it is logged and pushed as an action, never quietly", async () => {
@@ -624,4 +628,37 @@ describe("push target and escalation", () => {
 			["schedule:1 那一輪失敗", "outcome"],
 		]);
 	});
+});
+
+test("the items still waiting go to every client when they change, before the notices of the same commit", async () => {
+	const { root, human, seen } = await setup();
+	const choices = { card: "a", fingerprint: "f1", options: [{ id: "1", label: "Yes" }] };
+	await root.commit(async (tx) => {
+		const status = { state: "blocked", kind: "permission", fingerprint: "f1" } as const;
+		(await tx.doc(Dispatches, root.id)).jobs = [{ card: "a", agent: "a", sessionId: "s", status, decisions: [] }];
+		await tx.appendEntry(root.id, noticeEntry("question", "action", "要讓它執行嗎？", choices));
+	}, context);
+	const waiting = { type: "items", open: { prompts: [{ card: "a", fingerprint: "f1" }], foreign: [], questions: [] } };
+	await vi.waitFor(() => expect(seen.some((event) => event.type === "notice")).toBe(true));
+	const order = seen.map((event) => event.type).filter((type) => type === "items" || type === "notice");
+	expect(order).toEqual(["items", "items", "notice"]);
+	expect(seen.filter((event) => event.type === "items")).toEqual([NO_ITEMS, waiting]);
+
+	// A status that changes nothing waiting tells nothing; a new subscriber is told them first.
+	await root.commit(async (tx) => {
+		const doc = await tx.doc(Dispatches, root.id);
+		doc.jobs = [{ ...JSON.parse(JSON.stringify(doc.jobs[0])), seq: 7 }];
+	}, context);
+	const late: SomaEvent[] = [];
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	human.subscribe((event) => late.push(event));
+	expect(late.slice(0, 2)).toEqual([{ type: "run", state: "idle" }, waiting]);
+	expect(seen.filter((event) => event.type === "items")).toHaveLength(2);
+
+	await root.commit(async (tx) => {
+		(await tx.doc(Dispatches, root.id)).jobs = [
+			{ card: "a", agent: "a", sessionId: "s", status: { state: "working" }, decisions: [] },
+		];
+	}, context);
+	await vi.waitFor(() => expect(seen.at(-1)).toEqual(NO_ITEMS));
 });

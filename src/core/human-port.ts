@@ -26,25 +26,27 @@ import {
 	MESSAGE_CLASSES,
 	type MessageClass,
 	type NoticeKind,
+	type OpenItems,
 	PUSHED_ANSWERS,
 	PUSHED_FAILURES,
 	type SaidOutcome,
 	type SomaEvent,
 } from "../ports/human.ts";
-import { awaitsAnswer, HUMAN_CHOSEN } from "./domain/dispatch.ts";
+import { awaitsAnswer, HUMAN_CHOSEN, type Job } from "./domain/dispatch.ts";
 import { type ForeignTurn, foreignKey, type Told } from "./domain/foreign.ts";
 import {
 	deliveries,
 	escalates,
 	escalation,
 	holdsAny,
+	openItems,
 	type PendingPush,
 	type Policies,
 	type Presence,
 	pushTarget,
 } from "./domain/push.ts";
 import { turnSignal } from "./domain/signal.ts";
-import { Questions, saidQuestions } from "./extensions/ask/index.ts";
+import { type Asked, Questions, saidQuestions } from "./extensions/ask/index.ts";
 import { ForeignPrompts } from "./extensions/dispatch/foreign.ts";
 import { answerJob, Dispatches } from "./extensions/dispatch/index.ts";
 import { recordFact } from "./extensions/memory/index.ts";
@@ -183,8 +185,8 @@ const pushedFailure = (requestId: string, reason: string): Push => ({
 const pushedAnswer = (content: string): Push => ({ kind: "report", class: "outcome", content });
 
 /**
- * The in-process HumanPort over the root conversation. A new subscriber first gets the current run state and every
- * job, so it can show them without waiting for the next change. Only commits stored after attachment are seen, so an
+ * The in-process HumanPort over the root conversation. A new subscriber first gets the current run state, the items
+ * still waiting and every job, so it can show them without waiting for the next change. Only commits stored after attachment are seen, so an
  * answer or failure settled before it, say before a restart, is never emitted again.
  */
 export async function openHumanPort(
@@ -278,6 +280,20 @@ export async function openHumanPort(
 	}
 
 	const listeners = new Set<(event: SomaEvent) => void>();
+	// The documents the items still waiting are read from, as the commits handled so far left them, and those items.
+	const itemDocs: { jobs: readonly Job[]; told: Told; questions: Readonly<Record<string, Asked>> } = {
+		jobs: [],
+		told: {},
+		questions: {},
+	};
+	let open: OpenItems = { prompts: [], foreign: [], questions: [] };
+	/** Emits the items still waiting when they changed. */
+	const updateItems = () => {
+		const next = openItems(itemDocs.jobs, itemDocs.told, itemDocs.questions);
+		if (JSON.stringify(next) === JSON.stringify(open)) return;
+		open = next;
+		emit({ type: "items", open });
+	};
 	// Notices from before the first subscriber, such as the startup reconcile's, which nothing replays, and the outcomes
 	// of replies a restart left waiting.
 	let unheard: SomaEvent[] | undefined = [];
@@ -382,17 +398,23 @@ export async function openHumanPort(
 		const entries: EntryRecord[] = [];
 		const submissions: SubmissionRecord[] = [];
 		let began = false;
+		let itemsChanged = false;
 		for (const change of changes) {
 			if (change.type === "entry" && change.value.conversationId === root.id) entries.push(change.value);
 			else if (change.type === "submission" && change.value.conversationId === root.id) submissions.push(change.value);
-			else if (
-				change.type === "document" &&
-				change.kind === "change" &&
-				change.conversationId === root.id &&
-				change.record.kind === LiveDoc.definition.kind
-			)
-				began = setRun((change.value as LiveState).run);
+			else if (change.type === "document" && change.kind === "change" && change.conversationId === root.id) {
+				const { kind } = change.record;
+				if (kind === LiveDoc.definition.kind) began = setRun((change.value as LiveState).run);
+				else if (kind === Dispatches.definition.kind) itemDocs.jobs = (change.value as { jobs: Job[] }).jobs;
+				else if (kind === ForeignPrompts.definition.kind) itemDocs.told = (change.value as { told: Told }).told;
+				else if (kind === Questions.definition.kind)
+					itemDocs.questions = (change.value as { questions: Record<string, Asked> }).questions;
+				else continue;
+				itemsChanged ||= kind !== LiveDoc.definition.kind;
+			}
 		}
+		// Before this commit's notices, so a client that shows one knows whether its item still waits.
+		if (itemsChanged) updateItems();
 		entries.sort((a, b) => a.id - b.id);
 		const answers = new Map<EntryId, string>();
 		for (const entry of entries) {
@@ -559,6 +581,22 @@ export async function openHumanPort(
 		async (tx) => JSON.parse(JSON.stringify((await tx.doc(LiveDoc, root.id)).run ?? null)) ?? undefined,
 		context,
 	);
+	// Read after the observer attached, so a commit handled before this read is at most as new as what it reads.
+	Object.assign(
+		itemDocs,
+		await root.commit(
+			async (tx) =>
+				JSON.parse(
+					JSON.stringify({
+						jobs: (await tx.doc(Dispatches, root.id)).jobs,
+						told: (await tx.doc(ForeignPrompts, root.id)).told,
+						questions: (await tx.doc(Questions, root.id)).questions,
+					}),
+				) as typeof itemDocs,
+			context,
+		),
+	);
+	open = openItems(itemDocs.jobs, itemDocs.told, itemDocs.questions);
 
 	// Event-bridge and reconcile write job states into the dispatch list; the doc is where a change shows.
 	await root.commit((tx) => tx.doc(Dispatches, root.id), context);
@@ -760,6 +798,8 @@ export async function openHumanPort(
 		},
 		subscribe(listener) {
 			listener({ type: "run", state: run !== undefined ? "working" : "idle" });
+			// Before the held notices, so a client knows which of their items still wait.
+			listener({ type: "items", open });
 			// Held notices first, so a client that shows a prompt's buttons sees the job that may have moved past it.
 			for (const event of unheard ?? []) listener(event);
 			for (const [card, job] of jobs) listener({ type: "job", card, ...job });

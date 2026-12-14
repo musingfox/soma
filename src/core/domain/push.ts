@@ -7,8 +7,10 @@ import {
 	MESSAGE_CLASSES,
 	type MessageClass,
 	type NoticeKind,
+	type OpenItems,
 } from "../../ports/human.ts";
-import { samePrompt, type Told } from "./foreign.ts";
+import { awaitsAnswer, type Job, type JobQuestion } from "./dispatch.ts";
+import { type ForeignTurn, foreignKey, samePrompt, type Told } from "./foreign.ts";
 
 /**
  * What an interface does with one class of push: `ring` sends it now with a sound, `quiet` sends it now without one,
@@ -126,6 +128,38 @@ export function promptGone(
 		if (current === undefined || !samePrompt(foreign.told, current)) return true;
 	}
 	return false;
+}
+
+/**
+ * The items still waiting (`OpenItems`): each job blocked on a prompt with a fingerprint, each foreign agent's prompt
+ * told with one, each job's question while the job awaits an answer to its turn (`awaitsAnswer`), and each foreign
+ * agent's turn-end question not closed. A question pressed or replied to stays open until its agent moves on: the claim
+ * is undone when the answer could not be sent, and the `said` event settles it with what was said.
+ */
+export function openItems(
+	jobs: readonly Job[],
+	told: Told,
+	questions: Readonly<
+		Record<string, { readonly job?: JobQuestion; readonly foreign?: ForeignTurn; readonly closed?: true }>
+	>,
+): OpenItems {
+	const prompts = jobs.flatMap(({ card, status }) =>
+		status.state === "blocked" && status.fingerprint !== undefined ? [{ card, fingerprint: status.fingerprint }] : [],
+	);
+	const foreign = Object.entries(told).flatMap(([id, { fingerprint }]) =>
+		fingerprint === undefined ? [] : [{ key: foreignKey(id), fingerprint }],
+	);
+	const open = Object.entries(questions).flatMap(([question, { job, foreign: turn, closed }]) => {
+		if (turn !== undefined) return closed === true ? [] : [question];
+		if (job === undefined) return [];
+		return awaitsAnswer(
+			jobs.find((each) => each.card === job.card),
+			job,
+		)
+			? [question]
+			: [];
+	});
+	return { prompts, foreign, questions: open };
 }
 
 /**

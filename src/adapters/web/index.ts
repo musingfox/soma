@@ -14,6 +14,7 @@ import {
 	deliveryTo,
 	type HumanAnswerOutcome,
 	type HumanPort,
+	type OpenItems,
 	type ReplyOutcome,
 	replyTarget,
 	type SaidOutcome,
@@ -301,9 +302,13 @@ export type WebMessage =
 	  }
 	// A question's option was said, here or elsewhere; `id` names this page's press the core found already settled.
 	| { readonly type: "said"; readonly question: string; readonly label: string; readonly id?: string }
-	// A dispatched job's status changed, or is told to a page that just opened: a prompt shown for the card whose
-	// fingerprint this is not is no longer on the agent's screen. `fingerprint` is the blocked prompt's, when read.
+	// A dispatched job's status changed, or is told to a page that just opened. `fingerprint` is the blocked prompt's,
+	// when read.
 	| { readonly type: "job"; readonly card: string; readonly state: AgentState["state"]; readonly fingerprint?: string }
+	// The items still waiting, whenever they change, and first to a page that just opened: a box of an item not among
+	// them is settled, a job's or a foreign agent's prompt by its card or key and fingerprint, a job's or a foreign
+	// agent's question by its id.
+	| ({ readonly type: "items" } & OpenItems)
 	// What became of this page's press on a prompt's option: sent, or not, with the text its box shows. `refusal` is absent
 	// when the outcome is unknown. The prompt is named as the press named it: a job's by `card`, a foreign agent's by `key`.
 	| ({ readonly type: "responded"; readonly fingerprint: string; readonly sent: true } & Pressed)
@@ -333,7 +338,8 @@ export type WebMessage =
  * of an option of a question soma asked, or the press of a blocked prompt's option, which goes to `HumanPort.respond` (`respondForeign` for a foreign agent's)
  * and is answered to that page alone, or a reply to an item, which goes to `HumanPort.reply` and is answered so too;
  * answers and failures of the page's inputs, failures of rounds the core started, notices, the options said, job
- * statuses and the final outcomes of the pages' replies that waited go to every page open then. A push the core meant for another interface
+ * statuses, the items still waiting and the final outcomes of the pages' replies that waited go to every page open
+ * then. A push the core meant for another interface
  * is shown without ringing, as the terminal does. The `web:` prefix, not a set of ids sent from here, marks this
  * client's rounds, so a round the core finishes after a restart still reaches the page.
  * A page that stops answering pings is dropped and unsubscribed; closing the server drops every page at once, so a page
@@ -385,6 +391,7 @@ export async function startWeb(options: WebOptions): Promise<WebServer> {
 					};
 		}
 		if (event.type === "said") return { type: "said", question: event.question, label: event.label };
+		if (event.type === "items") return { type: "items", ...event.open };
 		// The final outcome of a page's reply whose text waited, to every page: the one that sent it may be gone.
 		if (event.type === "replied") return mine ? repliedMessage(id, event.outcome) : undefined;
 		if (event.type === "job") {

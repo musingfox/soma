@@ -126,17 +126,22 @@ test("a respond press is not resent after a reconnect, and its socket closing le
 	expect(socket().sent).toEqual([{ type: "input", id: expect.stringMatching(/^[0-9a-f]{32}$/), text: "hi" }]);
 });
 
-test("a job event that leaves the prompt's fingerprint withdraws its buttons; one on it leaves them", () => {
+const WAITING = { type: "items", prompts: [{ card: "fix-bug", fingerprint: "f1" }], foreign: [], questions: [] };
+const NOTHING = { type: "items", prompts: [], foreign: [], questions: [] };
+
+test("items that leave the prompt out withdraw its buttons and reply line; items with it leave them", () => {
 	socket().open();
 	socket().receive(NOTICE);
-	socket().receive({ type: "job", card: "fix-bug", state: "blocked", fingerprint: "f1" });
+	socket().receive(WAITING);
+	socket().receive({ type: "job", card: "fix-bug", state: "working" });
 	expect(buttons()).toEqual([
 		["Yes", false],
 		["No", false],
 		["回覆", false],
 	]);
-	socket().receive({ type: "job", card: "fix-bug", state: "working" });
+	socket().receive(NOTHING);
 	expect(buttons()).toEqual([["已在別處處理", true]]);
+	expect(replyLine()).toBeNull();
 });
 
 test("a refused press shows the refusal and takes no press again", () => {
@@ -190,7 +195,7 @@ test("a prompt's bubble takes a reply: one reply message with the item, its butt
 		["回覆", true],
 	]);
 	// The no the reply pressed moves the job on: the box waits for the reply's outcome, not `ELSEWHERE`.
-	socket().receive({ type: "job", card: "fix-bug", state: "working" });
+	socket().receive(NOTHING);
 	expect(buttons()).toHaveLength(3);
 	const { id } = socket().sent[0] as { id: string };
 	socket().receive({ type: "replied", id, text: "已選：No，你的回覆等 agent 停下來就送出", sent: true, pending: true });
@@ -358,4 +363,81 @@ test("a reply whose bubble went is told in a bubble of its own, its pending outc
 	socket().receive({ type: "replied", id, text: "已選：No，並送出你的回覆", sent: true });
 	expect(bubbleWords()).toBe("已選：No，並送出你的回覆");
 	expect(document.getElementById("bubble")?.className).toBe("bubble notice");
+});
+
+/** A job's and a foreign agent's question with options, and the items still waiting naming the questions given. */
+const QUESTIONS = [
+	{ question: "qj", options: [{ id: "1", label: "A" }], job: "fix-bug" },
+	{ question: "qf", options: [{ id: "1", label: "A" }], foreignAgent: "0123456789ab" },
+];
+const asking = (choices: (typeof QUESTIONS)[number]) => ({
+	type: "notice",
+	kind: "question",
+	text: "選？",
+	loud: true,
+	choices,
+});
+const waitingFor = (...questions: string[]) => ({ type: "items", prompts: [], foreign: [], questions });
+
+test("items that leave a job's or a foreign agent's question out settle its box; a question soma asked is left", () => {
+	socket().open();
+	socket().receive(waitingFor("qj", "qf"));
+	for (const choices of QUESTIONS) {
+		socket().receive(asking(choices));
+		socket().receive(waitingFor("qj", "qf"));
+		expect(buttons()).toEqual([
+			["A", false],
+			["回覆", false],
+		]);
+		socket().receive(waitingFor(choices.question === "qj" ? "qf" : "qj"));
+		expect(buttons()).toEqual([["已在別處處理", true]]);
+		expect(replyLine()).toBeNull();
+		// The said that comes after shows what was said, as on Telegram.
+		socket().receive({ type: "said", question: choices.question, label: "A" });
+		expect(buttons()).toEqual([["已選：A", true]]);
+		vi.advanceTimersByTime(60_000);
+	}
+	socket().receive({
+		type: "notice",
+		kind: "question",
+		text: "選？",
+		loud: true,
+		choices: { question: "qm", options: QUESTIONS[0]?.options },
+	});
+	socket().receive(waitingFor());
+	expect(buttons()).toEqual([["A", false]]);
+});
+
+test("a job's question told while it no longer waits is settled at once; one pressed here waits for its answer", () => {
+	socket().open();
+	socket().receive(waitingFor());
+	socket().receive(asking(QUESTIONS[0] as (typeof QUESTIONS)[number]));
+	expect(buttons()).toEqual([["已在別處處理", true]]);
+	vi.advanceTimersByTime(60_000);
+	socket().receive(waitingFor("qf"));
+	socket().receive(asking(QUESTIONS[1] as (typeof QUESTIONS)[number]));
+	press(0);
+	socket().receive(waitingFor());
+	expect(buttons()).toEqual([
+		["A", true],
+		["回覆", true],
+	]);
+});
+
+test("a reconnected page settles what no longer waits from the items it is told first", () => {
+	socket().open();
+	socket().receive({ ...WAITING, questions: ["qj"] });
+	socket().receive(NOTICE);
+	reconnect();
+	socket().receive({ ...NOTHING, questions: ["qj"] });
+	expect(buttons()).toEqual([["已在別處處理", true]]);
+	socket().receive(asking(QUESTIONS[0] as (typeof QUESTIONS)[number]));
+	vi.advanceTimersByTime(60_000);
+	expect(buttons()).toEqual([
+		["A", false],
+		["回覆", false],
+	]);
+	reconnect();
+	socket().receive(NOTHING);
+	expect(buttons()).toEqual([["已在別處處理", true]]);
 });

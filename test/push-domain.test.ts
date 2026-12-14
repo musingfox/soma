@@ -1,4 +1,6 @@
 import { expect, test } from "vitest";
+import type { Job } from "../src/core/domain/dispatch.ts";
+import { foreignKey } from "../src/core/domain/foreign.ts";
 import {
 	deliveries,
 	escalates,
@@ -6,6 +8,7 @@ import {
 	type HeldPush,
 	holders,
 	holdsAny,
+	openItems,
 	type PendingPush,
 	PRESETS,
 	promptGone,
@@ -295,4 +298,39 @@ test("past the total, a push is listed by its notice alone, or left for the next
 	expect(listed.length).toBeLessThan(TOTAL_LIMIT + 1_000);
 	expect(ITEM_LIMIT).toBe(4_000);
 	expect(TOTAL_LIMIT).toBe(40_000);
+});
+
+test("the items still waiting: blocked jobs' prompts, prompts told of foreign agents, and questions still awaited", () => {
+	const job = (card: string, status: Job["status"], extra: Partial<Job> = {}): Job => ({
+		card,
+		agent: card,
+		sessionId: "s",
+		status,
+		decisions: [],
+		...extra,
+	});
+	const jobs = [
+		job("blocked", { state: "blocked", kind: "permission", fingerprint: "f1" }),
+		job("unread", { state: "blocked", kind: "permission" }),
+		job("asking", { state: "idle" }, { resultId: "t1" }),
+		job("moved", { state: "working" }, { resultId: "t1" }),
+	];
+	const told = { "block:a": { fingerprint: "f2", msg: "?" }, "block:b": { msg: "no fingerprint" } };
+	const asked = (card: string) => ({ job: { card, turn: "t1", at: "2026-12-14T00:00:00Z", text: "?" } });
+	const questions = {
+		q1: asked("asking"),
+		q2: asked("moved"),
+		q3: asked("gone"),
+		q4: { foreign: { id: "block:a", reply: "r" } },
+		q5: { foreign: { id: "block:a", reply: "r0" }, closed: true as const },
+		q6: {},
+	};
+	expect(openItems(jobs, told, questions)).toEqual({
+		prompts: [{ card: "blocked", fingerprint: "f1" }],
+		foreign: [{ key: foreignKey("block:a"), fingerprint: "f2" }],
+		questions: ["q1", "q4"],
+	});
+	// A question answered stays open until its agent moves on.
+	const answered = { q1: { ...asked("asking"), said: "1" } };
+	expect(openItems(jobs, told, answered).questions).toEqual(["q1"]);
 });

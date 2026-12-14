@@ -2,6 +2,7 @@
 // is disabled at once, and the question settles on the label the core says was chosen, here or on another interface.
 // A blocked prompt's options are buttons too (`createPrompts`), answered through the core's respond and never resent.
 // An item an agent waits on, a blocked prompt or a job's question, also takes words: a reply line under its buttons.
+// An item no longer waiting, answered on another interface or moved past by its agent, is settled here too.
 
 /**
  * A box of one button per option; the first press calls `onChoose` with the option's id, and later ones do nothing.
@@ -101,8 +102,13 @@ function closeChoices(box, text, doc) {
 	box.dataset.state = "said";
 }
 
-/** What a prompt's box shows once the prompt left the agent's screen without this page's press, as Telegram says. */
+/** What an item's box shows once the item no longer waits without this page's press or reply, as Telegram says. */
 export const ELSEWHERE = "已在別處處理";
+
+/** The item of `box` no longer waits, and nothing of this page's is out on it: it closes on `ELSEWHERE`. */
+export function withdrawChoices(box, doc = document) {
+	closeChoices(box, ELSEWHERE, doc);
+}
 /** What it shows when this page's press may or may not have reached the agent; no second press is offered. */
 export const PRESS_UNKNOWN = "不確定有沒有送出：出錯了，請到 agent 的畫面確認";
 
@@ -115,9 +121,10 @@ export const PRESS_UNKNOWN = "不確定有沒有送出：出錯了，請到 agen
  * With `reply`, each box also takes words: `reply` gets the prompt as a reply's target, the text, and a function to
  * call with the core's outcome, which returns the prompt's boxes; the page resends it, since the core sends a reply once.
  * - `offer` makes the box for a notice's prompt choices.
- * - `job` closes, with `ELSEWHERE`, every box of the card whose prompt is no longer the one on screen, unless this
- *   page's press or reply on it is out: its answer says what became of it. A foreign agent's box names no card and
- *   stays.
+ * - `open` takes the items still waiting, as the core's `items` gives them, and closes, with `ELSEWHERE`, every box
+ *   of a prompt not among them, a job's or a foreign agent's, unless this page's press or reply on it is out: its
+ *   answer says what became of it. A prompt `offer` makes a box for while it is not among the last of them is closed
+ *   so at once.
  * - `responded` closes the boxes of the pressed prompt with the core's answer: the label chosen, or the refusal's text.
  * - `lost` is the socket closing: every press still out may have reached the agent, so its boxes say `PRESS_UNKNOWN`.
  */
@@ -127,7 +134,14 @@ export function createPrompts(send, doc = document, reply) {
 	 * reply is.
 	 */
 	const prompts = new Map();
+	/** The items still waiting, as the core last gave them. */
+	let waiting;
 	const keyOf = ({ card, key, fingerprint }) => JSON.stringify([card ?? null, key ?? null, fingerprint]);
+	const waits = ({ card, key, fingerprint }) =>
+		waiting === undefined ||
+		(card !== undefined
+			? waiting.prompts.some((each) => each.card === card && each.fingerprint === fingerprint)
+			: waiting.foreign.some((each) => each.key === key && each.fingerprint === fingerprint));
 	const close = (key, text) => {
 		const prompt = prompts.get(key);
 		prompts.delete(key);
@@ -138,7 +152,14 @@ export function createPrompts(send, doc = document, reply) {
 		offer(choices) {
 			const { card, fingerprint, options } = choices;
 			const key = keyOf(choices);
-			const prompt = prompts.get(key) ?? { card, fingerprint, boxes: [], pressed: undefined, replying: false };
+			const prompt = prompts.get(key) ?? {
+				card,
+				key: choices.key,
+				fingerprint,
+				boxes: [],
+				pressed: undefined,
+				replying: false,
+			};
 			prompts.set(key, prompt);
 			const press = (option) =>
 				card !== undefined
@@ -170,13 +191,14 @@ export function createPrompts(send, doc = document, reply) {
 			// A prompt already pressed or replied to here, offered again, waits for the same answer.
 			if (prompt.pressed !== undefined || prompt.replying) pressChoices(box);
 			prompt.boxes.push(box);
+			if (prompt.pressed === undefined && !prompt.replying && !waits(prompt)) close(key, ELSEWHERE);
 			return box;
 		},
-		job({ card, state, fingerprint }) {
+		open(items) {
+			waiting = items;
 			const closed = [];
 			for (const [key, prompt] of prompts) {
-				if (prompt.card !== card || prompt.pressed !== undefined || prompt.replying) continue;
-				if (state === "blocked" && fingerprint === prompt.fingerprint) continue;
+				if (prompt.pressed !== undefined || prompt.replying || waits(prompt)) continue;
 				closed.push(...close(key, ELSEWHERE));
 			}
 			return closed;

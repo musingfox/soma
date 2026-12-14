@@ -437,19 +437,31 @@ export function foreignBridge(
 	/**
 	 * Handles again each event whose handling failed and whose agent is still listed, each agent apart from the others;
 	 * its status is the last the agent side reported, as it reports again on any change. Closes the turn-end question of
-	 * each agent no longer listed. Returns the errors of those that failed once more, or of the look itself.
+	 * each agent no longer listed, and forgets the prompt told of it. Returns the errors of those that failed once more,
+	 * or of the look itself.
 	 */
 	async function retry(): Promise<unknown[]> {
-		const open = await serially(() =>
-			conversation.commit(
-				async (tx) => Object.keys((await tx.doc(ForeignPrompts, conversation.id)).asked ?? {}),
-				context,
-			),
+		const { open, told } = await serially(() =>
+			conversation.commit(async (tx) => {
+				const doc = await tx.doc(ForeignPrompts, conversation.id);
+				return { open: Object.keys(doc.asked ?? {}), told: Object.keys(doc.told) };
+			}, context),
 		);
-		if (failed.size === 0 && open.length === 0) return [];
+		if (failed.size === 0 && open.length === 0 && told.length === 0) return [];
 		const listed = new Set((await agents.listForeign()).map(({ id }) => id));
-		// An agent gone: its turn-end question is closed, and the agent, should its id come again, is seen anew.
+		// An agent gone: its turn-end question is closed, the prompt told of it forgotten, so neither waits any more, and
+		// the agent, should its id come again, is seen anew.
 		for (const id of open) if (!listed.has(id)) await closeTurn(id);
+		const gone = told.filter((id) => !listed.has(id));
+		if (gone.length > 0)
+			await serially(() =>
+				conversation.commit(async (tx) => {
+					const doc = await tx.doc(ForeignPrompts, conversation.id);
+					const kept = JSON.parse(JSON.stringify(doc.told)) as Told;
+					for (const id of gone) delete kept[id];
+					doc.told = kept;
+				}, context),
+			);
 		for (const id of seen.keys()) if (!listed.has(id)) seen.delete(id);
 		const errors: unknown[] = [];
 		await Promise.all(

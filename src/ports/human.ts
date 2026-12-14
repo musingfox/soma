@@ -194,7 +194,8 @@ export interface HumanPort {
 	submit(input: HumanInput): Promise<void>;
 	subscribe(listener: (event: SomaEvent) => void): () => void;
 	notify(content: string, kind: NoticeKind, messageClass: MessageClass): Promise<void>;
-	// The human's own choice on a blocked prompt: sent to the card's agent without a model round.
+	// The human's own choice on a blocked prompt: sent to the card's agent without a model round. When the human answers
+	// prompts, a ticket job's option that says no ends the agent's turn, and the ticket rule's reminder follows by code.
 	respond(card: string, answer: Answer): Promise<HumanAnswerOutcome>;
 	// The human's own choice on a foreign agent's blocked prompt, the agent named by its `ForeignChoices.key`: sent to
 	// it once without a model round.

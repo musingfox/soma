@@ -32,7 +32,7 @@ import {
 	type SomaEvent,
 } from "../ports/human.ts";
 import { awaitsAnswer, HUMAN_CHOSEN } from "./domain/dispatch.ts";
-import type { Told } from "./domain/foreign.ts";
+import { type ForeignTurn, foreignKey, type Told } from "./domain/foreign.ts";
 import {
 	deliveries,
 	escalates,
@@ -190,7 +190,10 @@ const pushedAnswer = (content: string): Push => ({ kind: "report", class: "outco
 export async function openHumanPort(
 	harness: Harness,
 	root: Conversation,
-	agents: Pick<AgentPort, "respond" | "prompt" | "listForeign" | "respondForeign" | "promptForeign">,
+	agents: Pick<
+		AgentPort,
+		"respond" | "prompt" | "listForeign" | "readForeignResult" | "respondForeign" | "promptForeign"
+	>,
 	context: Context,
 	push?: PushOptions,
 ): Promise<HumanPort & { close(): Promise<void> }> {
@@ -689,7 +692,7 @@ export async function openHumanPort(
 			await present(input.entry.kind);
 			// Settled in the commit that admits the input, so two presses, on one interface or two, admit one. A job's
 			// question is settled in the commit that finds the job waiting on it, before its agent is prompted.
-			const claimed = await root.commit(async (tx): Promise<SaidOutcome & { agent?: string }> => {
+			const claimed = await root.commit(async (tx): Promise<SaidOutcome & { agent?: string; turn?: ForeignTurn }> => {
 				const doc = await tx.doc(Questions, root.id);
 				// Own keys only: an id such as __proto__ or toString would otherwise find the prototype's.
 				const asked = Object.hasOwn(doc.questions, question) ? doc.questions[question] : undefined;
@@ -699,7 +702,12 @@ export async function openHumanPort(
 				if (asked.replied !== undefined) return { said: false, refusal: "settled", label: asked.replied };
 				const label = labelOf(option);
 				if (label === undefined) return { said: false, refusal: "unknown_option" };
-				const { job } = asked;
+				const { job, foreign } = asked;
+				if (foreign !== undefined) {
+					if (asked.closed === true) return { said: false, refusal: "not_waiting" };
+					doc.questions[question] = { ...JSON.parse(JSON.stringify(asked)), said: option };
+					return { said: true, label, foreignAgent: foreignKey(foreign.id), turn: JSON.parse(JSON.stringify(foreign)) };
+				}
 				if (job !== undefined) {
 					const found = (await tx.doc(Dispatches, root.id)).jobs.find((each) => each.card === job.card);
 					if (found === undefined || !awaitsAnswer(found, job)) return { said: false, refusal: "not_waiting" };
@@ -716,9 +724,13 @@ export async function openHumanPort(
 				});
 				return { said: true, label };
 			}, context);
-			const { agent, ...outcome } = claimed;
+			const { agent, turn, ...outcome } = claimed;
 			if (outcome.said && outcome.job !== undefined && agent !== undefined) {
 				const sent = await toAgents.promptJob(question, outcome.job, agent, outcome.label, HUMAN_CHOSEN);
+				if (sent !== undefined) return sent;
+			}
+			if (outcome.said && turn !== undefined) {
+				const sent = await toAgents.promptTurn(question, turn, outcome.label);
 				if (sent !== undefined) return sent;
 			}
 			if (outcome.said) emit({ type: "said", question, label: outcome.label });

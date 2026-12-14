@@ -1,6 +1,6 @@
 import type { Context } from "@earendil-works/chord/context";
 import { type Conversation, defineDoc } from "@earendil-works/pi-durable";
-import type { AgentPort, AgentState, ForeignAgent, ForeignStatusEvent } from "../../../ports/agent.ts";
+import type { AgentPort, AgentState, Choice, ForeignAgent, ForeignStatusEvent } from "../../../ports/agent.ts";
 import {
 	type ForeignAction,
 	foreignKey,
@@ -9,16 +9,24 @@ import {
 	observeForeign,
 	offered,
 	parseJudgement,
+	parseTurn,
 	type Recommendation,
 	samePrompt,
 	type Told,
+	type TurnInput,
+	type TurnJudge,
+	type TurnQuestion,
 	toldOf,
 } from "../../domain/foreign.ts";
 import { clip, screenBlock } from "../../domain/report.ts";
 import { noticeEntry, withDetail } from "../../notice.ts";
+import { askForForeign, closeForeign, Questions } from "../ask/index.ts";
 
-/** By foreign agent id, the prompt last told to the human; see `observeForeign`. */
-export const ForeignPrompts = defineDoc<{ told: Told }>({
+/**
+ * By foreign agent id, the prompt last told to the human (see `observeForeign`), and in `asked` the question its turn
+ * end asked the human, while it is open: until the agent ends another turn, works, stops on a prompt or is gone.
+ */
+export const ForeignPrompts = defineDoc<{ told: Told; asked?: Record<string, string> }>({
 	kind: "soma.foreign",
 	version: 1,
 	scope: "conversation",
@@ -95,6 +103,44 @@ function itemChoices(agent: ForeignAgent, status: Answerable, recommendation: Re
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+/** A turn-end item's text: where the agent is and what its reply asks, then the answer soma recommends and why. */
+export function turnContent(where: string, { question, answer, reason }: TurnQuestion): string {
+	return `要你回答：${where}這一輪結束時在問你：「${question}」\n建議回答：「${answer}」，理由：${reason}`;
+}
+
+/** The options of a turn-end item, numbered in the reply's order, and the order to offer them: the recommended first. */
+export function turnOptions({ answer, options }: TurnQuestion): { listed: Choice[]; offered: Choice[] } {
+	const listed = options.map((label, index) => ({ id: String(index + 1), label }));
+	const chosen = listed.find(({ label }) => label === answer);
+	return { listed, offered: offered(listed, chosen && { option: chosen.id, reason: "" }) };
+}
+
+/**
+ * Whether the reply a foreign agent ended its turn on asks the human anything, by the model's judgement bounded by
+ * `judgeMs`: what it asks, or undefined when it asks nothing, or the judgement failed, timed out, was aborted by
+ * `signal` or said anything else. One that failed or said anything else is told to `log` under `name`.
+ */
+export async function judgeTurn(
+	{ judge, judgeMs, log }: { judge: TurnJudge; judgeMs: number; log: (message: string) => void },
+	name: string,
+	input: TurnInput,
+	signal: AbortSignal,
+): Promise<TurnQuestion | undefined> {
+	const bound = AbortSignal.any([signal, AbortSignal.timeout(judgeMs)]);
+	const gaveUp = new Promise<never>((_, reject) =>
+		bound.addEventListener("abort", () => reject(bound.reason), { once: true }),
+	);
+	try {
+		const text = await Promise.race([judge(input, bound), gaveUp]);
+		const judged = parseTurn(text);
+		if (judged === undefined) log(`${name}: no judgement in ${JSON.stringify(text.slice(0, 300))}`);
+		return judged === "none" ? undefined : judged;
+	} catch (error) {
+		if (!signal.aborted) log(`${name}: ${bound.aborted ? `timed out after ${judgeMs} ms` : messageOf(error)}`);
+		return undefined;
+	}
+}
+
 /** What a judgement gave: the model's recommendation, if any, and the agent's last reply it read, if it got that far. */
 export type Judged = { readonly recommendation?: Recommendation; readonly lastReply?: string };
 
@@ -134,6 +180,8 @@ export async function judgePrompt(
 export interface ForeignBridgeOptions {
 	/** The model's judgement of a decision item's prompt; see `modelJudge`. */
 	readonly judge: Judge;
+	/** The model's judgement of a turn end, whether it asks the human; see `modelTurnJudge`. Without it, none is told. */
+	readonly turnJudge?: TurnJudge;
 	readonly judgeMs?: number;
 	/** Where a judgement that gave nothing is told, once per judgement. */
 	readonly log?: (message: string) => void;
@@ -147,8 +195,11 @@ export interface ForeignBridgeOptions {
  * is told as a decision item: what it waits on, the option the model's judgement recommends and why, and its options
  * as choices the human answers with `HumanPort.respondForeign`. The judgement runs before that commit, bounded by
  * `judgeMs`, and only recommends; one that gives nothing leaves the item without a recommendation. The root model is
- * never woken for it: soma answers no prompt for the human (decided 2026-12-13). A handling that failed is retried
- * until the agent reports again or is gone. soma never stops, prompts, defers for or resumes a foreign agent.
+ * never woken for it: soma answers no prompt for the human (decided 2026-12-13). A turn end, a reply id not seen before
+ * on an idle or done agent the human is not looking at, is judged by `turnJudge`, and when its reply asks the human
+ * anything it is told as a question they answer with `HumanPort.say` or `HumanPort.reply`, kept open in `ForeignPrompts`
+ * until the agent is past it. A handling that failed is retried until the agent reports again or is gone. soma never
+ * stops, defers for or resumes a foreign agent, and prompts one only with what the human answered.
  */
 export function foreignBridge(
 	conversation: Conversation,
@@ -156,6 +207,7 @@ export function foreignBridge(
 	context: Context,
 	{
 		judge,
+		turnJudge,
 		judgeMs = JUDGE_MS,
 		log = (message) => console.error(`[soma] foreign judgement: ${message}`),
 	}: ForeignBridgeOptions,
@@ -164,8 +216,13 @@ export function foreignBridge(
 	let commits = Promise.resolve();
 	// By agent id, its events one after another, so one agent's judgement holds up no other agent.
 	const chains = new Map<string, Promise<void>>();
-	// By agent id, the events not yet handled and their aborts: a status that is not their prompt aborts them.
-	const pending = new Map<string, Set<{ status: AgentState; abort: AbortController }>>();
+	// By agent id, the events not yet handled and their aborts: a status that is not their prompt aborts them, and on an
+	// idle or done one, another observation.
+	const pending = new Map<string, Set<{ status: AgentState; seq: number; abort: AbortController }>>();
+	// By agent id, the id of the last record its transcript was read ending on, undefined for none, since this bridge
+	// first saw it: a turn end is a new one. An agent not in it is first seen, and what it ends on is not judged, so a
+	// start tells no turn that ended before it.
+	const seen = new Map<string, string | undefined>();
 	// By agent id, the last event whose handling failed; the adapter has recorded its seq as reported, so it will not come
 	// again until something changes.
 	const failed = new Map<string, ForeignStatusEvent>();
@@ -199,7 +256,87 @@ export function foreignBridge(
 			signal,
 		);
 
-	async function apply({ agent, watched }: ForeignStatusEvent, signal: AbortSignal): Promise<void> {
+	/** Closes the turn-end question open for `id` unless it is the one of `reply`; says whether one stays open. */
+	const closeTurn = (id: string, reply?: string) =>
+		serially(() =>
+			conversation.commit(async (tx) => {
+				const doc = await tx.doc(ForeignPrompts, conversation.id);
+				const question = doc.asked?.[id];
+				if (question === undefined) return false;
+				const asked = (await tx.doc(Questions, conversation.id)).questions[question];
+				if (reply !== undefined && asked?.foreign?.reply === reply) return true;
+				await closeForeign(tx, conversation.id, question);
+				const rest = JSON.parse(JSON.stringify(doc.asked)) as Record<string, string>;
+				delete rest[id];
+				doc.asked = rest;
+				return false;
+			}, context),
+		);
+
+	/**
+	 * A turn end of the agent, when the event shows one: an idle or done agent whose transcript ends on a record not seen
+	 * before, the human not looking at its pane, and a reply that asks them anything, by `turnJudge`. Any other state
+	 * closes the question its last turn end asked; so does a new turn end.
+	 */
+	async function turned({ agent, watched }: ForeignStatusEvent, signal: AbortSignal): Promise<void> {
+		if (turnJudge === undefined) return;
+		const { status } = agent;
+		const ended = status.state === "idle" || status.state === "done";
+		const first = !seen.has(agent.id);
+		if (!ended) {
+			if (first) seen.set(agent.id, (await agents.readForeignResult(agent.id))?.id);
+			await closeTurn(agent.id);
+			return;
+		}
+		const result = await agents.readForeignResult(agent.id);
+		if (!first && seen.get(agent.id) === result?.id) return;
+		await closeTurn(agent.id, result?.id);
+		if (first || watched || result?.text === undefined || result.text.trim() === "") {
+			seen.set(agent.id, result?.id);
+			return;
+		}
+		if (signal.aborted) return;
+		const input = {
+			where: where(agent),
+			...(agent.cwd !== undefined && { cwd: agent.cwd }),
+			reply: result.text,
+		};
+		const judged = await judgeTurn({ judge: turnJudge, judgeMs, log }, agent.id, input, signal);
+		if (judged !== undefined) {
+			const turn = { id: agent.id, reply: result.id };
+			const told = await serially(() =>
+				conversation.commit(async (tx) => {
+					// The agent moved on, or the bridge stopped, while it was judged or its commit waited: nothing is told.
+					if (signal.aborted) return false;
+					const doc = await tx.doc(ForeignPrompts, conversation.id);
+					const { listed, offered: options } = turnOptions(judged);
+					const question = await askForForeign(tx, conversation.id, turn, listed);
+					doc.asked = {
+						...(JSON.parse(JSON.stringify(doc.asked ?? {})) as Record<string, string>),
+						[agent.id]: question,
+					};
+					const content = turnContent(where(agent), judged);
+					const choices = { question, options, foreignAgent: foreignKey(agent.id) };
+					const detail = `${content}\n\n它這一輪的回覆：\n${result.text?.trim()}`;
+					await tx.appendEntry(
+						conversation.id,
+						withDetail(noticeEntry("question", "action", content, choices), detail),
+					);
+					return true;
+				}, context),
+			);
+			if (!told) return;
+		}
+		if (signal.aborted) return;
+		seen.set(agent.id, result.id);
+	}
+
+	async function apply(event: ForeignStatusEvent, signal: AbortSignal): Promise<void> {
+		await prompted(event, signal);
+		await turned(event, signal);
+	}
+
+	async function prompted({ agent, watched }: ForeignStatusEvent, signal: AbortSignal): Promise<void> {
 		const { status } = agent;
 		let judged: Judged = {};
 		if (status.state === "blocked" && answerable(status)) {
@@ -268,10 +405,12 @@ export function foreignBridge(
 		pending.set(id, waiting);
 		for (const each of waiting) {
 			const same =
-				status.state === "blocked" && each.status.state === "blocked" && samePrompt(toldOf(each.status), status);
+				status.state === "blocked"
+					? each.status.state === "blocked" && samePrompt(toldOf(each.status), status)
+					: each.seq === event.seq && each.status.state === status.state;
 			if (!same) each.abort.abort();
 		}
-		const mine = { status, abort: new AbortController() };
+		const mine = { status, seq: event.seq, abort: new AbortController() };
 		if (stopped) mine.abort.abort();
 		waiting.add(mine);
 		const run = (chains.get(id) ?? Promise.resolve())
@@ -294,12 +433,21 @@ export function foreignBridge(
 
 	/**
 	 * Handles again each event whose handling failed and whose agent is still listed, each agent apart from the others;
-	 * its status is the last the agent side reported, as it reports again on any change. Returns the errors of those
-	 * that failed once more.
+	 * its status is the last the agent side reported, as it reports again on any change. Closes the turn-end question of
+	 * each agent no longer listed. Returns the errors of those that failed once more, or of the look itself.
 	 */
 	async function retry(): Promise<unknown[]> {
-		if (failed.size === 0) return [];
+		const open = await serially(() =>
+			conversation.commit(
+				async (tx) => Object.keys((await tx.doc(ForeignPrompts, conversation.id)).asked ?? {}),
+				context,
+			),
+		);
+		if (failed.size === 0 && open.length === 0) return [];
 		const listed = new Set((await agents.listForeign()).map(({ id }) => id));
+		// An agent gone: its turn-end question is closed, and the agent, should its id come again, is seen anew.
+		for (const id of open) if (!listed.has(id)) await closeTurn(id);
+		for (const id of seen.keys()) if (!listed.has(id)) seen.delete(id);
 		const errors: unknown[] = [];
 		await Promise.all(
 			[...failed].map(([id, event]) => {

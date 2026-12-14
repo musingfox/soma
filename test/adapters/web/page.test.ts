@@ -296,6 +296,20 @@ test("a job's question with options takes a reply too; one soma's model asked do
 	expect(replyLine()).not.toBeNull();
 	replyWith("都不要");
 	expect(socket().sent.at(-1)).toMatchObject({ type: "reply", target: { question: "q3" }, text: "都不要" });
+	const { id } = socket().sent.at(-1) as { id: string };
+	socket().receive({ type: "replied", id, text: "已送出你的回覆", sent: true });
+	vi.advanceTimersByTime(60_000);
+	// A foreign agent's turn end that asks takes words too.
+	socket().receive({
+		type: "notice",
+		kind: "question",
+		text: "要你回答：外部 agent w（session s）這一輪結束時在問你：「選？」",
+		loud: true,
+		choices: { question: "q4", options, foreignAgent: "0123456789ab" },
+	});
+	expect(replyLine()).not.toBeNull();
+	replyWith("都要");
+	expect(socket().sent.at(-1)).toMatchObject({ type: "reply", target: { question: "q4" }, text: "都要" });
 });
 
 test("a final outcome of a reply not shown here comes as a bubble of its own, once", () => {

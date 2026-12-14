@@ -55,6 +55,14 @@ const QUESTION: AgentState = {
 		{ id: "2", label: "SQLite" },
 	],
 };
+// What the turn-end judgement says of a reply that asks: keep or drop a migration, keeping it recommended.
+const TURN_ASKS = JSON.stringify({
+	asks: true,
+	question: "舊的 migration 要刪掉還是保留？",
+	answer: "2. 保留",
+	reason: "其他分支可能還在用。",
+	options: ["1. 刪掉", "2. 保留"],
+});
 const ID = `block:${randomUUID()}`;
 const PANE = { id: ID, session: "pm-review", label: "Window 2" };
 
@@ -104,7 +112,7 @@ async function soma(db: string, agents: RexLike, apiBase: string, ready?: Promis
 	const bridge = eventBridge(root, agents, context, items);
 	const handled: Promise<void>[] = [];
 	const unlisten = agents.onStatus((event) => handled.push(bridge.handle(event)));
-	const foreign = foreignBridge(root, agents, context, { judge });
+	const foreign = foreignBridge(root, agents, context, { judge, turnJudge: async () => TURN_ASKS });
 	const unlistenForeign = agents.onForeignStatus((event) => handled.push(foreign.handle(event)));
 	const controller = new AbortController();
 	const running = runTelegram({
@@ -200,6 +208,62 @@ async function blockedForeign(status: AgentState = PERMISSION) {
 	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
 	return { agents, api, run, item: idOf(api, 0) };
 }
+
+/** A soma with the foreign agent's turn end asking the human, its item sent to the chat as message 0. */
+async function askingForeign() {
+	const agents = new RexLike();
+	const { api, apiBase } = await bot();
+	const run = await soma(await database(), agents, apiBase);
+	agents.foreign.push({ agent: { ...PANE, status: { state: "working" } }, result: { id: "u1" } });
+	agents.emitForeign(PANE, { state: "working" }, 1);
+	await run.settle();
+	const found = agents.foreign[0];
+	if (found !== undefined) found.result = { id: "r2", text: "舊的 migration 要刪掉還是保留？\n1. 刪掉\n2. 保留" };
+	agents.emitForeign(PANE, { state: "idle" }, 2);
+	await run.settle();
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	return { agents, api, run, item: idOf(api, 0) };
+}
+
+test("a reply to a foreign agent's turn end that asks goes to it as its next prompt, with no round", async () => {
+	const { agents, api, run, item } = await askingForeign();
+	expect(api.sent[0]?.text).toContain("建議回答：「2. 保留」");
+	expect(api.sent[0]?.reply_markup?.inline_keyboard.flat().map(({ text }) => text)).toEqual([
+		"建議：2. 保留",
+		"1. 刪掉",
+	]);
+
+	const reply = api.deliver("先保留，下週再刪", CHAT, item);
+	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
+	expect(api.sent[1]).toMatchObject({ text: "已送出你的回覆", reply_to: reply.message.message_id });
+	expect(agents.foreignPrompts).toEqual([{ id: ID, text: "先保留，下週再刪" }]);
+	await vi.waitFor(() => expect(buttonsOf(api, item)).toEqual(chosen("已選：先保留，下週再刪")));
+	expect(await run.rootInputs()).toEqual(NONE);
+});
+
+test("a press on a foreign agent's turn-end item sends its option's text, and starts no round", async () => {
+	const { agents, api, run, item } = await askingForeign();
+	const data = api.sent[0]?.reply_markup?.inline_keyboard[0]?.[0]?.callback_data ?? "";
+
+	api.press(data, CHAT, item);
+	await vi.waitFor(() => expect(buttonsOf(api, item)).toEqual(chosen("已選：2. 保留")));
+	expect(agents.foreignPrompts).toEqual([{ id: ID, text: "2. 保留" }]);
+	expect(api.calls.map(({ method }) => method)).toEqual(["answerCallbackQuery", "editMessageReplyMarkup"]);
+	expect(await run.rootInputs()).toEqual(NONE);
+	expect(await run.chatInputs()).toBe(0);
+});
+
+test("a reply to a foreign agent's turn end it moved past sends nothing and says so", async () => {
+	const { agents, api, run, item } = await askingForeign();
+	agents.emitForeign(PANE, { state: "working" }, 3);
+	await run.settle();
+
+	api.deliver("保留", CHAT, item);
+	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
+	expect(api.sent[1]?.text).toBe("未送出：這個項目已經不在等回答了");
+	expect(agents.foreignPrompts).toEqual([]);
+	expect(await run.rootInputs()).toEqual(NONE);
+});
 
 test("a reply of an option's number to a job's item presses that option as a press would, and tells the chat", async () => {
 	const { agents, api, run, item } = await blockedJob();

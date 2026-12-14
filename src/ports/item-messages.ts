@@ -7,7 +7,8 @@ export interface ItemMessage {
 }
 
 /**
- * The messages a client sent carrying an item, a decision item or a job's 需要你 question, recorded in soma's db once
+ * The messages a client sent carrying an item, a decision item, a job's 需要你 question or a foreign agent's turn end
+ * that asks, recorded in soma's db once
  * the endpoint accepted them, so a reply to one finds its item after a restart too. Only the newest are kept.
  */
 export interface ItemMessages {

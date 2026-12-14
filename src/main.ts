@@ -31,7 +31,7 @@ import { eventBridge, handoverBridge, reconcileDispatches } from "./core/extensi
 import { foreignBridge } from "./core/extensions/dispatch/foreign.ts";
 import { hostDispatcher } from "./core/extensions/dispatch/host.ts";
 import { promptItems } from "./core/extensions/dispatch/item.ts";
-import { modelJudge } from "./core/extensions/dispatch/judge.ts";
+import { modelJudge, modelTurnJudge } from "./core/extensions/dispatch/judge.ts";
 import { reclaimer, releaser } from "./core/extensions/dispatch/reclaim.ts";
 import { keepJobsFile } from "./core/extensions/dispatch/sidecar.ts";
 import { inspectExtension } from "./core/extensions/inspect/index.ts";
@@ -232,9 +232,10 @@ const unlisten = eventBridge(root, agents, context, prompted).listen((error) =>
 	console.error("[soma] event bridge:", error),
 );
 // Its first look at the foreign agents is at once, so a prompt that appeared while soma was down is pushed now.
-const unlistenForeign = foreignBridge(root, agents, context, { judge }).listen((error) =>
-	console.error("[soma] foreign bridge:", error),
-);
+const unlistenForeign = foreignBridge(root, agents, context, {
+	judge,
+	turnJudge: modelTurnJudge(models, rootModel, config.model),
+}).listen((error) => console.error("[soma] foreign bridge:", error));
 // Served after the reconcile, so a defer is checked against a dispatch list caught up with the hangar, and a dispatch
 // finds an agent the hangar runs already recorded. A socket that cannot be served leaves soma running without
 // `soma defer`, `soma dispatch` and `soma notify`, as the web page does.

@@ -11,6 +11,7 @@ import { arr, obj, str } from "@earendil-works/pi-schema";
 import type { Choice } from "../../../ports/agent.ts";
 import type { SaidChoices } from "../../../ports/human.ts";
 import type { JobQuestion } from "../../domain/dispatch.ts";
+import type { ForeignTurn } from "../../domain/foreign.ts";
 import { MAX_OPTIONS, MIN_OPTIONS, OPTION_MAX_CHARS, optionsRefusal } from "../../domain/options.ts";
 import { homeOf } from "../../home.ts";
 import { noticeEntry } from "../../notice.ts";
@@ -18,14 +19,17 @@ import { inputKinds } from "../interfaces/index.ts";
 
 /**
  * A question asked the human, and the option they said once they pressed one, or the text they replied with to a job's
- * question. `job` names the turn of the job whose agent asked, with the options it listed, if any; a question soma's
- * model asked has none.
+ * or a foreign agent's question. `job` names the turn of the job whose agent asked, with the options it listed, if any;
+ * `foreign` the turn of the foreign agent whose last reply asked, `closed` once that agent is past it; a question soma's
+ * model asked has neither.
  */
 export type Asked = {
 	readonly options: Choice[];
 	readonly said?: string;
 	readonly replied?: string;
 	readonly job?: JobQuestion;
+	readonly foreign?: ForeignTurn;
+	readonly closed?: true;
 };
 
 /** Whether the question was answered, by a press or a reply: it is offered no more. */
@@ -42,10 +46,18 @@ export const Questions = defineDoc<{ questions: Record<string, Asked> }>({
 	checkpointWhen: () => false,
 });
 
-/** The ids of the questions answered by a press or a reply, so they are offered no more. */
+/**
+ * The ids of the questions answered by a press or a reply, and of a foreign agent's questions it is past, so they are
+ * offered no more.
+ */
 export async function saidQuestions(tx: Tx, conversationId: ConversationId): Promise<Set<string>> {
 	const { questions } = await tx.doc(Questions, conversationId);
-	return new Set(Object.keys(questions).filter((id) => answered(questions[id] as Asked)));
+	return new Set(
+		Object.keys(questions).filter((id) => {
+			const asked = questions[id] as Asked;
+			return answered(asked) || asked.closed === true;
+		}),
+	);
 }
 
 /**
@@ -64,6 +76,31 @@ export async function askForJob(
 	const doc = await tx.doc(Questions, conversationId);
 	if (!Object.hasOwn(doc.questions, question)) doc.questions[question] = { options, job: asked };
 	return { question, options, job: asked.card };
+}
+
+/**
+ * Records a foreign agent's turn end that asks the human as a question naming the agent's turn, with the choices its
+ * reply offers, or none, in the commit that tells the human of it, and returns its id. The id comes from the agent and
+ * its last reply, so the same turn asks once.
+ */
+export async function askForForeign(
+	tx: Tx,
+	conversationId: ConversationId,
+	turn: ForeignTurn,
+	options: Choice[],
+): Promise<string> {
+	const question = createHash("sha256").update(`foreign\n${turn.id}\n${turn.reply}`).digest("hex").slice(0, 16);
+	const doc = await tx.doc(Questions, conversationId);
+	if (!Object.hasOwn(doc.questions, question)) doc.questions[question] = { options, foreign: turn };
+	return question;
+}
+
+/** Closes a foreign agent's question: its agent is past the turn that asked, so it is offered and answered no more. */
+export async function closeForeign(tx: Tx, conversationId: ConversationId, question: string): Promise<void> {
+	const doc = await tx.doc(Questions, conversationId);
+	const asked = Object.hasOwn(doc.questions, question) ? doc.questions[question] : undefined;
+	if (asked?.foreign !== undefined && asked.closed !== true)
+		doc.questions[question] = { ...(JSON.parse(JSON.stringify(asked)) as Asked), closed: true };
 }
 
 const text = (value: object, isError = false) => ({

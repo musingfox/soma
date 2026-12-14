@@ -12,7 +12,7 @@ import type {
 	SomaEvent,
 } from "../ports/human.ts";
 import { awaitsAnswer, HUMAN_CHOSEN, HUMAN_TYPED } from "./domain/dispatch.ts";
-import { foreignKey } from "./domain/foreign.ts";
+import { type ForeignTurn, foreignKey } from "./domain/foreign.ts";
 import { declineOf, isNumber, namedOption } from "./domain/reply.ts";
 import { type Asked, answered, Questions } from "./extensions/ask/index.ts";
 import { answerJob, Dispatches, recordReply, replyTarget } from "./extensions/dispatch/index.ts";
@@ -47,7 +47,10 @@ const SAID_LABEL = 40;
 export interface ReplyOptions {
 	readonly root: Conversation;
 	readonly context: Context;
-	readonly agents: Pick<AgentPort, "respond" | "prompt" | "listForeign" | "respondForeign" | "promptForeign">;
+	readonly agents: Pick<
+		AgentPort,
+		"respond" | "prompt" | "listForeign" | "readForeignResult" | "respondForeign" | "promptForeign"
+	>;
 	readonly emit: (event: SomaEvent) => void;
 	readonly pollMs?: number;
 	/** Resolves once the job statuses hold what the agent side lists now; the texts a restart left waiting wait for it. */
@@ -77,6 +80,16 @@ export function replies({
 }: ReplyOptions) {
 	const commit = <T>(change: (tx: Tx) => Promise<T>) => root.commit(change, context);
 
+	/** Clears the press or reply that settled `question`, which went nowhere: a later one may go. */
+	const unsettle = (question: string) =>
+		root.commit(async (tx) => {
+			const doc = await tx.doc(Questions, root.id);
+			const asked = doc.questions[question];
+			if (asked === undefined) return;
+			const { said: _unsaid, replied: _unreplied, ...rest } = copy(asked);
+			doc.questions[question] = rest;
+		}, context);
+
 	/**
 	 * Sends `text`, the label pressed or the text replied to a job's question already settled, to its agent as the
 	 * `reply` tool does, and records it as a reply the human gave, for `reason`. A refusal before anything was typed leaves
@@ -97,13 +110,7 @@ export function replies({
 				console.error(`[soma] prompt of ${agent} with the human's answer:`, error);
 				return { said: false, refusal: "unsure", label: text };
 			}
-			await root.commit(async (tx) => {
-				const doc = await tx.doc(Questions, root.id);
-				const asked = doc.questions[question];
-				if (asked === undefined) return;
-				const { said: _unsaid, replied: _unreplied, ...rest } = copy(asked);
-				doc.questions[question] = rest;
-			}, context);
+			await unsettle(question);
 			return error.busy
 				? { said: false, refusal: "not_waiting" }
 				: { said: false, refusal: "unsent", reason: error.message };
@@ -113,6 +120,40 @@ export function replies({
 			// The text went: a lost record must not read as a send that failed.
 			.catch((error: unknown) => console.error("[soma] reply decision:", error));
 		return undefined;
+	};
+
+	/**
+	 * Sends `text`, the label pressed or the text replied to a foreign agent's turn-end question already settled, to the
+	 * agent as its next prompt, while it still waits on that turn: listed, its transcript still ending on the turn's
+	 * record, and idle or done, which `promptForeign` checks just before it types. Nothing is recorded: a foreign agent
+	 * has no job. A refusal before anything was typed leaves the question unsettled, as `promptJob` does.
+	 */
+	const promptTurn = async (question: string, turn: ForeignTurn, text: string): Promise<SaidOutcome | undefined> => {
+		let refused: SaidOutcome;
+		try {
+			const listed = (await agents.listForeign()).some(({ id }) => id === turn.id);
+			if (!listed || (await agents.readForeignResult(turn.id))?.id !== turn.reply) {
+				refused = { said: false, refusal: "not_waiting" };
+			} else {
+				try {
+					await agents.promptForeign(turn.id, text);
+					return undefined;
+				} catch (error) {
+					if (!(error instanceof PromptRefused)) {
+						console.error(`[soma] prompt of foreign agent ${turn.id} with the human's answer:`, error);
+						return { said: false, refusal: "unsure", label: text };
+					}
+					refused = error.busy
+						? { said: false, refusal: "not_waiting" }
+						: { said: false, refusal: "unsent", reason: error.message };
+				}
+			}
+		} catch (error) {
+			// The look before the prompt failed: nothing was typed.
+			refused = { said: false, refusal: "unsent", reason: error instanceof Error ? error.message : String(error) };
+		}
+		await unsettle(question);
+		return refused;
 	};
 
 	/** The foreign agent a decision item's key names now, by the listing. */
@@ -322,21 +363,35 @@ export function replies({
 		return waiting(requestId, no.label, { foreign: agent.id, fingerprint, text });
 	}
 
-	/** A job's question, settled with the text in the commit that finds the job waiting on it, as a press settles it. */
+	/**
+	 * A job's question, settled with the text in the commit that finds the job waiting on it, as a press settles it; or a
+	 * foreign agent's turn-end question, settled in the commit that finds it open, and sent while the agent still waits
+	 * on that turn.
+	 */
 	async function toQuestion(question: string, text: string): Promise<ReplyOutcome> {
-		const claimed = await root.commit(async (tx) => {
+		type Claimed = { foreign: ForeignTurn } | { card: string; agent: string } | undefined;
+		const claimed = await root.commit(async (tx): Promise<Claimed> => {
 			const doc = await tx.doc(Questions, root.id);
 			// Own keys only: an id such as __proto__ or toString would otherwise find the prototype's.
 			const asked: Asked | undefined = Object.hasOwn(doc.questions, question) ? doc.questions[question] : undefined;
-			if (asked?.job === undefined || answered(asked)) return undefined;
-			const { job } = asked;
+			if (asked === undefined || answered(asked)) return undefined;
+			const { job, foreign } = asked;
+			if (foreign !== undefined) {
+				if (asked.closed === true) return undefined;
+				doc.questions[question] = { ...copy(asked), replied: text };
+				return { foreign: copy(foreign) };
+			}
+			if (job === undefined) return undefined;
 			const found = (await tx.doc(Dispatches, root.id)).jobs.find((each) => each.card === job.card);
 			if (found === undefined || !awaitsAnswer(found, job)) return undefined;
 			doc.questions[question] = { ...copy(asked), replied: text };
 			return { card: found.card, agent: found.agent };
 		}, context);
 		if (claimed === undefined) return { sent: false, refusal: "not_waiting" };
-		const sent = await promptJob(question, claimed.card, claimed.agent, text, HUMAN_TYPED);
+		const sent =
+			"foreign" in claimed
+				? await promptTurn(question, claimed.foreign, text)
+				: await promptJob(question, claimed.card, claimed.agent, text, HUMAN_TYPED);
 		if (sent === undefined) {
 			const label = [...text].length <= SAID_LABEL ? text : `${[...text].slice(0, SAID_LABEL - 1).join("")}…`;
 			emit({ type: "said", question, label });
@@ -409,6 +464,7 @@ export function replies({
 
 	return {
 		promptJob,
+		promptTurn,
 		respondForeign,
 		reply,
 		resume,

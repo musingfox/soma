@@ -57,6 +57,15 @@ const QUESTION: AgentState = {
 const ID = `block:${randomUUID()}`;
 const PANE = { id: ID, session: "pm-review", label: "Window 2" };
 
+// What the turn-end judgement says of a reply that asks: keep or drop a migration, keeping it recommended.
+const TURN_ASKS = JSON.stringify({
+	asks: true,
+	question: "舊的 migration 要刪掉還是保留？",
+	answer: "2. 保留",
+	reason: "其他分支可能還在用。",
+	options: ["1. 刪掉", "2. 保留"],
+});
+
 async function database() {
 	const directory = await mkdtemp(join(tmpdir(), "soma-web-reply-"));
 	cleanup.push(() => rm(directory, { recursive: true, force: true }));
@@ -95,7 +104,7 @@ async function soma(db: string, agents: RexLike, ready?: Promise<void>) {
 	const bridge = eventBridge(root, agents, context, items);
 	const handled: Promise<void>[] = [];
 	const unlisten = agents.onStatus((event) => handled.push(bridge.handle(event)));
-	const foreign = foreignBridge(root, agents, context, { judge });
+	const foreign = foreignBridge(root, agents, context, { judge, turnJudge: async () => TURN_ASKS });
 	const unlistenForeign = agents.onForeignStatus((event) => handled.push(foreign.handle(event)));
 	const web = await startWeb({ host: HOST, port: 0, human });
 	let stopped = false;
@@ -397,6 +406,45 @@ test("a 需要你 question without options reaches the page as a reply to make, 
 	expect(Object.values(await run.questions())).toEqual([
 		expect.not.objectContaining({ replied: expect.anything() }),
 		expect.objectContaining({ options: [], replied: "部署到 staging" }),
+	]);
+	expect(await run.rootInputs()).toEqual(NONE);
+});
+
+test("a foreign agent's turn end that asks takes a reply and a press from the page, each to it as its next prompt", async () => {
+	const agents = new RexLike();
+	const run = await soma(await database(), agents);
+	const web = await page(run.port);
+	agents.foreign.push({ agent: { ...PANE, status: { state: "working" } }, result: { id: "u1" } });
+	agents.emitForeign(PANE, { state: "working" }, 1);
+	await run.settle();
+	const found = agents.foreign[0];
+	if (found !== undefined) found.result = { id: "r2", text: "舊的 migration 要刪掉還是保留？" };
+	agents.emitForeign(PANE, { state: "idle" }, 2);
+	await run.settle();
+	const notice = await web.notice(0);
+	const choices = notice.choices as { question: string; options: { id: string; label: string }[] };
+	expect(choices.options.map(({ label }) => label)).toEqual(["建議：2. 保留", "1. 刪掉"]);
+
+	const id = web.reply(targetOf(notice), "先保留");
+	expect(await web.outcome(id)).toEqual([{ text: "已送出你的回覆", sent: true }]);
+	expect(agents.foreignPrompts).toEqual([{ id: ID, text: "先保留" }]);
+
+	// Its next turn ends asking again; a press there goes to it, and starts no round the page waits on.
+	const listed = agents.foreign[0];
+	if (listed !== undefined) listed.result = { id: "r4", text: "那 0004 呢？" };
+	agents.emitForeign(PANE, { state: "working" }, 3);
+	agents.emitForeign(PANE, { state: "idle" }, 4);
+	await run.settle();
+	const next = (await web.notice(1)).choices as { question: string };
+	const press = randomBytes(16).toString("hex");
+	web.send({ type: "say", id: press, question: next.question, option: "2" });
+	await vi.waitFor(() =>
+		expect(web.received).toContainEqual({ type: "said", question: next.question, label: "2. 保留", id: press }),
+	);
+	expect(web.received).not.toContainEqual(expect.objectContaining({ type: "accepted", id: press }));
+	expect(agents.foreignPrompts).toEqual([
+		{ id: ID, text: "先保留" },
+		{ id: ID, text: "2. 保留" },
 	]);
 	expect(await run.rootInputs()).toEqual(NONE);
 });

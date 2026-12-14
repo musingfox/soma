@@ -60,7 +60,7 @@ export const ABILITIES = [
 	"原始 HTML 一律當文字顯示，所以 `<details>` 不會折疊；圖片只顯示描述文字，不載入。",
 	"文字先逐字出現（最多 4 秒）再換成格式；泡泡依長度停留 6 到 45 秒（頁面在眼前時才計時），點一下或時間到就淡出，頁面上不留紀錄。附選項、還在等人按的泡泡不會自己淡出，選定後才開始計時，點泡泡（按鈕以外）仍會讓它淡出。沒有長度上限，但泡泡不大，長文要捲動。",
 	"你用 `ask` 問的問題，選項會在泡泡裡顯示成按鈕，人按一個就是回答。",
-	"人在網頁上決定項目或 agent「需要你」的泡泡裡寫回覆時，soma 直接把那段話交給那個 agent，不經過你，你也看不到那段話；送給 job 的會記在 `jobs` 列出的 decisions 裡。",
+	"人在網頁上決定項目、agent「需要你」或外部 agent 在問你的泡泡裡寫回覆時，soma 直接把那段話交給那個 agent，不經過你，你也看不到那段話；送給 job 的會記在 `jobs` 列出的 decisions 裡。",
 ].join("\n");
 export const SOCKET_PATH = "/socket";
 /** A larger message closes the connection: typed text is far smaller, and nothing else is buffered without bound. */
@@ -160,7 +160,7 @@ const OptionsSchema = z
 	.min(1)
 	.max(32);
 // Words the human wrote to an item the page shows, with the item as the core gave it: a job's or a foreign agent's
-// blocked prompt, or a job's 需要你 question. Resent with its id until it has a final outcome; the core sends it once.
+// blocked prompt, or a job's 需要你 question or a foreign agent's turn end that asks. Resent with its id until it has a final outcome; the core sends it once.
 const ReplySchema = z
 	.object({
 		type: z.literal("reply"),
@@ -292,10 +292,11 @@ export type WebMessage =
 			readonly kind: "question" | "report";
 			readonly text: string;
 			readonly loud: boolean;
-			// The options of a question soma or a job's agent asked, or of a blocked prompt (with a card, or a foreign
-			// agent's with a key), offered as buttons.
+			// The options of a question soma, a job's agent or a foreign agent's reply asked, or of a blocked prompt (with a
+			// card, or a foreign agent's with a key), offered as buttons.
 			readonly choices?: Choices;
-			// A job's 需要你 question that lists no options, which `choices` leaves out: a reply here answers it.
+			// A job's 需要你 question, or a foreign agent's turn end that asks, that lists no options, which `choices`
+			// leaves out: a reply here answers it.
 			readonly reply?: { readonly question: string };
 	  }
 	// A question's option was said, here or elsewhere; `id` names this page's press the core found already settled.
@@ -368,7 +369,7 @@ export async function startWeb(options: WebOptions): Promise<WebServer> {
 		if (event.type === "notice") {
 			if (event.kind === "forwarded") return undefined;
 			const delivery = deliveryTo(event, ENTRY_KIND);
-			// A job's question that lists no options has nothing to press here, only words to reply with.
+			// A job's or a foreign agent's question that lists no options has nothing to press here, only words to reply with.
 			const unlisted = event.choices?.options.length === 0;
 			const choices = unlisted ? undefined : event.choices;
 			const target = unlisted ? replyTarget(event.choices) : undefined;
@@ -476,8 +477,9 @@ export async function startWeb(options: WebOptions): Promise<WebServer> {
 			}
 			const { question, option } = message.data;
 			const outcome = await human.say(question, option, { entry: { kind: ENTRY_KIND }, requestId });
-			// One that went to a job's agent starts no round, so the page waits for no answer.
-			if (outcome.said && outcome.job === undefined) return sendTo(socket, { type: "accepted", id });
+			// One that went to a job's or a foreign agent starts no round, so the page waits for no answer.
+			if (outcome.said && outcome.job === undefined && outcome.foreignAgent === undefined)
+				return sendTo(socket, { type: "accepted", id });
 			if (outcome.said || outcome.refusal === "settled")
 				return sendTo(socket, { type: "said", question, label: outcome.label, id });
 			if (outcome.refusal === "unsent") {

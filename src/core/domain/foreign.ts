@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import type { AgentState, Choice } from "../../ports/agent.ts";
 import type { HandedOver } from "./dispatch.ts";
+import { optionsRefusal } from "./options.ts";
 
 /**
  * By foreign agent id, the prompt last told to the human, until a status other than blocked is seen for that agent: the
@@ -163,4 +164,103 @@ export function offered(options: readonly Choice[], recommendation: Recommendati
 	const chosen = options.find((option) => option.id === recommendation?.option);
 	if (chosen === undefined) return [...options];
 	return [{ id: chosen.id, label: `${RECOMMENDED}${chosen.label}` }, ...options.filter((option) => option !== chosen)];
+}
+
+/** A foreign agent's turn end, by the agent's id and the id of the last record its transcript ended the turn on. */
+export type ForeignTurn = { readonly id: string; readonly reply: string };
+
+/** What the judgement of a foreign agent's turn end reads: where the agent is, and the reply it ended the turn on. */
+export type TurnInput = {
+	/** How the item names the agent. */
+	readonly where: string;
+	readonly cwd?: string;
+	readonly reply: string;
+};
+
+/**
+ * Asks the model whether a foreign agent's last reply asks the human anything, and resolves to its text, which
+ * `parseTurn` reads. It only recommends: soma answers nothing for the human.
+ */
+export type TurnJudge = (input: TurnInput, signal: AbortSignal) => Promise<string>;
+
+/** What a reply that asks the human something asks, the answer soma recommends and why, and its choices if it offers some. */
+export type TurnQuestion = {
+	readonly question: string;
+	readonly answer: string;
+	readonly reason: string;
+	/** The choices the reply offers, each the text to send the agent to pick it; none when it offers none. */
+	readonly options: readonly string[];
+};
+
+// What the reply asks, in one line; past it the summary is not the one asked for.
+export const QUESTION_LIMIT = 200;
+// The answer the human would send the agent: a few sentences at most.
+export const ANSWER_LIMIT = 500;
+
+/** The turn-end judgement's instructions and its one user message. */
+export function turnPrompt({ where, cwd, reply }: TurnInput): { system: string; user: string } {
+	const system = [
+		"A coding agent (Claude Code) running in a terminal just ended a turn with the reply below, and waits for a human.",
+		"Decide whether the reply asks the human anything: a question, a decision, a confirmation or a choice they must",
+		"give before the agent can go on. A report of work done, a summary or an offer of further help asks nothing.",
+		'If it asks nothing, reply with exactly {"asks": false}.',
+		"If it asks something, you advise the human: you cannot answer the agent; the human decides. Reply with one JSON",
+		'object and nothing else: {"asks": true, "question": "<what it asks>", "answer": "<the answer you recommend>",',
+		'"reason": "<why>", "options": ["<choice>", ...]}.',
+		"Write the question and the reason in Traditional Chinese (繁體中文), never in English: the question in one",
+		"sentence, the reason in one or two short sentences of at most 80 characters, for the human to read at a glance.",
+		"Write the answer as the human would send it to the agent, in the reply's language, a sentence or two at most.",
+		"options: only when the reply offers a closed set of choices, 2 to 4 of them, each at most 40 characters, written",
+		"as the text to send the agent to pick it (keep its number or name); otherwise []. When there are options, the",
+		"answer is one of them, word for word.",
+		'For example: {"asks": true, "question": "要刪掉舊的 migration 檔，還是保留？", "answer": "2. 保留", "reason":',
+		'"舊檔還有其他分支在用，刪掉會壞掉。", "options": ["1. 刪掉", "2. 保留"]}',
+	].join(" ");
+	const user = [
+		`Agent: ${where}`,
+		...(cwd === undefined ? [] : [`Working directory: ${cwd}`]),
+		"The agent's last reply:",
+		"<<<",
+		tail(reply.trim(), REPLY_LIMIT),
+		">>>",
+	].join("\n");
+	return { system, user };
+}
+
+const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
+
+/**
+ * What the model's text says of a turn end: `"none"` when the first JSON object in it says the reply asks nothing; a
+ * `TurnQuestion` when it says it asks, with a question and a reason in Chinese, the reason at most `REASON_LIMIT`
+ * characters, and an answer, each on one line; undefined for anything else. Options that `optionsRefusal` refuses are
+ * dropped, leaving the question with none.
+ */
+export function parseTurn(text: string): TurnQuestion | "none" | undefined {
+	const start = text.indexOf("{");
+	const end = text.lastIndexOf("}");
+	if (start === -1 || end < start) return undefined;
+	let value: unknown;
+	try {
+		value = JSON.parse(text.slice(start, end + 1));
+	} catch {
+		return undefined;
+	}
+	if (typeof value !== "object" || value === null) return undefined;
+	const { asks, question, answer, reason, options } = value as Record<string, unknown>;
+	if (asks === false) return "none";
+	if (asks !== true || typeof question !== "string" || typeof answer !== "string" || typeof reason !== "string")
+		return undefined;
+	const [asked, answered, why] = [oneLine(question), oneLine(answer), oneLine(reason)];
+	const han = /\p{Script=Han}/u;
+	if (!han.test(asked) || asked.length > QUESTION_LIMIT) return undefined;
+	if (answered === "" || answered.length > ANSWER_LIMIT) return undefined;
+	if (!han.test(why) || why.length > REASON_LIMIT) return undefined;
+	const labels =
+		Array.isArray(options) && options.every((each) => typeof each === "string") ? options.map(oneLine) : [];
+	return {
+		question: asked,
+		answer: answered,
+		reason: why,
+		options: labels.length === 0 || optionsRefusal(labels) !== undefined ? [] : labels,
+	};
 }

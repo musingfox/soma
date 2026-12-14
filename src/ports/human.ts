@@ -27,9 +27,16 @@ export type PromptChoices = { readonly card: string; readonly fingerprint: strin
  * `HumanPort.say`. Asked by soma's model, the option is submitted as the human's input. Listed by a job's agent at the
  * end of its 需要你 reply, it names the job's card in `job`, and the option goes to that agent as its next prompt. A job's
  * 需要你 reply that lists none is a question of the job too, with no options, so a reply to it can be checked against
- * the job's turn.
+ * the job's turn. A foreign agent's turn end that asks the human names the agent's `ForeignChoices.key` in
+ * `foreignAgent`, and is answered as a job's question is, the option or the reply going to that agent as its next
+ * prompt; its options are in the order to offer them, the recommended one first, its label marked.
  */
-export type SaidChoices = { readonly question: string; readonly options: Choice[]; readonly job?: string };
+export type SaidChoices = {
+	readonly question: string;
+	readonly options: Choice[];
+	readonly job?: string;
+	readonly foreignAgent?: string;
+};
 
 /**
  * A foreign agent's blocked prompt handed to the human as a decision item: `foreign` is the agent's id, and `key` the
@@ -51,7 +58,8 @@ export const isSaid = (choices: Choices): choices is SaidChoices => "question" i
 
 /**
  * What a reply the human writes to an item's message answers, as the client keeps it with the message: a job's or a
- * foreign agent's blocked prompt, its options in the order the message shows its buttons, or a job's 需要你 question.
+ * foreign agent's blocked prompt, its options in the order the message shows its buttons, or a job's 需要你 question or
+ * a foreign agent's turn end that asks.
  */
 export type ReplyTarget = PromptChoices | ForeignChoices | { readonly question: string };
 
@@ -59,7 +67,7 @@ export type ReplyTarget = PromptChoices | ForeignChoices | { readonly question: 
 export function replyTarget(choices: Choices | undefined): ReplyTarget | undefined {
 	if (choices === undefined) return undefined;
 	if (!isSaid(choices)) return choices;
-	return choices.job === undefined ? undefined : { question: choices.question };
+	return choices.job === undefined && choices.foreignAgent === undefined ? undefined : { question: choices.question };
 }
 
 /**
@@ -88,14 +96,15 @@ export type HumanAnswerOutcome = AnswerOutcome | { readonly sent: false; readonl
 
 /**
  * What became of a press on a question's option; a question already answered refuses with the label chosen then. One
- * that went to a job's agent names the job's card in `job`: it started no round. `not_waiting`: the job no longer waits
- * on the question, so nothing was sent. `unsent`: the agent side refused the prompt before typing anything, for a reason
+ * that went to a job's agent names the job's card in `job`, and one that went to a foreign agent its key in
+ * `foreignAgent`: it started no round. `not_waiting`: the job, or the foreign agent, no longer waits on the question, so
+ * nothing was sent. `unsent`: the agent side refused the prompt before typing anything, for a reason
  * other than the agent being busy, given in `reason`; the question stays open, so a later press may go through.
  * `unsure`: sending to the agent failed after it may have typed some of the label; the question stays settled, so it is
  * never sent twice.
  */
 export type SaidOutcome =
-	| { readonly said: true; readonly label: string; readonly job?: string }
+	| { readonly said: true; readonly label: string; readonly job?: string; readonly foreignAgent?: string }
 	| { readonly said: false; readonly refusal: "settled" | "unsure"; readonly label: string }
 	| { readonly said: false; readonly refusal: "unsent"; readonly reason: string }
 	| { readonly said: false; readonly refusal: "no_question" | "unknown_option" | "not_waiting" };
@@ -169,7 +178,8 @@ export interface HumanPort {
 	/**
 	 * The human's press on an option of a question soma asked: the option's label is submitted to the root conversation
 	 * as their input, as `submit` would, and the question is settled, so a second press says nothing. On a question a
-	 * job's agent listed, the label goes to that agent as its next prompt instead, while the job still waits on it.
+	 * job's agent listed, the label goes to that agent as its next prompt instead, while the job still waits on it; on a
+	 * foreign agent's turn end that asks, to that agent, while it still waits on that turn.
 	 */
 	say(question: string, option: string, input: Omit<HumanInput, "content">): Promise<SaidOutcome>;
 	/**
@@ -178,7 +188,8 @@ export interface HumanPort {
 	 * presses the option that says no, ending the agent's turn there, and is `pending`: the text goes to the agent as its
 	 * next input once it takes one, kept in soma's db until then, and the reply's final outcome comes as a `replied`
 	 * event under `requestId`. On a job's 需要你 question the text goes to the job as its next prompt, while the job still
-	 * waits on that turn. Once per `requestId`: a reply delivered again gets the first one's outcome, or `pending`, and
+	 * waits on that turn, and on a foreign agent's turn end that asks, to that agent, while it still waits on that turn:
+	 * listed, idle or done, and its transcript still ending on it. Once per `requestId`: a reply delivered again gets the first one's outcome, or `pending`, and
 	 * sends nothing.
 	 */
 	reply(target: ReplyTarget, text: string, input: Omit<HumanInput, "content">): Promise<ReplyOutcome>;

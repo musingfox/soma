@@ -94,7 +94,7 @@ export const ABILITIES = [
 	"Telegram（人的手機）：markdown 照你寫的原樣送出，Telegram 顯示成格式（GitHub Flavored Markdown）：標題、表格、清單、程式碼區塊、引用、連結，以及可折疊的 `<details><summary>摘要</summary>…</details>` 區段。",
 	"長的細節放進收合的 `<details>` 區段，上面只留一行摘要，讓人在手機上先看到短的回答。",
 	"你用 `ask` 問的問題，選項會顯示成訊息下的按鈕，人按一個就是回答。",
-	"人在 Telegram 用「回覆」回一則決定項目或 agent「需要你」的訊息時，soma 直接把那段話交給那個 agent，不經過你，你也看不到那則訊息；送給 job 的會記在 `jobs` 列出的 decisions 裡。",
+	"人在 Telegram 用「回覆」回一則決定項目、agent「需要你」或外部 agent 在問你的訊息時，soma 直接把那段話交給那個 agent，不經過你，你也看不到那則訊息；送給 job 的會記在 `jobs` 列出的 decisions 裡。",
 	`超過 ${RICH_LIMIT} 位元組（UTF-8，中文一字約 3 位元組）的訊息改送分段的簡單格式：標題變粗體、表格變等寬文字，\`<details>\` 只顯示成原始文字，不會收合。Telegram 拒收的訊息也改用這種簡單格式重送。Telegram 說明的上限另有 500 個區塊、表格 20 欄。`,
 ].join("\n");
 const EMPTY_ANSWER = "（這一輪沒有文字回答）";
@@ -409,7 +409,8 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
  * The Telegram client: each text message from the configured chat is an input, and answers and failures of this
  * client's inputs, failures of rounds the core started, and notices go back to that chat. A question that offers
  * choices gets a button per option; a press from that chat goes to the agent, a job or a foreign one, as the human's own
- * answer. A message carrying an item, a decision item or a job's 需要你 question, is recorded in `items`, and a message
+ * answer. A message carrying an item, a decision item, a job's 需要你 question or a foreign agent's turn end that asks,
+ * is recorded in `items`, and a message
  * from that chat replying to one goes to the item's agent through `HumanPort.reply`, with no round, the chat told how
  * it went in a reply to it; a text that waits for its agent after the no is marked received, and told once the core's
  * `replied` event says how it went, while the polling goes on. A message Telegram delivers again keeps its requestId, so the core admits it, or sends a
@@ -865,7 +866,8 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	};
 
 	// A push the core starts: it says whether this chat rings, shows it without a sound, or leaves it to the history.
-	// One that carries an item, a decision item or a job's question, is recorded with it, buttons or not.
+	// One that carries an item, a decision item or a job's or a foreign agent's question, is recorded with it, buttons or
+	// not.
 	const push = (text: string, delivery: Delivery, choices?: Choices) => {
 		if (delivery === "log") return;
 		const markup = choices && keyboard(choices);
@@ -984,7 +986,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	};
 	// The human said an option of a question soma asked: their input, which starts a round as a typed message does.
 	// One request id per question, so a press Telegram delivers again after a restart is admitted once. An option a
-	// job's agent listed goes to that agent instead, and starts no round here.
+	// job's agent listed, or a foreign agent's reply offered, goes to that agent instead, and starts no round here.
 	const sayPress = async (query: CallbackQuery, messageId: number, pressed: { question: string; option: string }) => {
 		const requestId = `${REQUEST_PREFIX}${SAID_PREFIX}${pressed.question}`;
 		open(requestId);
@@ -992,7 +994,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			entry: { kind: ENTRY_KIND, data: { pressed: messageId } },
 			requestId,
 		});
-		if (outcome.said && outcome.job === undefined) think(requestId, messageId);
+		if (outcome.said && outcome.job === undefined && outcome.foreignAgent === undefined) think(requestId, messageId);
 		else settle(requestId);
 		if (!outcome.said && outcome.refusal === "unsent") return reopen(query, messageId, unsentText(outcome.reason));
 		const result =

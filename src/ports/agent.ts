@@ -67,7 +67,8 @@ export interface ForeignStatusEvent {
 	readonly agent: ForeignAgent & { readonly status: AgentState };
 	// Names the observation of the status, as on AgentStatusEvent: the same value is the same observation.
 	readonly seq: number;
-	// Whether the human is looking at the agent's pane now, as the agent side can tell; false when it cannot tell.
+	// Whether the human is looking at the agent's pane now, as the agent side can tell, for a blocked, idle or done one;
+	// false for a working one, and when it cannot tell.
 	readonly watched: boolean;
 }
 
@@ -152,8 +153,8 @@ export interface AgentPort {
 	stop(agent: string): Promise<void>;
 	// Every foreign agent running now; none where the agent side has no panes but its own.
 	listForeign(): Promise<readonly ForeignAgent[]>;
-	// Each foreign agent's status when it is first seen with one and whenever its seq changes, and a blocked one's again
-	// whenever `watched` changes. Never emits where the agent side has no panes but its own.
+	// Each foreign agent's status when it is first seen with one and whenever its seq changes, and a blocked, idle or done
+	// one's again whenever `watched` changes. Never emits where the agent side has no panes but its own.
 	onForeignStatus(listener: (event: ForeignStatusEvent) => void): () => void;
 	// What the foreign agent's current claude transcript ends on, as readResult reads it, without waiting for a turn to be
 	// written. Undefined when no transcript, or no record in it with an id, can be read; throws for an id that names no

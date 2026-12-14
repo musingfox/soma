@@ -368,25 +368,74 @@ test("onForeignStatus reports a blocked foreign agent watched while an app shows
 	}
 });
 
-test("onForeignStatus reports a new seq, and a status that is not blocked without reading who looks", async () => {
+test("onForeignStatus reports a working foreign agent unwatched without reading who looks", async () => {
+	const { session, claude, shell } = blockedWork();
+	claude.records = [{ state: "working", updated_at: AT }];
+	shell.desired = { "client:mac": "2026-10-27T01:05:00.000002+08:00" };
+	const fake = rex([], [session], [{ id: "client:mac", kind: "app" }]);
+	const { events, off } = await watching(fake);
+	off();
+
+	expect(events.map(({ agent, watched }) => [agent.status.state, watched])).toEqual([["working", false]]);
+	expect(fake.methods()).not.toContain("client.list");
+	expect(fake.methods()).not.toContain("com.superlogical.terminal.size");
+});
+
+test("a working foreign agent whose pane is shown is reported unwatched while who looks is read for another", async () => {
+	const { session, claude, shell } = blockedWork();
+	claude.records = [{ state: "working", updated_at: AT }];
+	shell.desired = { "client:mac": "2026-10-27T01:05:00.000002+08:00" };
+	const idle: Block = {
+		name: "Window 2",
+		block: "block:w2",
+		argv0: "claude",
+		records: [{ state: "idle", updated_at: AT }],
+	};
+	session.blocks[2] = idle;
+	const fake = rex([], [session], [{ id: "client:mac", kind: "app" }]);
+	const events: ForeignStatusEvent[] = [];
+	const off = port(fake, 1_000).onForeignStatus((event) => events.push(event));
+	await vi.waitFor(() => expect(events).toHaveLength(2));
+	off();
+
+	expect(events.map(({ agent, watched }) => [agent.id, agent.status.state, watched])).toEqual([
+		["block:w1", "working", false],
+		["block:w2", "idle", false],
+	]);
+	expect(fake.methods()).toContain("client.list");
+});
+
+test("onForeignStatus reports an idle or done foreign agent watched while an app shows its pane, and again once not", async () => {
 	vi.useFakeTimers({ shouldAdvanceTime: true });
 	try {
-		const { session, claude } = blockedWork();
+		const { session, claude, shell, other } = blockedWork();
 		claude.records = [{ state: "working", updated_at: AT }];
+		shell.desired = { "client:mac": "2026-10-27T01:05:00.000002+08:00" };
+		other.desired = { "client:mac": "2026-10-27T01:05:00.000001+08:00" };
 		const fake = rex([], [session], [{ id: "client:mac", kind: "app" }]);
 		const { events, off } = await watching(fake);
 
-		claude.records = [{ state: "idle", updated_at: "2026-10-27T01:02:04+08:00" }];
+		// The turn ended while the app shows its window.
+		claude.records = [{ state: "idle", updated_at: "2026-10-27T01:02:05.456789+08:00" }];
 		await vi.advanceTimersByTimeAsync(1_000);
 		await vi.waitFor(() => expect(events).toHaveLength(2));
+		// The human went to the other window: the same record, emitted again, unwatched.
+		other.desired = { "client:mac": "2026-10-27T01:06:00+08:00" };
+		await vi.advanceTimersByTimeAsync(1_000);
+		await vi.waitFor(() => expect(events).toHaveLength(3));
+		// Another turn ended, done, while the human is back.
+		shell.desired = { "client:mac": "2026-10-27T01:07:00+08:00" };
+		claude.records = [{ state: "done", updated_at: "2026-10-27T01:02:07.456789+08:00" }];
+		await vi.advanceTimersByTimeAsync(1_000);
+		await vi.waitFor(() => expect(events).toHaveLength(4));
 		off();
 
-		expect(events.map(({ agent, watched }) => [agent.status.state, watched])).toEqual([
-			["working", false],
-			["idle", false],
+		expect(events.map(({ agent, seq, watched }) => [agent.status.state, seq, watched])).toEqual([
+			["working", AT_US, false],
+			["idle", AT_US + 2_000_000, true],
+			["idle", AT_US + 2_000_000, false],
+			["done", AT_US + 4_000_000, true],
 		]);
-		expect(fake.methods()).not.toContain("client.list");
-		expect(fake.methods()).not.toContain("com.superlogical.terminal.size");
 	} finally {
 		vi.useRealTimers();
 	}

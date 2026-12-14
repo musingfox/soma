@@ -294,10 +294,14 @@ function asked(choices) {
 	// A blocked prompt names its card, or a foreign agent's its key; the page offers the options the core gave, in its
 	// order, and derives none.
 	if (choices.card !== undefined || choices.key !== undefined) return prompts.offer(choices);
-	return questionBox(choices.question, choices.options, choices.job !== undefined);
+	return questionBox(
+		choices.question,
+		choices.options,
+		choices.job !== undefined || choices.foreignAgent !== undefined,
+	);
 }
 
-/** The box of a question's options; a job's question, which its agent waits on, also takes a reply. */
+/** The box of a question's options; a job's or a foreign agent's question, which its agent waits on, also takes a reply. */
 function questionBox(question, options, replies) {
 	const reply = (text) =>
 		replyTo({ question }, text, (message) => {

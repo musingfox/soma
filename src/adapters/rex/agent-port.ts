@@ -701,13 +701,16 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 		);
 	}
 
+	/** The states whose event says whether the human looks at the pane: a prompt waiting, or a turn just ended. */
+	const looksAt = ({ state }: AgentState) => state === "blocked" || state === "idle" || state === "done";
+
 	const foreignListeners = new Set<(event: ForeignStatusEvent) => void>();
 	let unwatchForeign: (() => void) | undefined;
 
 	/**
 	 * Looks at the foreign agents at once and then every foreignMs, and emits each one's status that is new or whose seq
-	 * changed, and a blocked one's again when a rex app begins or ceases to show its pane (`shown`, read only while one
-	 * is blocked). A blocked one first emitted without a fingerprint, its prompt read half drawn, is emitted once more
+	 * changed, and a blocked, idle or done one's again when a rex app begins or ceases to show its pane (`shown`, read
+	 * only while one is in such a state: a blocked prompt and a turn's end are told only while not looked at). A blocked one first emitted without a fingerprint, its prompt read half drawn, is emitted once more
 	 * when a later poll reads the fingerprint under the same record, so the core can wake the model for it. That status
 	 * is another observation than the record's first, so it goes under the record's seq plus one, which no later record
 	 * of the block can carry, since rex stamps a later one after the poll that read this one unchanged; it keeps that seq
@@ -731,7 +734,7 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 			polling = true;
 			try {
 				const found = await foreign();
-				const looked = found.some(({ agent }) => agent.status?.state === "blocked")
+				const looked = found.some(({ agent }) => agent.status !== undefined && looksAt(agent.status))
 					? await shown().catch((error: Error) => {
 							onError(error);
 							return new Set<string>();
@@ -742,7 +745,7 @@ export function createRexAgentPort(options: RexAgentPortOptions): AgentPort & Se
 				for (const { agent, seq } of found) {
 					const { status } = agent;
 					if (status === undefined || seq === undefined) continue;
-					const watched = status.state === "blocked" && looked.has(agent.id);
+					const watched = looksAt(status) && looked.has(agent.id);
 					const fingerprinted = status.state === "blocked" && status.fingerprint !== undefined;
 					const last = emitted.get(agent.id);
 					const before = last?.seq === seq ? last : undefined;

@@ -246,6 +246,16 @@ export function replyText(outcome: ReplyOutcome): string {
 	}
 }
 
+/** What a page is told of a reply this server cannot take: too long a text, or an item past the protocol's limits. */
+export const REPLY_REFUSED = "沒有送出：這則回覆或這個項目超出網頁能送的範圍，請按按鈕或到 agent 的畫面回答";
+
+/** The id of a reply message that failed its schema, when it names one the page keeps it under. */
+function rejectedReply(parsed: unknown): string | undefined {
+	if (typeof parsed !== "object" || parsed === null || !("type" in parsed) || parsed.type !== "reply") return undefined;
+	const id = "id" in parsed ? MessageId.safeParse(parsed.id) : undefined;
+	return id?.success ? id.data : undefined;
+}
+
 /** Whether nothing went and the item may still take a reply or a press. */
 const again = (outcome: ReplyOutcome) =>
 	outcome.sent === false &&
@@ -448,7 +458,13 @@ export async function startWeb(options: WebOptions): Promise<WebServer> {
 			return sendTo(socket, { type: "error", text: "not JSON" });
 		}
 		const message = PageSchema.safeParse(parsed);
-		if (!message.success) return sendTo(socket, { type: "error", text: "not an input" });
+		if (!message.success) {
+			// A reply the page would resend on every reconnect is settled under its id, so the page stops resending it.
+			const rejected = rejectedReply(parsed);
+			if (rejected !== undefined)
+				return sendTo(socket, { type: "replied", id: rejected, text: REPLY_REFUSED, sent: false });
+			return sendTo(socket, { type: "error", text: "not an input" });
+		}
 		if (message.data.type === "respond" || message.data.type === "respondForeign") return respond(socket, message.data);
 		if (message.data.type === "reply") return reply(socket, message.data);
 		const { id } = message.data;

@@ -15,6 +15,7 @@ import {
 	MARKED_PATH,
 	MAX_MESSAGE_BYTES,
 	PAGE_MODULES,
+	REPLY_REFUSED,
 	startWeb,
 	THREE_PATH,
 	type WebMessage,
@@ -623,14 +624,19 @@ test("a reply that throws is told unsure and reported", async () => {
 	expect(errors).toEqual([new Error("db closed")]);
 });
 
-test("a malformed reply is rejected and never reaches reply", async () => {
+test("a malformed reply never reaches reply: under its id it is settled as refused, so the page stops resending it", async () => {
 	const { human, server } = await serve();
 	const page = await open(server.port);
 	const valid = { type: "reply", id: REPLY_ID, target: PROMPT, text: "x" };
+	page.send({ ...valid, id: "1" });
+	expect(await page.next()).toEqual({ type: "error", text: "not an input" });
+	page.send({ ...valid, id: undefined });
+	expect(await page.next()).toEqual({ type: "error", text: "not an input" });
+	const refused = { type: "replied", id: REPLY_ID, text: REPLY_REFUSED, sent: false };
 	for (const message of [
 		{ ...valid, text: "" },
 		{ ...valid, text: " \n " },
-		{ ...valid, id: "1" },
+		{ ...valid, text: "長".repeat(100_001) },
 		{ type: "reply", id: REPLY_ID, text: "x" },
 		{ ...valid, extra: 1 },
 		{ ...valid, target: { ...PROMPT, options: [] } },
@@ -639,9 +645,11 @@ test("a malformed reply is rejected and never reaches reply", async () => {
 		{ ...valid, target: { ...FOREIGN_PROMPT, foreign: undefined } },
 		{ ...valid, target: { question: "" } },
 		{ ...valid, target: { question: "def", job: "fix-bug" } },
+		{ ...valid, target: { ...PROMPT, options: Array.from({ length: 33 }, (_, i) => ({ id: `${i}`, label: "x" })) } },
+		{ ...valid, target: { ...PROMPT, options: [{ id: "1", label: "x".repeat(1001) }] } },
 	]) {
 		page.send(message);
-		expect([message, await page.next()]).toEqual([message, { type: "error", text: "not an input" }]);
+		expect([message, await page.next()]).toEqual([message, refused]);
 	}
 	expect(human.replies).toEqual([]);
 });

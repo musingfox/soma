@@ -11,8 +11,12 @@ import {
 	isForeignPrompt,
 	isPrompt,
 	type NoticeKind,
+	type ReplyOutcome,
+	type ReplyTarget,
+	replyTarget,
 	type SaidOutcome,
 } from "../../ports/human.ts";
+import type { ItemMessage, ItemMessages } from "../../ports/item-messages.ts";
 import type { Outbox } from "../../ports/outbox.ts";
 import { escapeHtml, htmlToPlain, markdownToHtml, splitHtml } from "./html.ts";
 import { renderWithSay, speechText, type VoiceRenderer } from "./voice.ts";
@@ -52,6 +56,11 @@ export interface TelegramOptions extends TelegramConfig {
 	 */
 	readonly outbox?: Outbox;
 	/**
+	 * Where the messages carrying an item are recorded, so a reply to one after a restart still reaches the item's agent;
+	 * without one, a reply to any message is an input, as a message that replies to nothing is.
+	 */
+	readonly items?: ItemMessages;
+	/**
 	 * Test-only: called right after Telegram accepted part `index` of a message sent in parts, before its receipt is
 	 * recorded, so a restart smoke can kill the process there. None in prod.
 	 */
@@ -60,8 +69,17 @@ export interface TelegramOptions extends TelegramConfig {
 	readonly renderVoice?: VoiceRenderer;
 }
 
-/** What goes with a message's parts, kept in its delivery record so that a restart sends the rest the same way. */
-type PartsExtra = { readonly markup?: object; readonly silent?: boolean; readonly prompt?: Choices };
+/**
+ * What goes with a message's parts, kept in its delivery record so that a restart sends the rest the same way: `target`
+ * is the item a reply to it answers, and `replyTo` the message from the chat it replies to.
+ */
+type PartsExtra = {
+	readonly markup?: object;
+	readonly silent?: boolean;
+	readonly prompt?: Choices;
+	readonly target?: ReplyTarget;
+	readonly replyTo?: number;
+};
 
 const REQUEST_PREFIX = "telegram:";
 /** The entry kind of this client's inputs, by which the core says what this chat does with each push. */
@@ -76,6 +94,7 @@ export const ABILITIES = [
 	"Telegram（人的手機）：markdown 照你寫的原樣送出，Telegram 顯示成格式（GitHub Flavored Markdown）：標題、表格、清單、程式碼區塊、引用、連結，以及可折疊的 `<details><summary>摘要</summary>…</details>` 區段。",
 	"長的細節放進收合的 `<details>` 區段，上面只留一行摘要，讓人在手機上先看到短的回答。",
 	"你用 `ask` 問的問題，選項會顯示成訊息下的按鈕，人按一個就是回答。",
+	"人在 Telegram 用「回覆」回一則決定項目或 agent「需要你」的訊息時，soma 直接把那段話交給那個 agent，不經過你，你也看不到那則訊息；送給 job 的會記在 `jobs` 列出的 decisions 裡。",
 	`超過 ${RICH_LIMIT} 位元組（UTF-8，中文一字約 3 位元組）的訊息改送分段的簡單格式：標題變粗體、表格變等寬文字，\`<details>\` 只顯示成原始文字，不會收合。Telegram 拒收的訊息也改用這種簡單格式重送。Telegram 說明的上限另有 500 個區塊、表格 20 欄。`,
 ].join("\n");
 const EMPTY_ANSWER = "（這一輪沒有文字回答）";
@@ -116,7 +135,13 @@ const UpdateSchema = z
 	.object({
 		update_id: z.number(),
 		message: z
-			.object({ message_id: z.number(), chat: z.object({ id: z.number() }).passthrough(), text: z.string().optional() })
+			.object({
+				message_id: z.number(),
+				chat: z.object({ id: z.number() }).passthrough(),
+				text: z.string().optional(),
+				// The message it replies to: https://core.telegram.org/bots/api#message
+				reply_to_message: z.object({ message_id: z.number() }).passthrough().optional(),
+			})
 			.passthrough()
 			.optional(),
 		// A press on a draft's stop button names only the chat and the draft: https://core.telegram.org/bots/api#messagegenerationstopped
@@ -251,6 +276,42 @@ const SAID_REFUSALS: Record<
 	not_waiting: "agent 已經不在等這個回答",
 };
 
+/**
+ * What makes a message a reply to the chat's message `messageId`; one that is gone by then does not stop it:
+ * https://core.telegram.org/bots/api#replyparameters
+ */
+const replying = (messageId: number) => ({
+	reply_parameters: { message_id: messageId, allow_sending_without_reply: true },
+});
+
+/** What the chat is told of a reply to an item, as a reply to it, worded as a press's result is. */
+export function replyText(outcome: ReplyOutcome): string {
+	if (outcome.sent) {
+		if ("chose" in outcome) return `已選：${outcome.chose}`;
+		return outcome.declined === undefined ? "已送出你的回覆" : `已選：${outcome.declined}，並送出你的回覆`;
+	}
+	const declined =
+		"declined" in outcome && outcome.declined !== undefined ? `已選：${outcome.declined}，但` : undefined;
+	switch (outcome.refusal) {
+		case "not_waiting":
+			return "未送出：這個項目已經不在等回答了";
+		case "no_decline":
+			return "未送出：這個提示沒有表示「不」的選項；要選哪個，回覆按鈕的編號或文字，或到 agent 的畫面回答";
+		case "auth":
+			return `未送出：${REFUSALS.auth}`;
+		case "unreadable":
+			return "未送出：畫面讀不出選項，或游標停不到選項上，可以再回覆一次";
+		case "busy":
+			return `${declined ?? ""}agent 一直沒有停下來接收輸入，你的回覆未送出`;
+		case "unsent":
+			return declined === undefined ? `未送出：${outcome.reason}` : `${declined}你的回覆未送出：${outcome.reason}`;
+		case "unsure":
+			return declined === undefined
+				? PRESS_UNKNOWN
+				: `${declined}不確定你的回覆有沒有送出：出錯了，請到 agent 的畫面確認`;
+	}
+}
+
 // A card name is kebab-case and a fingerprint hex, so neither holds the separator.
 const callbackData = (card: string, { option, fingerprint }: Answer) => `${option}:${fingerprint}:${card}`;
 
@@ -284,8 +345,12 @@ function parseForeignData(data: string | undefined): { key: string; answer: Answ
 	return { key, answer: { option, fingerprint } };
 }
 
-/** One button per option, or none when a button's data would not fit: a cut card name would answer another job. */
+/**
+ * One button per option, or none when a button's data would not fit, since a cut card name would answer another job, or
+ * when there is no option, as on a job's 需要你 question that lists none.
+ */
 function keyboard(choices: Choices) {
+	if (choices.options.length === 0) return undefined;
 	const data = isPrompt(choices)
 		? (id: string) => callbackData(choices.card, { option: id, fingerprint: choices.fingerprint })
 		: isForeignPrompt(choices)
@@ -336,8 +401,10 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
  * The Telegram client: each text message from the configured chat is an input, and answers and failures of this
  * client's inputs, failures of rounds the core started, and notices go back to that chat. A question that offers
  * choices gets a button per option; a press from that chat goes to the agent, a job or a foreign one, as the human's own
- * answer. A message Telegram delivers again keeps its requestId, so the core admits it
- * once; the update offset only lives in memory. A round's draft offers a stop button; a press from that chat asks the
+ * answer. A message carrying an item, a decision item or a job's 需要你 question, is recorded in `items`, and a message
+ * from that chat replying to one goes to the item's agent through `HumanPort.reply`, with no round, the chat told how
+ * it went in a reply to it. A message Telegram delivers again keeps its requestId, so the core admits it, or sends a
+ * reply on, once; the update offset only lives in memory. A round's draft offers a stop button; a press from that chat asks the
  * core to stop the round, which ends with only a 🫡 reaction. Polling that fails for `outageAlertMs` calls `alert` once,
  * and the poll that then succeeds tells the chat when Telegram was unreachable. A message sent in parts is recorded in
  * `outbox`, and the next start sends what a stop or a crash left unsent before anything else. With `voice`, each
@@ -451,7 +518,15 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		entry.messageIds.push(messageId);
 		shown.set(key, entry);
 	};
-	const { outbox } = options;
+	const { outbox, items } = options;
+	// The item a message carries, recorded once Telegram accepted it, so a reply to any of its parts answers that item. A
+	// record that cannot be written is reported, and a reply to that message is an input.
+	const remember = async (target: ReplyTarget | undefined, messageIds: readonly number[], buttons?: number) => {
+		if (items === undefined || target === undefined || messageIds.length === 0) return;
+		await items.record(messageIds, { target, ...(buttons !== undefined && { buttons }) }).catch((error: unknown) => {
+			if (!signal.aborted) onError(error);
+		});
+	};
 	// Whether a write to the delivery record went; one that did not is reported.
 	const recorded = (write: Promise<void>) =>
 		write.then(
@@ -466,17 +541,27 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	 * part's receipt goes into it before the next part goes. A part that fails ends the record failed and the rest stays
 	 * unsent, as without a record; one that fails because soma is stopping leaves the record sending, for the next start.
 	 * A receipt that cannot be written stops the message there too, its record left sending: the next start sends that
-	 * part again and the rest after it, so no more than that one part shows twice.
+	 * part again and the rest after it, so no more than that one part shows twice. `earlier` holds the message ids of the
+	 * parts before `from`, so the item the message carries is recorded with every part.
 	 */
-	const sendParts = async (parts: readonly string[], from: number, extra: PartsExtra, id?: string) => {
-		const { markup, silent = false, prompt } = extra;
+	const sendParts = async (
+		parts: readonly string[],
+		from: number,
+		extra: PartsExtra,
+		id?: string,
+		earlier: readonly number[] = [],
+	) => {
+		const { markup, silent = false, prompt, target, replyTo } = extra;
+		const messageIds = [...earlier];
 		for (let index = from; index < parts.length; index++) {
-			const last = index === parts.length - 1 && markup !== undefined;
+			const final = index === parts.length - 1;
+			const last = final && markup !== undefined;
 			let sent: unknown;
 			try {
 				sent = await sendPart(parts[index] ?? "", {
 					...(last ? { reply_markup: markup } : {}),
 					...(silent ? { disable_notification: true } : {}),
+					...(index === 0 && replyTo !== undefined ? replying(replyTo) : {}),
 				});
 			} catch (error) {
 				if (signal.aborted) return;
@@ -487,6 +572,9 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			}
 			if (parts.length > 1) options.afterPart?.(index);
 			if (last) keep(prompt, sent);
+			const messageId = messageIdOf(sent);
+			if (messageId !== undefined) messageIds.push(messageId);
+			if (final) await remember(target, messageIds, last ? messageId : undefined);
 			// Telegram answers with the Message it made; 0, which no message has, when the answer names none.
 			if (
 				outbox !== undefined &&
@@ -511,14 +599,20 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		for (const record of records) {
 			const from = record.receipts.indexOf(null);
 			if (signal.aborted || record.parts === undefined || from === -1) continue;
+			const earlier = record.receipts.slice(0, from).filter((receipt): receipt is number => (receipt ?? 0) > 0);
 			if (await recorded(outbox.resend(record.id, from)))
-				await sendParts(record.parts, from, (record.extra ?? {}) as PartsExtra, record.id);
+				await sendParts(record.parts, from, (record.extra ?? {}) as PartsExtra, record.id, earlier);
 		}
 	})().catch(reported);
 	const send = (
 		text: string,
 		markup?: object,
-		{ silent = false, prompt }: { silent?: boolean; prompt?: Choices } = {},
+		{
+			silent = false,
+			prompt,
+			target,
+			replyTo,
+		}: { silent?: boolean; prompt?: Choices; target?: ReplyTarget; replyTo?: number } = {},
 	) => {
 		sending = sending
 			.then(async () => {
@@ -527,15 +621,17 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 				const markdown = text.trim() === "" ? EMPTY_ANSWER : text;
 				if (Buffer.byteLength(markdown) <= RICH_LIMIT) {
 					try {
-						return keep(
-							prompt,
-							await patiently("sendRichMessage", {
-								chat_id: chatId,
-								rich_message: { markdown },
-								...(markup !== undefined ? { reply_markup: markup } : {}),
-								...(silent ? { disable_notification: true } : {}),
-							}),
-						);
+						const sent = await patiently("sendRichMessage", {
+							chat_id: chatId,
+							rich_message: { markdown },
+							...(markup !== undefined ? { reply_markup: markup } : {}),
+							...(silent ? { disable_notification: true } : {}),
+							...(replyTo !== undefined ? replying(replyTo) : {}),
+						});
+						keep(prompt, sent);
+						const messageId = messageIdOf(sent);
+						if (messageId !== undefined) await remember(target, [messageId], markup && messageId);
+						return;
 					} catch (error) {
 						if (!signal.aborted) onError(error);
 						if (!(error instanceof Refused)) return;
@@ -546,6 +642,8 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 					...(markup !== undefined && { markup }),
 					...(silent && { silent }),
 					...(prompt !== undefined && { prompt }),
+					...(target !== undefined && { target }),
+					...(replyTo !== undefined && { replyTo }),
 				};
 				// Recorded before the first part goes. One that cannot be written is reported and the message goes
 				// without it, so a crash before its last part loses the rest, as before records.
@@ -758,10 +856,12 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	};
 
 	// A push the core starts: it says whether this chat rings, shows it without a sound, or leaves it to the history.
+	// One that carries an item, a decision item or a job's question, is recorded with it, buttons or not.
 	const push = (text: string, delivery: Delivery, choices?: Choices) => {
 		if (delivery === "log") return;
 		const markup = choices && keyboard(choices);
-		send(text, markup, { silent: delivery === "quiet", ...(markup && { prompt: choices }) });
+		const target = replyTarget(choices);
+		send(text, markup, { silent: delivery === "quiet", ...(markup && { prompt: choices }), ...(target && { target }) });
 	};
 
 	// The prefix, not a set of ids sent from here, marks this client's rounds: a round the core finishes after a
@@ -922,6 +1022,51 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		}
 	};
 
+	/**
+	 * The human's message `messageId` replies to a message carrying `item`: the core sends it to the item's agent with no
+	 * round, and the chat is told how it went in a reply to it. A blocked prompt's buttons are held as a press holds them,
+	 * and settle on the option the reply chose, the one that says no included; a question's are settled by the core's
+	 * `said`. The requestId is the one an input of the message would have, so a reply delivered again after a restart
+	 * sends nothing twice.
+	 */
+	const itemReply = async (messageId: number, text: string, { target, buttons }: ItemMessage) => {
+		const held = !("question" in target) && buttons !== undefined && !settled.has(buttons) ? buttons : undefined;
+		if (held !== undefined) {
+			settled.add(held);
+			pressing.set(held, undefined);
+		}
+		let outcome: ReplyOutcome;
+		try {
+			outcome = await human.reply(target, text, {
+				entry: { kind: ENTRY_KIND, data: { messageId } },
+				requestId: `${REQUEST_PREFIX}${messageId}`,
+			});
+		} catch (error) {
+			if (!signal.aborted) onError(error);
+			outcome = { sent: false, refusal: "unsure" };
+		}
+		if (held !== undefined) {
+			const chosen = outcome.sent
+				? "chose" in outcome
+					? outcome.chose
+					: outcome.declined
+				: "declined" in outcome
+					? outcome.declined
+					: undefined;
+			const meanwhile = pressing.get(held);
+			pressing.delete(held);
+			if (chosen !== undefined || meanwhile !== undefined) {
+				const shows = chosen === undefined ? meanwhile : `已選：${chosen}`;
+				await quietly("editMessageReplyMarkup", {
+					chat_id: chatId,
+					message_id: held,
+					reply_markup: { inline_keyboard: [[{ text: shows, disabled: {} }]] },
+				});
+			} else settled.delete(held);
+		}
+		send(replyText(outcome), undefined, { replyTo: messageId });
+	};
+
 	// Telegram failed every poll of this bot for hours on 2026-11-19 and 2026-11-23 while soma ran, and a silent chat
 	// looked like a broken soma. An outage starts at the first failed poll and alerts once every poll has failed for
 	// `outageAlertMs`: a poll still open when that much time has passed decides, alerting when it fails, and a poll that
@@ -992,7 +1137,13 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 						continue;
 					}
 					const { message, callback_query, stopped_message_generation: stopped } = update.data;
-					if (message?.text !== undefined && message.chat.id === chatId) {
+					// A reply to a message carrying an item goes to the item's agent; one to any other message is an input.
+					const repliedTo = message?.text?.trim() ? message.reply_to_message?.message_id : undefined;
+					const item =
+						message?.chat.id === chatId && repliedTo !== undefined ? await items?.find(repliedTo) : undefined;
+					if (message?.text !== undefined && item !== undefined)
+						await itemReply(message.message_id, message.text, item);
+					else if (message?.text !== undefined && message.chat.id === chatId) {
 						const requestId = `${REQUEST_PREFIX}${message.message_id}`;
 						open(requestId);
 						await human.submit({

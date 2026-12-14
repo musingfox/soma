@@ -56,7 +56,7 @@ import {
 } from "./core/harness.ts";
 import { SUMMARY_TOKENS } from "./core/hold.ts";
 import { openHumanPort } from "./core/human-port.ts";
-import { openOutbox } from "./core/outbox.ts";
+import { openItemMessages, openOutbox } from "./core/outbox.ts";
 import { startCore } from "./core/startup.ts";
 import { dreamWiring } from "./dream.ts";
 import { installErrorPrinting } from "./error-printing.ts";
@@ -259,7 +259,8 @@ const dropServer = await serveDrop({
 const { telegram } = config;
 const stopTelegram = new AbortController();
 // The alert of a Telegram outage cannot go through Telegram, so it shows on this Mac, the machine soma runs on. A reply
-// sent in parts is recorded in the db, so a stop or a crash between two parts leaves the rest to the next start.
+// sent in parts is recorded in the db, so a stop or a crash between two parts leaves the rest to the next start, and so
+// is each message carrying an item, so the human's reply to it reaches the item's agent after a restart too.
 const telegramDone =
 	telegram &&
 	runTelegram({
@@ -268,6 +269,7 @@ const telegramDone =
 		signal: stopTelegram.signal,
 		alert: macNotifier(),
 		outbox: openOutbox(root, TELEGRAM_KIND, context),
+		items: openItemMessages(root, TELEGRAM_KIND, context),
 	});
 // Each open page subscribes on its own, so the web takes none of the notices held for the first subscriber. A page
 // that cannot listen (the tailnet address is down, the port taken) leaves soma running without it, as Telegram stays.

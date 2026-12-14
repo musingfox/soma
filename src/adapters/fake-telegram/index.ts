@@ -7,7 +7,13 @@ export interface InlineKeyboard {
 
 export interface MessageUpdate {
 	readonly update_id: number;
-	readonly message: { readonly message_id: number; readonly chat: { readonly id: number }; readonly text: string };
+	readonly message: {
+		readonly message_id: number;
+		readonly chat: { readonly id: number };
+		readonly text: string;
+		/** The message it replies to, by id only: the real API sends the whole Message. */
+		readonly reply_to_message?: { readonly message_id: number; readonly chat: { readonly id: number } };
+	};
 }
 
 export interface CallbackUpdate {
@@ -51,6 +57,8 @@ export interface SentMessage {
 	readonly disable_notification?: true;
 	/** Present only when the message was sent by sendRichMessage; `text` is then its `rich_message.markdown`. */
 	readonly rich?: true;
+	/** Present only when the message was sent as a reply: the `message_id` of its `reply_parameters`. */
+	readonly reply_to?: number;
 }
 
 /** A voice message the fake accepted: https://core.telegram.org/bots/api#sendvoice */
@@ -150,6 +158,12 @@ const stopping = (params: Record<string, unknown>) => ({
 	...(params.keep_on_stop === true && { keep_on_stop: true as const }),
 });
 
+/** The message a send replies to: https://core.telegram.org/bots/api#replyparameters */
+const replyOf = (params: Record<string, unknown>) => {
+	const messageId = (params.reply_parameters as { message_id?: unknown } | undefined)?.message_id;
+	return typeof messageId === "number" ? { reply_to: messageId } : {};
+};
+
 const badButtonData = (markup: InlineKeyboard | undefined) =>
 	markup?.inline_keyboard.flat().some((button) => {
 		const bytes = Buffer.byteLength(button.callback_data ?? "");
@@ -160,7 +174,8 @@ const badButtonData = (markup: InlineKeyboard | undefined) =>
  * A local stand-in for the Telegram Bot API (getUpdates long polling, sendMessage and sendRichMessage with inline buttons, and the
  * answerCallbackQuery and editMessageReplyMarkup calls a button press leads to, setMessageReaction, sendMessageDraft and sendRichMessageDraft,
  * and sendVoice, which takes multipart/form-data) for one bot token, so the
- * client runs over real HTTP without a bot. A draft's stop button is pressed with `stopGeneration`; getUpdates delivers
+ * client runs over real HTTP without a bot. A message from the human may reply to one sent (`deliver`'s `replyTo`), and a
+ * message sent as a reply records its `reply_parameters` (`reply_to`). A draft's stop button is pressed with `stopGeneration`; getUpdates delivers
  * only the update types its `allowed_updates` names. An update stays queued until a getUpdates offset above its id
  * confirms it, as Telegram does; `redeliver` puts one back, as Telegram does when a confirmation was lost.
  */
@@ -304,10 +319,11 @@ export class FakeBotApi {
 					return reply(400, { ok: false, error_code: 400, description: "Bad Request: BUTTON_DATA_INVALID" });
 				const silent = params.disable_notification === true ? { disable_notification: true as const } : {};
 				const mode = parseMode === undefined ? {} : { parse_mode: parseMode };
+				const replyTo = replyOf(params);
 				this.sent.push(
 					markup === undefined
-						? { ...message, ...mode, ...silent }
-						: { ...message, reply_markup: markup, ...mode, ...silent },
+						? { ...message, ...mode, ...silent, ...replyTo }
+						: { ...message, reply_markup: markup, ...mode, ...silent, ...replyTo },
 				);
 				const messageId = this.#nextMessage++;
 				this.receipts.push({ message_id: messageId, text: message.text });
@@ -328,8 +344,11 @@ export class FakeBotApi {
 					return reply(400, { ok: false, error_code: 400, description: "Bad Request: BUTTON_DATA_INVALID" });
 				const silent = params.disable_notification === true ? { disable_notification: true as const } : {};
 				const message = { chat_id: params.chat_id as number, text: markdown, rich: true as const };
+				const replyTo = replyOf(params);
 				this.sent.push(
-					markup === undefined ? { ...message, ...silent } : { ...message, reply_markup: markup, ...silent },
+					markup === undefined
+						? { ...message, ...silent, ...replyTo }
+						: { ...message, reply_markup: markup, ...silent, ...replyTo },
 				);
 				const messageId = this.#nextMessage++;
 				this.receipts.push({ message_id: messageId, text: message.text });
@@ -401,11 +420,16 @@ export class FakeBotApi {
 		return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 	}
 
-	/** Queue a text message from `chatId` as a new update. */
-	deliver(text: string, chatId: number): MessageUpdate {
+	/** Queue a text message from `chatId` as a new update; with `replyTo`, a reply to that message. */
+	deliver(text: string, chatId: number, replyTo?: number): MessageUpdate {
 		const update = {
 			update_id: this.#nextUpdate++,
-			message: { message_id: this.#nextMessage++, chat: { id: chatId }, text },
+			message: {
+				message_id: this.#nextMessage++,
+				chat: { id: chatId },
+				text,
+				...(replyTo !== undefined && { reply_to_message: { message_id: replyTo, chat: { id: chatId } } }),
+			},
 		};
 		this.redeliver(update);
 		return update;

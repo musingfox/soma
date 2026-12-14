@@ -25,7 +25,9 @@ export type PromptChoices = { readonly card: string; readonly fingerprint: strin
 /**
  * A question with a few options that names no card: a press means "the human said this option", through
  * `HumanPort.say`. Asked by soma's model, the option is submitted as the human's input. Listed by a job's agent at the
- * end of its 需要你 reply, it names the job's card in `job`, and the option goes to that agent as its next prompt.
+ * end of its 需要你 reply, it names the job's card in `job`, and the option goes to that agent as its next prompt. A job's
+ * 需要你 reply that lists none is a question of the job too, with no options, so a reply to it can be checked against
+ * the job's turn.
  */
 export type SaidChoices = { readonly question: string; readonly options: Choice[]; readonly job?: string };
 
@@ -46,6 +48,35 @@ export type Choices = PromptChoices | SaidChoices | ForeignChoices;
 export const isPrompt = (choices: Choices): choices is PromptChoices => "card" in choices;
 export const isForeignPrompt = (choices: Choices): choices is ForeignChoices => "foreign" in choices;
 export const isSaid = (choices: Choices): choices is SaidChoices => "question" in choices;
+
+/**
+ * What a reply the human writes to an item's message answers, as the client keeps it with the message: a job's or a
+ * foreign agent's blocked prompt, its options in the order the message shows its buttons, or a job's 需要你 question.
+ */
+export type ReplyTarget = PromptChoices | ForeignChoices | { readonly question: string };
+
+/** What a reply to the message of a notice with `choices` answers; none for a question soma's model asked, or none. */
+export function replyTarget(choices: Choices | undefined): ReplyTarget | undefined {
+	if (choices === undefined) return undefined;
+	if (!isSaid(choices)) return choices;
+	return choices.job === undefined ? undefined : { question: choices.question };
+}
+
+/**
+ * What became of a reply to an item. `chose`: the text named one of the prompt's buttons, and it was pressed. `declined`:
+ * the prompt's option that says no went first, and the text after it, when it went. `not_waiting`: the agent no longer
+ * waits on the item, so nothing was sent. `no_decline`: the text named no button and the prompt has no option that says
+ * no, so nothing was sent. `busy`: the agent took no input within the wait after the no. `unsent`: the agent side
+ * refused the text before typing anything, for `reason`. `unsure`: sending failed after some of it may have reached
+ * the agent, or a reply delivered again finds its first delivery cut short.
+ */
+export type ReplyOutcome =
+	| { readonly sent: true; readonly chose: string }
+	| { readonly sent: true; readonly declined?: string }
+	| { readonly sent: false; readonly refusal: "not_waiting" | "no_decline" | "auth" | "unreadable" }
+	| { readonly sent: false; readonly refusal: "busy"; readonly declined: string }
+	| { readonly sent: false; readonly refusal: "unsent"; readonly reason: string; readonly declined?: string }
+	| { readonly sent: false; readonly refusal: "unsure"; readonly declined?: string };
 
 /** `no_job`: no job has that card. `gone`: no foreign agent has that key now. */
 export type HumanAnswerOutcome = AnswerOutcome | { readonly sent: false; readonly refusal: "no_job" | "gone" };
@@ -134,6 +165,14 @@ export interface HumanPort {
 	 * job's agent listed, the label goes to that agent as its next prompt instead, while the job still waits on it.
 	 */
 	say(question: string, option: string, input: Omit<HumanInput, "content">): Promise<SaidOutcome>;
+	/**
+	 * The human's reply to an item's message, sent by code to the item's agent with no model round and no root input. On
+	 * a blocked prompt, a text that names a button (its position, 1 at the top, or its label) presses it; any other text
+	 * presses the option that says no, then goes to the agent as its next input once it takes one. On a job's 需要你
+	 * question the text goes to the job as its next prompt, while the job still waits on that turn. Once per
+	 * `requestId`: a reply delivered again gets the first one's outcome, and sends nothing.
+	 */
+	reply(target: ReplyTarget, text: string, input: Omit<HumanInput, "content">): Promise<ReplyOutcome>;
 	/**
 	 * The human asks to stop the round the input with `requestId` belongs to; says whether it took. It takes only while
 	 * that input is among the running round's, so a late or repeated ask, or one for a queued or settled input, stops

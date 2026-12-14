@@ -195,8 +195,10 @@ export function eventBridge(conversation: Conversation, agents: AgentPort, conte
 				const judged = judgementLines(untoldDecisions(current));
 				if (read !== undefined)
 					doc.jobs[index] = { ...(doc.jobs[index] as Job), toldDecisions: current.decisions.length };
-				// Options a 需要你 reply lists in the launch rules' form go as the question's buttons, and out of its text.
-				const listed = read !== undefined && outcome === "需要你" ? listedOptions(read) : undefined;
+				// Options a 需要你 reply lists in the launch rules' form go as the question's buttons, and out of its text. One
+				// that lists none is a question of the job too, with no buttons, so a reply to it is checked against this turn.
+				const needsYou = read !== undefined && outcome === "需要你";
+				const listed = needsYou ? (listedOptions(read) ?? { text: read, options: [] }) : undefined;
 				if (listed !== undefined && next.resultId !== undefined) {
 					const text = clip(listed.text.trim());
 					const asked = { card: next.card, turn: next.resultId, at: new Date().toISOString(), text };

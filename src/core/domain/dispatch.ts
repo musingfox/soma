@@ -4,6 +4,8 @@ import type { Outcome } from "./report.ts";
 // Type aliases, not interfaces: a job is stored as JSON, and only aliases and mutable arrays fit its JsonValue type.
 /** The reason an answered decision carries when the human pressed the option themselves, not the model. */
 export const HUMAN_CHOSEN = "人親自選的選項";
+/** The reason a replied decision carries when the text is what the human wrote in reply to the job's item. */
+export const HUMAN_TYPED = "人親自回覆的文字";
 
 export type Decision = {
 	readonly at: string;
@@ -146,11 +148,16 @@ const inert = (text: string) =>
  * passes for the section's own lines, and none can open or close the section's tag.
  */
 export function jobQuestions(
-	asked: readonly { readonly options: readonly Choice[]; readonly said?: string; readonly job?: JobQuestion }[],
+	asked: readonly {
+		readonly options: readonly Choice[];
+		readonly said?: string;
+		readonly replied?: string;
+		readonly job?: JobQuestion;
+	}[],
 	jobs: readonly Job[],
 ): string {
-	const open = asked.flatMap(({ options, said, job: question }) => {
-		if (question === undefined || said !== undefined) return [];
+	const open = asked.flatMap(({ options, said, replied, job: question }) => {
+		if (question === undefined || options.length === 0 || said !== undefined || replied !== undefined) return [];
 		const job = jobs.find((each) => each.card === question.card);
 		if (job === undefined || !awaitsAnswer(job, question)) return [];
 		const quoted = inert(question.text)

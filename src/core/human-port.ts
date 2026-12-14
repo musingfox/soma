@@ -17,7 +17,7 @@ import {
 	type SubmissionRecord,
 	type TaskId,
 } from "@earendil-works/pi-durable";
-import { type AgentPort, type AgentState, PromptRefused } from "../ports/agent.ts";
+import type { AgentPort, AgentState } from "../ports/agent.ts";
 import {
 	type Choices,
 	type Delivery,
@@ -31,8 +31,8 @@ import {
 	type SaidOutcome,
 	type SomaEvent,
 } from "../ports/human.ts";
-import { awaitsAnswer, type Decision, HUMAN_CHOSEN } from "./domain/dispatch.ts";
-import { foreignKey, type Told } from "./domain/foreign.ts";
+import { awaitsAnswer, HUMAN_CHOSEN } from "./domain/dispatch.ts";
+import type { Told } from "./domain/foreign.ts";
 import {
 	deliveries,
 	escalates,
@@ -60,6 +60,7 @@ import {
 	textOf,
 } from "./hold.ts";
 import { failureContent, failureReason, isForwarded, NOTICE, noticeEntry } from "./notice.ts";
+import { replies } from "./reply.ts";
 
 /**
  * The class a notice entry names. One that names none is a fault in the code that wrote it: it is logged and pushed as
@@ -109,6 +110,9 @@ export interface PushOptions {
 	readonly summarizer?: Summarizer;
 	/** How long a summary's model call may take; 120 s by default. */
 	readonly summaryMs?: number;
+	/** How long a reply's text waits, after the no, for the agent to take input (`REPLY_WAIT_MS`), and how often it tries. */
+	readonly replyWaitMs?: number;
+	readonly replyPollMs?: number;
 }
 
 const FIFTEEN_MINUTES = 15 * 60_000;
@@ -182,7 +186,7 @@ const pushedAnswer = (content: string): Push => ({ kind: "report", class: "outco
 export async function openHumanPort(
 	harness: Harness,
 	root: Conversation,
-	agents: Pick<AgentPort, "respond" | "prompt" | "listForeign" | "respondForeign">,
+	agents: Pick<AgentPort, "respond" | "prompt" | "listForeign" | "respondForeign" | "promptForeign">,
 	context: Context,
 	push?: PushOptions,
 ): Promise<HumanPort & { close(): Promise<void> }> {
@@ -652,53 +656,14 @@ export async function openHumanPort(
 		}, context);
 	};
 
-	/**
-	 * Sends the label of a job's question, already settled, to its agent as the `reply` tool does, and records it as a
-	 * reply the human chose. A refusal before anything was typed leaves the question unsettled: for an agent busy with a
-	 * turn or a prompt, the job no longer waits on it; for any other reason, the agent may still, and a later press may go.
-	 */
-	const promptJob = async (
-		question: string,
-		card: string,
-		agent: string,
-		label: string,
-	): Promise<SaidOutcome | undefined> => {
-		try {
-			await agents.prompt(agent, label);
-		} catch (error) {
-			if (!(error instanceof PromptRefused)) {
-				console.error(`[soma] prompt of ${agent} with a pressed option:`, error);
-				return { said: false, refusal: "unsure", label };
-			}
-			await root.commit(async (tx) => {
-				const doc = await tx.doc(Questions, root.id);
-				const asked = doc.questions[question];
-				if (asked === undefined) return;
-				const { said: _unsaid, ...rest } = JSON.parse(JSON.stringify(asked)) as typeof asked;
-				doc.questions[question] = rest;
-			}, context);
-			return error.busy
-				? { said: false, refusal: "not_waiting" }
-				: { said: false, refusal: "unsent", reason: error.message };
-		}
-		const decision: Decision = {
-			at: new Date().toISOString(),
-			kind: "question",
-			action: "replied",
-			text: label,
-			reason: HUMAN_CHOSEN,
-		};
-		await root
-			.commit(async (tx) => {
-				const doc = await tx.doc(Dispatches, root.id);
-				const index = doc.jobs.findIndex((each) => each.card === card);
-				const current = doc.jobs[index];
-				if (current !== undefined) doc.jobs[index] = { ...current, decisions: [...current.decisions, decision] };
-			}, context)
-			// The label went: a lost record must not read as a press that failed.
-			.catch((error: unknown) => console.error("[soma] reply decision:", error));
-		return undefined;
-	};
+	const toAgents = replies({
+		root,
+		context,
+		agents,
+		emit,
+		...(push?.replyWaitMs !== undefined && { waitMs: push.replyWaitMs }),
+		...(push?.replyPollMs !== undefined && { pollMs: push.replyPollMs }),
+	});
 
 	return {
 		async submit(input) {
@@ -725,6 +690,7 @@ export async function openHumanPort(
 				if (asked === undefined) return { said: false, refusal: "no_question" };
 				const labelOf = (id: string) => asked.options.find((each) => each.id === id)?.label;
 				if (asked.said !== undefined) return { said: false, refusal: "settled", label: labelOf(asked.said) ?? "" };
+				if (asked.replied !== undefined) return { said: false, refusal: "settled", label: asked.replied };
 				const label = labelOf(option);
 				if (label === undefined) return { said: false, refusal: "unknown_option" };
 				const { job } = asked;
@@ -746,7 +712,7 @@ export async function openHumanPort(
 			}, context);
 			const { agent, ...outcome } = claimed;
 			if (outcome.said && outcome.job !== undefined && agent !== undefined) {
-				const sent = await promptJob(question, outcome.job, agent, outcome.label);
+				const sent = await toAgents.promptJob(question, outcome.job, agent, outcome.label, HUMAN_CHOSEN);
 				if (sent !== undefined) return sent;
 			}
 			if (outcome.said) emit({ type: "said", question, label: outcome.label });
@@ -795,10 +761,11 @@ export async function openHumanPort(
 		},
 		// No model round and nothing recorded: a foreign agent has no job to keep a decision on. A key no agent listed now
 		// gives is refused before anything is sent.
-		async respondForeign(key, answer) {
-			const agent = (await agents.listForeign()).find(({ id }) => foreignKey(id) === key);
-			if (agent === undefined) return { sent: false, refusal: "gone" };
-			return agents.respondForeign(agent.id, answer);
+		respondForeign: toAgents.respondForeign,
+		// No model round and no root input: what went to a job is recorded on it as its decisions, which `jobs` shows.
+		async reply(target, text, input) {
+			await present(input.entry.kind);
+			return toAgents.reply(target, text, input.requestId);
 		},
 		async close() {
 			clearInterval(checker);

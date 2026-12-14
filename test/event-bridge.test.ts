@@ -552,7 +552,7 @@ test("a 失敗 reply longer than the notice keeps the whole reply as the notice'
 	expect(notice?.detail).toBe(`agent card-a（卡片 card-a）這一輪結束了：\n${reply}`);
 });
 
-test("a 需要你 reply listing options in the launch rules' form becomes a question offering them; one without offers none", async () => {
+test("a 需要你 reply listing options in the launch rules' form becomes a question offering them; one without is a question of its turn offering none", async () => {
 	const agents = new FakeAgentPort();
 	const soma = await dispatched(await database(), agents, "card-a");
 	agents.emit("card-a", { state: "idle" });
@@ -582,10 +582,14 @@ test("a 需要你 reply listing options in the launch rules' form becomes a ques
 		detail: "agent card-a（卡片 card-a）這一輪結束了：\n結果：需要你\n選 A 還是 B？\n選項：\n1. A\n2. B",
 	});
 	// A reply the notice holds whole keeps no detail.
+	const open = (plain?.data as { choices?: { question?: string } } | undefined)?.choices?.question;
+	expect(open).toMatch(/^[0-9a-f]{16}$/);
+	expect(open).not.toBe(question);
 	expect(plain?.data).toEqual({
 		kind: "question",
 		class: "action",
 		content: "agent card-a（卡片 card-a）這一輪結束了：\n結果：需要你\n要用哪個 server？",
+		choices: { question: open, options: [], job: "card-a" },
 	});
 	const asked = (await soma.harness.snapshot(Questions, soma.root.id, context))?.questions;
 	expect(asked).toEqual({
@@ -595,6 +599,10 @@ test("a 需要你 reply listing options in the launch rules' form becomes a ques
 				{ id: "2", label: "B" },
 			],
 			job: { card: "card-a", turn: "msg_1", at: expect.any(String), text: "結果：需要你\n選 A 還是 B？" },
+		},
+		[open ?? ""]: {
+			options: [],
+			job: { card: "card-a", turn: "msg_2", at: expect.any(String), text: "結果：需要你\n要用哪個 server？" },
 		},
 	});
 });

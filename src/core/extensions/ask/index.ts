@@ -17,10 +17,19 @@ import { noticeEntry } from "../../notice.ts";
 import { inputKinds } from "../interfaces/index.ts";
 
 /**
- * A question asked the human, and the option they said once they pressed one. `job` names the turn of the job whose
- * agent listed the options; a question soma's model asked has none.
+ * A question asked the human, and the option they said once they pressed one, or the text they replied with to a job's
+ * question. `job` names the turn of the job whose agent asked, with the options it listed, if any; a question soma's
+ * model asked has none.
  */
-export type Asked = { readonly options: Choice[]; readonly said?: string; readonly job?: JobQuestion };
+export type Asked = {
+	readonly options: Choice[];
+	readonly said?: string;
+	readonly replied?: string;
+	readonly job?: JobQuestion;
+};
+
+/** Whether the question was answered, by a press or a reply: it is offered no more. */
+export const answered = (asked: Asked) => asked.said !== undefined || asked.replied !== undefined;
 
 /** The questions asked with options, by question id; one is settled in the commit that submits its press. */
 export const Questions = defineDoc<{ questions: Record<string, Asked> }>({
@@ -33,16 +42,16 @@ export const Questions = defineDoc<{ questions: Record<string, Asked> }>({
 	checkpointWhen: () => false,
 });
 
-/** The ids of the questions whose option was pressed, so their buttons are offered no more. */
+/** The ids of the questions answered by a press or a reply, so they are offered no more. */
 export async function saidQuestions(tx: Tx, conversationId: ConversationId): Promise<Set<string>> {
 	const { questions } = await tx.doc(Questions, conversationId);
-	return new Set(Object.keys(questions).filter((id) => questions[id]?.said !== undefined));
+	return new Set(Object.keys(questions).filter((id) => answered(questions[id] as Asked)));
 }
 
 /**
- * Records the options a job's agent listed at the end of its 需要你 reply as a question naming the job, in the commit
- * that tells the human of the turn, and returns its choices. The id comes from the job and its turn, so the same turn
- * asks once.
+ * Records a job's 需要你 turn as a question naming the job, with the options its agent listed at the end of the reply,
+ * or none, in the commit that tells the human of the turn, and returns its choices. The id comes from the job and its
+ * turn, so the same turn asks once.
  */
 export async function askForJob(
 	tx: Tx,

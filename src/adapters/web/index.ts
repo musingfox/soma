@@ -256,7 +256,8 @@ export async function startWeb(options: WebOptions): Promise<WebServer> {
 		if (event.type === "notice") {
 			if (event.kind === "forwarded") return undefined;
 			const delivery = deliveryTo(event, ENTRY_KIND);
-			const { choices } = event;
+			// A job's question that lists no options has nothing to press here.
+			const choices = event.choices?.options.length === 0 ? undefined : event.choices;
 			return delivery === "log"
 				? undefined
 				: {

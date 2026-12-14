@@ -123,6 +123,7 @@ export class FakeAgentPort implements AgentPort {
 		if (state !== "idle" && state !== "done") {
 			throw new PromptRefused(
 				`foreign agent ${id} is ${state ?? "without a status"}: a prompt goes only to idle or done`,
+				{ busy: state === "working" || state === "blocked" },
 			);
 		}
 		this.foreignPrompts.push({ id, text });

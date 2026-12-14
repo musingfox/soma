@@ -479,6 +479,10 @@ test("a prompt's options reach every open page as the core gave them; a question
 	const said = { question: "abc", options: OPTIONS, job: "fix-bug" };
 	human.emit({ type: "notice", kind: "question", class: "action", content: "選一個", choices: said });
 	expect(await page.next()).toEqual({ type: "notice", kind: "question", text: "選一個", loud: true, choices: said });
+	// A job's 需要你 question that lists no options offers nothing to press.
+	const unlisted = { question: "def", options: [], job: "fix-bug" };
+	human.emit({ type: "notice", kind: "question", class: "action", content: "要用哪個？", choices: unlisted });
+	expect(await page.next()).toEqual({ type: "notice", kind: "question", text: "要用哪個？", loud: true });
 });
 
 test("a respond press calls HumanPort respond once, with no say, submit or round, and answers the pressing page", async () => {

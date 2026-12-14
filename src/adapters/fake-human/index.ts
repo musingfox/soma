@@ -5,6 +5,8 @@ import type {
 	HumanPort,
 	MessageClass,
 	NoticeKind,
+	ReplyOutcome,
+	ReplyTarget,
 	SaidOutcome,
 	SomaEvent,
 } from "../../ports/human.ts";
@@ -19,6 +21,13 @@ export class FakeHumanPort implements HumanPort {
 		[];
 	/** What the next `say` returns. */
 	saidOutcome: SaidOutcome = { said: true, label: "" };
+	readonly replies: {
+		readonly target: ReplyTarget;
+		readonly text: string;
+		readonly input: Omit<HumanInput, "content">;
+	}[] = [];
+	/** What the next `reply` returns. */
+	replyOutcome: ReplyOutcome = { sent: true };
 	readonly stops: string[] = [];
 	/** What the next `stop` returns. */
 	stopOutcome = true;
@@ -51,6 +60,11 @@ export class FakeHumanPort implements HumanPort {
 	async say(question: string, option: string, input: Omit<HumanInput, "content">): Promise<SaidOutcome> {
 		this.said.push({ question, option, input });
 		return this.saidOutcome;
+	}
+
+	async reply(target: ReplyTarget, text: string, input: Omit<HumanInput, "content">): Promise<ReplyOutcome> {
+		this.replies.push({ target, text, input });
+		return this.replyOutcome;
 	}
 
 	async stop(requestId: string): Promise<boolean> {

@@ -1,6 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { type Conversation, defineDoc } from "@earendil-works/pi-durable";
+import type { ItemMessage, ItemMessages } from "../ports/item-messages.ts";
 import type { DeliveryRecord, Outbox } from "../ports/outbox.ts";
 
 type Stored = {
@@ -90,5 +91,46 @@ export function openOutbox(root: Conversation, client: string, context: Context)
 				return undefined;
 			}),
 		failed: (id, reason) => change(id, (record, records) => end(records, record, "failed", reason)),
+	};
+}
+
+type StoredItem = { client: string; messageIds: number[]; target: JsonValue; buttons?: number };
+
+/** The item messages of every client, oldest first, the newest `ITEMS_KEPT` of them. */
+export const ItemMessagesDoc = defineDoc<{ messages: StoredItem[] }>({
+	kind: "soma.items",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({ messages: [] }),
+	checkpointWhen: () => false,
+});
+
+/** A reply goes to a recent item: one this far back has long been answered or left. */
+export const ITEMS_KEPT = 200;
+
+/** `client`'s item messages, in the root conversation's `soma.items` doc. */
+export function openItemMessages(root: Conversation, client: string, context: Context): ItemMessages {
+	return {
+		record: (messageIds, { target, buttons }) =>
+			root.commit(async (tx) => {
+				const doc = await tx.doc(ItemMessagesDoc, root.id);
+				const stored: StoredItem = {
+					client,
+					messageIds: [...messageIds],
+					target: JSON.parse(JSON.stringify(target)) as JsonValue,
+					...(buttons !== undefined && { buttons }),
+				};
+				doc.messages = [...doc.messages.slice(-(ITEMS_KEPT - 1)), stored];
+			}, context),
+		find: (messageId) =>
+			root.commit(async (tx) => {
+				const { messages } = await tx.doc(ItemMessagesDoc, root.id);
+				const found = messages.findLast((each) => each.client === client && each.messageIds.includes(messageId));
+				return found === undefined
+					? undefined
+					: (JSON.parse(JSON.stringify({ target: found.target, buttons: found.buttons })) as ItemMessage);
+			}, context),
 	};
 }

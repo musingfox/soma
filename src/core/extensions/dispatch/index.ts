@@ -444,6 +444,42 @@ export const awaitsDeferral = (card: string, at: number) =>
 	`runs to take a reply now, and this one is not delivered. At ${new Date(at).toISOString()} soma resumes the job's ` +
 	"session and gives it the deferred instruction; a reply can go to it once it is running again.";
 
+/**
+ * The card's job as a reply to it finds it, copied out, and why a reply cannot go to it now, if it cannot: a hand-off
+ * soma stopped has no process left to take it. A deferral pending resumes it in its session when it falls due, and
+ * without one the session is the human's again, which only a new hand-off or dispatch reaches.
+ */
+export async function replyTarget(
+	tx: Tx,
+	conversationId: Conversation["id"],
+	card: string,
+): Promise<{ job?: Job; refused?: string }> {
+	const found = (await tx.doc(Dispatches, conversationId)).jobs.find((each) => each.card === card);
+	if (found === undefined) return {};
+	// Copied out as JSON: a doc is a live proxy only valid inside its commit.
+	const job = JSON.parse(JSON.stringify(found)) as Job;
+	if (job.handoff !== true || job.reclaim?.phase !== "stopped") return { job };
+	const { items } = await tx.doc(Deferrals, conversationId);
+	const pending = Object.values(items).filter((item) => item.agent === job.agent);
+	const due = pending.length === 0 ? undefined : Math.min(...pending.map((item) => item.at));
+	return { job, refused: due === undefined ? releasedSession(job.card) : awaitsDeferral(job.card, due) };
+}
+
+/** Records on the card's job that `text` went to its agent as its next prompt, for `reason`. */
+export async function recordReply(
+	tx: Tx,
+	conversationId: Conversation["id"],
+	card: string,
+	text: string,
+	reason: string,
+): Promise<void> {
+	const decision: Decision = { at: new Date().toISOString(), kind: "question", action: "replied", text, reason };
+	const doc = await tx.doc(Dispatches, conversationId);
+	const index = doc.jobs.findIndex((each) => each.card === card);
+	const current = doc.jobs[index];
+	if (current !== undefined) doc.jobs[index] = { ...current, decisions: [...current.decisions, decision] };
+}
+
 /** A soma given no handover has no rex hangar to hand over to. */
 const NO_HANGAR: AgentHandover = {
 	handOver: async () => ({
@@ -635,37 +671,11 @@ export function dispatchExtension(
 		replay: "unsafe",
 		execute: async (args, api, context) => {
 			const home = await homeOfCall(api, context);
-			// Copied out as JSON: a doc is a live proxy only valid inside its commit.
-			const { job, due } = await api.commit(async (tx) => {
-				const found = (await tx.doc(Dispatches, home)).jobs.find((each) => each.card === args.card);
-				const { items } = await tx.doc(Deferrals, home);
-				const pending = Object.values(items).filter((item) => item.agent === found?.agent);
-				const due = pending.length === 0 ? undefined : Math.min(...pending.map((item) => item.at));
-				return { job: found && (JSON.parse(JSON.stringify(found)) as Job), due };
-			}, context);
+			const { job, refused } = await api.commit((tx) => replyTarget(tx, home, args.card), context);
 			if (job === undefined) return text({ sent: false, error: `no job for card ${args.card}` });
-			// No process is left to take it: a deferral pending resumes it in its session when it falls due, and without one
-			// the session is the human's again, which only a new hand-off or dispatch reaches.
-			if (job.handoff === true && job.reclaim?.phase === "stopped") {
-				return text({
-					sent: false,
-					refused: due === undefined ? releasedSession(job.card) : awaitsDeferral(job.card, due),
-				});
-			}
+			if (refused !== undefined) return text({ sent: false, refused });
 			await agents.prompt(job.agent, args.text);
-			const decision: Decision = {
-				at: new Date().toISOString(),
-				kind: "question",
-				action: "replied",
-				text: args.text,
-				reason: args.reason,
-			};
-			await api.commit(async (tx) => {
-				const doc = await tx.doc(Dispatches, home);
-				const index = doc.jobs.findIndex((each) => each.card === args.card);
-				const current = doc.jobs[index];
-				if (current !== undefined) doc.jobs[index] = { ...current, decisions: [...current.decisions, decision] };
-			}, context);
+			await api.commit((tx) => recordReply(tx, home, args.card, args.text, args.reason), context);
 			return { ...text({ sent: true }), details: FORWARDED };
 		},
 	});

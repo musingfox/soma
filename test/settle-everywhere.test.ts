@@ -481,3 +481,26 @@ test("a foreign agent no longer listed settles its prompt on both", async () => 
 	await vi.waitFor(() => expect(buttonsOf(api, messageId)).toEqual(chosen(ELSEWHERE)));
 	await vi.waitFor(() => expect(waitsOnPage(web, notice)).toBe(false));
 });
+
+test("an item message recorded before settles were kept is left as it shows at the first start, its item long answered", async () => {
+	const db = await database();
+	const agents = new RexLike();
+	const { api, apiBase } = await bot();
+	const first = await soma(db, agents, apiBase);
+	await first.stop();
+	// As the release before wrote it: no `settled`, its message answered back then and showing `已選：Yes`.
+	const target = { card: "card-a", fingerprint: "f00d", options: [{ id: "1", label: "Yes" }] };
+	const harness = await openHarness(db, [], context);
+	const root = await harness.root(context);
+	await root.commit(async (tx) => {
+		(await tx.doc(ItemMessagesDoc, root.id)).messages = [{ client: TELEGRAM, messageIds: [7], target, buttons: 7 }];
+	}, context);
+	await harness.close(context);
+
+	const again = await soma(db, agents, apiBase);
+	const web = await page(again.port);
+	await vi.waitFor(() => expect(web.waiting()).toEqual({ type: "items", prompts: [], foreign: [], questions: [] }));
+	await pause();
+	expect(api.calls).toEqual([]);
+	expect((await again.recorded()).map(({ settled }) => settled)).toEqual([undefined]);
+});

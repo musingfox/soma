@@ -94,7 +94,11 @@ export function openOutbox(root: Conversation, client: string, context: Context)
 	};
 }
 
-type StoredItem = { client: string; messageIds: number[]; target: JsonValue; buttons?: number; settled?: true };
+/**
+ * `settled` is false from the record on and true once the message shows its item settled; a record written before it
+ * was kept has none, and counts as settled, since its message was answered or left long ago, or shows how it was.
+ */
+type StoredItem = { client: string; messageIds: number[]; target: JsonValue; buttons?: number; settled?: boolean };
 
 /** The item messages of every client, oldest first, the newest `ITEMS_KEPT` of them. */
 export const ItemMessagesDoc = defineDoc<{ messages: StoredItem[] }>({
@@ -121,6 +125,7 @@ export function openItemMessages(root: Conversation, client: string, context: Co
 					messageIds: [...messageIds],
 					target: JSON.parse(JSON.stringify(target)) as JsonValue,
 					...(buttons !== undefined && { buttons }),
+					settled: false,
 				};
 				doc.messages = [...doc.messages.slice(-(ITEMS_KEPT - 1)), stored];
 			}, context),
@@ -139,14 +144,14 @@ export function openItemMessages(root: Conversation, client: string, context: Co
 					(each) => each.client === client && each.messageIds.includes(messageId),
 				);
 				const found = doc.messages[index];
-				if (found === undefined || found.settled === true) return;
+				if (found === undefined || found.settled !== false) return;
 				doc.messages[index] = { ...(JSON.parse(JSON.stringify(found)) as StoredItem), settled: true };
 			}, context),
 		unsettled: () =>
 			root.commit(async (tx) => {
 				const { messages } = await tx.doc(ItemMessagesDoc, root.id);
 				return messages
-					.filter((each) => each.client === client && each.settled !== true)
+					.filter((each) => each.client === client && each.settled === false)
 					.map(
 						({ messageIds, target, buttons }) =>
 							JSON.parse(JSON.stringify({ messageIds, target, buttons })) as ItemMessage & { messageIds: number[] },

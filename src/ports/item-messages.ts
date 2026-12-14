@@ -18,6 +18,9 @@ export interface ItemMessages {
 	find(messageId: number): Promise<ItemMessage | undefined>;
 	/** Records that the message one of whose parts is `messageId` shows its item settled; one not recorded is left. */
 	settle(messageId: number): Promise<void>;
-	/** The item messages not recorded settled, oldest first, each with its parts. */
+	/**
+	 * The item messages not recorded settled, oldest first, each with its parts; one recorded before settles were kept
+	 * counts as settled.
+	 */
 	unsettled(): Promise<(ItemMessage & { readonly messageIds: readonly number[] })[]>;
 }

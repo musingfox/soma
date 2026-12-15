@@ -553,3 +553,24 @@ test("a prompt this page answered is not offered again by a reconnect's replay w
 		["回覆", false],
 	]);
 });
+
+test("a question told with no box is shown by the replay to a page that has not shown it, and once on one that has", () => {
+	const BLOCKED = { type: "notice", kind: "question", text: "外部 agent 卡住了", loud: false };
+	const head = () => document.getElementById("bubble")?.dataset.head;
+	socket().open();
+	socket().receive(missed(BLOCKED));
+	expect(bubbleWords()).toBe(BLOCKED.text);
+	expect(document.getElementById("bubble")?.className).toBe("bubble notice quiet");
+	expect(buttons()).toEqual([]);
+	reconnect();
+	socket().receive(missed(BLOCKED));
+	expect(head()).toBe("問題");
+	vi.advanceTimersByTime(60_000);
+	expect(document.getElementById("bubble")?.hidden).toBe(true);
+	// Shown live first: the replay after a reconnect adds nothing.
+	socket().receive({ ...BLOCKED, text: "另一個卡住了", loud: true });
+	vi.advanceTimersByTime(60_000);
+	reconnect();
+	socket().receive(missed({ ...BLOCKED, text: "另一個卡住了" }));
+	expect(document.getElementById("bubble")?.hidden).toBe(true);
+});

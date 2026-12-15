@@ -424,3 +424,41 @@ test("a job blocked on a prompt it was told no notice of is among the items, wit
 	await pause();
 	expect(late.missed()).toEqual([]);
 });
+
+describe.each([
+	{
+		name: "with no options",
+		status: { state: "blocked", kind: "permission", fingerprint: "fedcba9876543210", msg: "Do you want to proceed?" },
+	},
+	{
+		name: "for credentials",
+		status: { state: "blocked", kind: "auth", fingerprint: "0f1e2d3c4b5a6978", msg: "Log in?" },
+	},
+] as const)("a foreign agent blocked on a prompt it cannot be answered on from soma, $name", ({ status }) => {
+	test("is told to a page that connects late as the open page got it, with no buttons, until the agent moves on", async () => {
+		const db = await database();
+		const agents = new RexLike();
+		const { apiBase } = await bot();
+		const run = await soma(db, agents, apiBase);
+		const open = await page(run.port);
+		agents.emitForeign(PANE, status, ++foreignSeq);
+		await run.settle();
+		await vi.waitFor(() => expect(open.notices()).toHaveLength(1));
+		const [live] = open.notices() as [WebNotice];
+		expect(live.choices).toBeUndefined();
+
+		const late = await page(run.port);
+		await late.told();
+		expect(late.waiting()?.foreign).toHaveLength(1);
+		expect(missedOne(late)).toEqual({ ...live, loud: false });
+		expect(open.missed()).toEqual([]);
+
+		agents.emitForeign(PANE, { state: "working" }, ++foreignSeq);
+		await run.settle();
+		await vi.waitFor(() => expect(late.waiting()?.foreign).toEqual([]));
+		const later = await page(run.port);
+		await later.told();
+		await pause();
+		expect(later.missed()).toEqual([]);
+	});
+});

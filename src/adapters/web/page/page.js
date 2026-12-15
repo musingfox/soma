@@ -345,21 +345,26 @@ function offered(message) {
 	return undefined;
 }
 
+/**
+ * The words of the questions shown here with no box, as a foreign agent's prompt it cannot answer from here: such a
+ * notice names no item the page could tell it by.
+ */
+const unanswerable = new Set();
+
 /** Whether a box of the notice's item is here already, as on a page that stayed open through a dropped socket. */
 function shows(message) {
 	const choices = message.choices;
 	if (choices?.card !== undefined || choices?.key !== undefined) return prompts.shows(choices);
 	const question = choices?.question ?? message.reply?.question;
-	return question !== undefined && questions.has(question);
+	if (question === undefined) return unanswerable.has(message.text);
+	return questions.has(question);
 }
 
 /** A notice as a bubble, its box under the words; a quiet one does not ring. */
 function notice(message, quiet) {
-	say("notice", message.text, {
-		label: message.kind === "question" ? "問題" : "通知",
-		quiet,
-		choices: offered(message),
-	});
+	const choices = offered(message);
+	if (choices === undefined && message.kind === "question") unanswerable.add(message.text);
+	say("notice", message.text, { label: message.kind === "question" ? "問題" : "通知", quiet, choices });
 }
 
 function receive(message) {

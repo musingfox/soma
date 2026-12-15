@@ -11,6 +11,7 @@ import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";
 import { runTerminal } from "../src/adapters/terminal/index.ts";
 import { type Policies, PRESETS } from "../src/core/domain/push.ts";
 import { Questions } from "../src/core/extensions/ask/index.ts";
+import { ForeignPrompts } from "../src/core/extensions/dispatch/foreign.ts";
 import { Dispatches, dispatchExtension } from "../src/core/extensions/dispatch/index.ts";
 import { schedule } from "../src/core/extensions/schedule/index.ts";
 import { openHarness } from "../src/core/harness.ts";
@@ -775,4 +776,29 @@ test("an item settled while soma was down is not told to a subscriber after the 
 	const late: SomaEvent[] = [];
 	again.subscribe((event) => late.push(event));
 	expect(late.some((event) => event.type === "waiting")).toBe(false);
+});
+
+test("a foreign agent's prompt told with no buttons is an item told to a later subscriber, and to the first once", async () => {
+	const { harness, root } = await setup();
+	const human = await openHumanPort(harness, root, new FakeAgentPort(), context);
+	cleanup.push(() => human.close());
+	const told = { fingerprint: "f1", msg: "Do you want to proceed?" };
+	await root.commit(async (tx) => {
+		(await tx.doc(ForeignPrompts, root.id)).told = { "block:1": told };
+		await tx.appendEntry(
+			root.id,
+			noticeEntry("question", "action", "外部 agent 卡住了", undefined, { id: "block:1", told }),
+		);
+	}, context);
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	const first: SomaEvent[] = [];
+	human.subscribe((event) => first.push(event));
+	expect(first.filter((event) => event.type === "notice")).toHaveLength(1);
+	expect(first.some((event) => event.type === "waiting")).toBe(false);
+	const second: SomaEvent[] = [];
+	human.subscribe((event) => second.push(event));
+	expect(second.find((event) => event.type === "waiting")).toEqual({
+		type: "waiting",
+		notices: [{ type: "notice", kind: "question", class: "action", content: "外部 agent 卡住了" }],
+	});
 });

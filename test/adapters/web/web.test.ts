@@ -12,6 +12,7 @@ import { FakeAgentPort } from "../../../src/adapters/fake-agent/index.ts";
 import { FakeHumanPort } from "../../../src/adapters/fake-human/index.ts";
 import {
 	checkHost,
+	ENTRY_KIND,
 	MARKED_PATH,
 	MAX_MESSAGE_BYTES,
 	PAGE_MODULES,
@@ -1224,4 +1225,56 @@ test("without serve, a login header is neither required nor consulted", async ()
 	expect((await fetch(`${base}/`, { headers: { "Tailscale-User-Login": "anyone@github" } })).status).toBe(200);
 	const authority = `${HOST}:${server.port}`;
 	expect(await upgradeStatus(server.port, { Host: authority, "Tailscale-User-Login": "anyone@github" })).toBe(101);
+});
+
+test("the items waiting that a page was not open for come as one quiet message, each as its notice would", async () => {
+	const { human, server } = await serve();
+	const page = await open(server.port);
+	const question = { question: "q1", options: [], job: "fix-bug" };
+	human.emit({
+		type: "waiting",
+		notices: [
+			{ type: "notice", kind: "question", class: "action", content: "要讓它執行嗎？", choices: PROMPT },
+			{
+				type: "notice",
+				kind: "question",
+				class: "action",
+				content: "需要你",
+				choices: question,
+				delivery: { [ENTRY_KIND]: "ring" },
+			},
+			// Kept in the history only here, as under a policy that holds it for the summary.
+			{
+				type: "notice",
+				kind: "question",
+				class: "action",
+				content: "外部的",
+				choices: FOREIGN_PROMPT,
+				delivery: { [ENTRY_KIND]: "log", "chat.telegram": "ring" },
+			},
+		],
+	});
+	expect(await page.next()).toEqual({
+		type: "waiting",
+		notices: [
+			{ type: "notice", kind: "question", text: "要讓它執行嗎？", loud: false, choices: PROMPT },
+			{ type: "notice", kind: "question", text: "需要你", loud: false, reply: { question: "q1" } },
+		],
+	});
+	// Nothing the page would have shown: no message.
+	human.emit({
+		type: "waiting",
+		notices: [
+			{
+				type: "notice",
+				kind: "question",
+				class: "action",
+				content: "外部的",
+				choices: FOREIGN_PROMPT,
+				delivery: { [ENTRY_KIND]: "log" },
+			},
+		],
+	});
+	human.emit({ type: "run", state: "idle" });
+	expect(await page.next()).toEqual({ type: "run", state: "idle" });
 });

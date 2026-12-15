@@ -275,7 +275,21 @@ const repliedMessage = (id: string, outcome: ReplyOutcome): WebMessage => ({
 	...(again(outcome) && { again: true }),
 });
 
-/** What the page receives; `loud` is false on a push the core meant for another interface. */
+/** A notice as the page shows it; `loud` is false on a push the core meant for another interface. */
+export type WebNotice = {
+	readonly type: "notice";
+	readonly kind: "question" | "report";
+	readonly text: string;
+	readonly loud: boolean;
+	// The options of a question soma, a job's agent or a foreign agent's reply asked, or of a blocked prompt (with a
+	// card, or a foreign agent's with a key), offered as buttons.
+	readonly choices?: Choices;
+	// A job's 需要你 question, or a foreign agent's turn end that asks, that lists no options, which `choices`
+	// leaves out: a reply here answers it.
+	readonly reply?: { readonly question: string };
+};
+
+/** What the page receives. */
 export type WebMessage =
 	| { readonly type: "accepted"; readonly id: string }
 	// `asked`: the round asked a question in reply here, which rang: the answer does not, and with no text shows nothing.
@@ -288,18 +302,10 @@ export type WebMessage =
 			readonly loud: boolean;
 			readonly again?: true;
 	  }
-	| {
-			readonly type: "notice";
-			readonly kind: "question" | "report";
-			readonly text: string;
-			readonly loud: boolean;
-			// The options of a question soma, a job's agent or a foreign agent's reply asked, or of a blocked prompt (with a
-			// card, or a foreign agent's with a key), offered as buttons.
-			readonly choices?: Choices;
-			// A job's 需要你 question, or a foreign agent's turn end that asks, that lists no options, which `choices`
-			// leaves out: a reply here answers it.
-			readonly reply?: { readonly question: string };
-	  }
+	| WebNotice
+	// To a page that just opened, after `items`: the notices of the items still waiting that the page would have shown
+	// had it been open when they were pushed, quiet. A page shows each it does not show already; an old page ignores it.
+	| { readonly type: "waiting"; readonly notices: readonly WebNotice[] }
 	// A question's option was said, here or elsewhere; `id` names this page's press the core found already settled.
 	| { readonly type: "said"; readonly question: string; readonly label: string; readonly id?: string }
 	// A dispatched job's status changed, or is told to a page that just opened. `fingerprint` is the blocked prompt's,
@@ -339,8 +345,8 @@ export type WebMessage =
  * and is answered to that page alone, or a reply to an item, which goes to `HumanPort.reply` and is answered so too;
  * answers and failures of the page's inputs, failures of rounds the core started, notices, the options said, job
  * statuses, the items still waiting and the final outcomes of the pages' replies that waited go to every page open
- * then. A push the core meant for another interface
- * is shown without ringing, as the terminal does. The `web:` prefix, not a set of ids sent from here, marks this
+ * then; a page that opens is also sent, quiet, the notices of the items still waiting it would have been shown. A push
+ * the core meant for another interface is shown without ringing, as the terminal does. The `web:` prefix, not a set of ids sent from here, marks this
  * client's rounds, so a round the core finishes after a restart still reaches the page.
  * A page that stops answering pings is dropped and unsubscribed; closing the server drops every page at once, so a page
  * left open cannot hold shutdown. Resolves once listening.
@@ -392,6 +398,13 @@ export async function startWeb(options: WebOptions): Promise<WebServer> {
 		}
 		if (event.type === "said") return { type: "said", question: event.question, label: event.label };
 		if (event.type === "items") return { type: "items", ...event.open };
+		if (event.type === "waiting") {
+			const notices = event.notices.flatMap((notice) => {
+				const shown = toMessage(notice);
+				return shown?.type === "notice" ? [{ ...shown, loud: false }] : [];
+			});
+			return notices.length > 0 ? { type: "waiting", notices } : undefined;
+		}
 		// The final outcome of a page's reply whose text waited, to every page: the one that sent it may be gone.
 		if (event.type === "replied") return mine ? repliedMessage(id, event.outcome) : undefined;
 		if (event.type === "job") {

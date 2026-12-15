@@ -345,6 +345,23 @@ function offered(message) {
 	return undefined;
 }
 
+/** Whether a box of the notice's item is here already, as on a page that stayed open through a dropped socket. */
+function shows(message) {
+	const choices = message.choices;
+	if (choices?.card !== undefined || choices?.key !== undefined) return prompts.shows(choices);
+	const question = choices?.question ?? message.reply?.question;
+	return question !== undefined && questions.has(question);
+}
+
+/** A notice as a bubble, its box under the words; a quiet one does not ring. */
+function notice(message, quiet) {
+	say("notice", message.text, {
+		label: message.kind === "question" ? "問題" : "通知",
+		quiet,
+		choices: offered(message),
+	});
+}
+
 function receive(message) {
 	if (message.type === "run") {
 		running = message.state === "working";
@@ -359,12 +376,11 @@ function receive(message) {
 		if (answer.ring) ring();
 		settle();
 	} else if (message.type === "notice") {
-		say("notice", message.text, {
-			label: message.kind === "question" ? "問題" : "通知",
-			quiet: !message.loud,
-			choices: offered(message),
-		});
+		notice(message, !message.loud);
 		if (message.loud) ring();
+	} else if (message.type === "waiting") {
+		// The items still waiting that were pushed while this page was not open: shown quietly, each once.
+		for (const each of message.notices) if (!shows(each)) notice(each, true);
 	} else if (message.type === "said") {
 		// Said here or elsewhere; with an id, this page's press came after the question was settled.
 		const box = questions.get(message.question);

@@ -125,6 +125,7 @@ export const PRESS_UNKNOWN = "不確定有沒有送出：出錯了，請到 agen
  *   of a prompt not among them, a job's or a foreign agent's, unless this page's press or reply on it is out: its
  *   answer says what became of it. A prompt `offer` makes a box for while it is not among the last of them is closed
  *   so at once.
+ * - `shows` says whether a box of the prompt `choices` is open here.
  * - `responded` closes the boxes of the pressed prompt with the core's answer: the label chosen, or the refusal's text.
  * - `lost` is the socket closing: every press still out may have reached the agent, so its boxes say `PRESS_UNKNOWN`.
  */
@@ -203,6 +204,7 @@ export function createPrompts(send, doc = document, reply) {
 			}
 			return closed;
 		},
+		shows: (choices) => prompts.has(keyOf(choices)),
 		responded(message) {
 			const key = keyOf(message);
 			const pressed = prompts.get(key)?.pressed;

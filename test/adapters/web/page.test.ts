@@ -441,3 +441,50 @@ test("a reconnected page settles what no longer waits from the items it is told 
 	socket().receive(NOTHING);
 	expect(buttons()).toEqual([["已在別處處理", true]]);
 });
+
+/** The items still waiting pushed while the page was not open, as the server sends them on connecting. */
+const missed = (...notices: object[]) => ({ type: "waiting", notices });
+const QUIET = { ...NOTICE, loud: false };
+const UNLISTED = { type: "notice", kind: "question", text: "要你回答？", loud: false, reply: { question: "qu" } };
+
+test("a page that opens after an item was pushed shows it quietly, with its buttons and reply line, and answers it", () => {
+	socket().open();
+	socket().receive({ ...WAITING, questions: ["qu"] });
+	socket().receive(missed(QUIET, UNLISTED));
+	expect(bubbleWords()).toBe(NOTICE.text);
+	expect(document.getElementById("bubble")?.className).toBe("bubble notice quiet");
+	expect(document.getElementById("bubble")?.dataset.head).toBe("問題 · +1");
+	expect(document.title).toBe("soma");
+	expect(buttons()).toEqual([
+		["Yes", false],
+		["No", false],
+		["回覆", false],
+	]);
+	press(0);
+	expect(socket().sent).toEqual([{ type: "respond", card: "fix-bug", option: "1", fingerprint: "f1" }]);
+	socket().receive({ type: "responded", card: "fix-bug", fingerprint: "f1", sent: true });
+	expect(buttons()).toEqual([["已選：Yes", true]]);
+	vi.advanceTimersByTime(60_000);
+	// The question that lists no options: a reply line only.
+	expect(buttons()).toEqual([["回覆", false]]);
+	replyWith("都不要");
+	expect(socket().sent.at(-1)).toMatchObject({ type: "reply", target: { question: "qu" }, text: "都不要" });
+});
+
+test("a page that stayed open through a dropped socket shows no second box for an item it shows", () => {
+	socket().open();
+	socket().receive(WAITING);
+	socket().receive(NOTICE);
+	socket().receive(asking(QUESTIONS[0] as (typeof QUESTIONS)[number]));
+	reconnect();
+	socket().receive({ ...WAITING, questions: ["qj"] });
+	socket().receive(missed(QUIET, { ...asking(QUESTIONS[0] as (typeof QUESTIONS)[number]), loud: false }));
+	expect(document.getElementById("bubble")?.dataset.head).toBe("問題 · +1");
+	// A prompt whose box closed here, its press lost with the socket, is shown again while it still waits.
+	press(0);
+	reconnect();
+	expect(buttons()).toEqual([["不確定有沒有送出：出錯了，請到 agent 的畫面確認", true]]);
+	socket().receive(WAITING);
+	socket().receive(missed(QUIET));
+	expect(document.getElementById("bubble")?.dataset.head).toBe("問題 · +2");
+});

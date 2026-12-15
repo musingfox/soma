@@ -90,6 +90,13 @@ export function itemOpen(open: OpenItems, target: ReplyTarget): boolean {
 	return open.prompts.some(({ card, fingerprint }) => card === target.card && fingerprint === target.fingerprint);
 }
 
+/** Names the item `target` answers, as `OpenItems` tells it apart from the others. */
+export function itemKey(target: ReplyTarget): string {
+	if ("question" in target) return JSON.stringify(["question", target.question]);
+	if ("key" in target) return JSON.stringify(["foreign", target.key, target.fingerprint]);
+	return JSON.stringify(["prompt", target.card, target.fingerprint]);
+}
+
 /**
  * What became of a reply to an item. `chose`: the text named one of the prompt's buttons, and it was pressed. `declined`:
  * the prompt's option that says no went first, and the text after it, when it went. `pending`: the no went, and the text
@@ -152,6 +159,14 @@ type Pushed = { readonly class: MessageClass; readonly delivery?: Readonly<Recor
 export const deliveryTo = (event: { readonly delivery?: Pushed["delivery"] }, entryKind: string): Delivery =>
 	event.delivery === undefined ? "ring" : (event.delivery[entryKind] ?? "quiet");
 
+/** A notice the core told, with its class and what each client did with it. */
+export type NoticeEvent = {
+	readonly type: "notice";
+	readonly kind: NoticeKind;
+	readonly content: string;
+	readonly choices?: Choices;
+} & Pushed;
+
 export type SomaEvent =
 	// Pushed when a round the core started answered (`PUSHED_ANSWERS`). `asked`: the round asked the human a question in
 	// reply to this input, which rang where it replied, so this answer does not ring, and one with no text shows nothing.
@@ -170,12 +185,7 @@ export type SomaEvent =
 	// The round ended because the human asked to stop it (`HumanPort.stop`): not a failure, and nothing for reflection.
 	// No partial follows it; the inputs queued behind the round run next.
 	| { readonly type: "stopped"; readonly requestId: string }
-	| ({
-			readonly type: "notice";
-			readonly kind: NoticeKind;
-			readonly content: string;
-			readonly choices?: Choices;
-	  } & Pushed)
+	| NoticeEvent
 	// A round's words went on to a worker agent: progress on the input with this requestId, nothing to show as text.
 	| { readonly type: "notice"; readonly kind: "forwarded"; readonly requestId: string }
 	// A question's option was pressed on some interface: every client settles that question's options on `label`.
@@ -185,6 +195,10 @@ export type SomaEvent =
 	// that is not among them. Emitted before the notices of the commit that changed them, so a notice's item is among
 	// the last ones emitted while it still waits.
 	| { readonly type: "items"; readonly open: OpenItems }
+	// To a new subscriber, after the held notices, when any item still waiting was told: the last notice of each, its
+	// `delivery` the widest of the notices told of that item, so a client that was not there when they were pushed shows
+	// what it would have shown, held notices it got just before left out.
+	| { readonly type: "waiting"; readonly notices: readonly NoticeEvent[] }
 	// The final outcome of the reply with this requestId, whose text waited for its agent after the no (`pending`).
 	| { readonly type: "replied"; readonly requestId: string; readonly outcome: ReplyOutcome }
 	// soma's own run: working while a round of the root conversation runs, whoever started it.

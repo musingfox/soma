@@ -662,3 +662,117 @@ test("the items still waiting go to every client when they change, before the no
 	}, context);
 	await vi.waitFor(() => expect(seen.at(-1)).toEqual(NO_ITEMS));
 });
+
+test("a new subscriber is told the last notice of each item still waiting, its widest delivery, across a restart", async () => {
+	const { harness, root, human, seen } = await setup();
+	const prompt = { card: "a", fingerprint: "f1", options: [{ id: "1", label: "Yes" }] };
+	const asked = { question: "qm", options: [{ id: "1", label: "好" }] };
+	const delivered = (content: string, delivery: Record<string, "ring" | "quiet" | "log">) => {
+		const { kind, data } = noticeEntry("question", "action", content, prompt);
+		return { kind, data: { ...data, delivery } };
+	};
+	await root.commit(async (tx) => {
+		const status = { state: "blocked", kind: "permission", fingerprint: "f1" } as const;
+		(await tx.doc(Dispatches, root.id)).jobs = [{ card: "a", agent: "a", sessionId: "s", status, decisions: [] }];
+		await tx.appendEntry(root.id, delivered("held", { "chat.web": "log", "chat.telegram": "ring" }));
+		// A question soma's model asked is no item, nor is a prompt the job is not blocked on.
+		await tx.appendEntry(root.id, noticeEntry("question", "action", "哪個？", asked));
+		await tx.appendEntry(root.id, noticeEntry("question", "action", "舊的", { ...prompt, fingerprint: "f0" }));
+	}, context);
+	await root.commit(
+		(tx) => tx.appendEntry(root.id, delivered("re-offered", { "chat.web": "quiet", "chat.telegram": "log" })),
+		context,
+	);
+	await vi.waitFor(() => expect(seen.filter((event) => event.type === "notice")).toHaveLength(4));
+	// The first subscriber got them as they came: nothing more.
+	expect(seen.some((event) => event.type === "waiting")).toBe(false);
+	const waiting = {
+		type: "waiting",
+		notices: [
+			{
+				type: "notice",
+				kind: "question",
+				class: "action",
+				content: "re-offered",
+				choices: prompt,
+				delivery: { "chat.web": "quiet", "chat.telegram": "ring" },
+			},
+		],
+	};
+	const late: SomaEvent[] = [];
+	human.subscribe((event) => late.push(event));
+	expect(late.map((event) => event.type)).toEqual(["run", "items", "waiting", "job"]);
+	expect(late[2]).toEqual(waiting);
+
+	await human.close();
+	const again = await openHumanPort(harness, root, new FakeAgentPort(), context);
+	cleanup.push(() => again.close());
+	const restarted: SomaEvent[] = [];
+	again.subscribe((event) => restarted.push(event));
+	expect(restarted.find((event) => event.type === "waiting")).toEqual(waiting);
+
+	// Answered: no longer told, and not after another restart either.
+	await root.commit(async (tx) => {
+		const status = { state: "working" } as const;
+		(await tx.doc(Dispatches, root.id)).jobs = [{ card: "a", agent: "a", sessionId: "s", status, decisions: [] }];
+	}, context);
+	await vi.waitFor(() => expect(restarted.at(-1)).toEqual(NO_ITEMS));
+	const after: SomaEvent[] = [];
+	again.subscribe((event) => after.push(event));
+	expect(after.some((event) => event.type === "waiting")).toBe(false);
+	await again.close();
+	const third = await openHumanPort(harness, root, new FakeAgentPort(), context);
+	cleanup.push(() => third.close());
+	await root.commit(async (tx) => {
+		const status = { state: "blocked", kind: "permission", fingerprint: "f1" } as const;
+		(await tx.doc(Dispatches, root.id)).jobs = [{ card: "a", agent: "a", sessionId: "s", status, decisions: [] }];
+	}, context);
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	// The same prompt blocked again, with no notice told of it since: nothing to show.
+	const last: SomaEvent[] = [];
+	third.subscribe((event) => last.push(event));
+	expect(last.some((event) => event.type === "waiting")).toBe(false);
+});
+
+test("the first subscriber is told an item's notice once: held from before it, not again as waiting", async () => {
+	const { harness, root } = await setup();
+	const human = await openHumanPort(harness, root, new FakeAgentPort(), context);
+	cleanup.push(() => human.close());
+	const prompt = { card: "a", fingerprint: "f1", options: [{ id: "1", label: "Yes" }] };
+	await root.commit(async (tx) => {
+		const status = { state: "blocked", kind: "permission", fingerprint: "f1" } as const;
+		(await tx.doc(Dispatches, root.id)).jobs = [{ card: "a", agent: "a", sessionId: "s", status, decisions: [] }];
+		await tx.appendEntry(root.id, noticeEntry("question", "action", "要讓它執行嗎？", prompt));
+	}, context);
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	const first: SomaEvent[] = [];
+	human.subscribe((event) => first.push(event));
+	expect(first.filter((event) => event.type === "notice")).toHaveLength(1);
+	expect(first.some((event) => event.type === "waiting")).toBe(false);
+	const second: SomaEvent[] = [];
+	human.subscribe((event) => second.push(event));
+	expect(second.filter((event) => event.type === "waiting")).toHaveLength(1);
+});
+
+test("an item settled while soma was down is not told to a subscriber after the restart", async () => {
+	const { harness, root, human, seen } = await setup();
+	const prompt = { card: "a", fingerprint: "f1", options: [{ id: "1", label: "Yes" }] };
+	const jobs = (status: { state: "working" } | { state: "blocked"; kind: "permission"; fingerprint: string }) =>
+		root.commit(async (tx) => {
+			(await tx.doc(Dispatches, root.id)).jobs = [{ card: "a", agent: "a", sessionId: "s", status, decisions: [] }];
+		}, context);
+	await jobs({ state: "blocked", kind: "permission", fingerprint: "f1" });
+	await root.commit(
+		(tx) => tx.appendEntry(root.id, noticeEntry("question", "action", "要讓它執行嗎？", prompt)),
+		context,
+	);
+	await vi.waitFor(() => expect(seen.filter((event) => event.type === "notice")).toHaveLength(1));
+	await human.close();
+
+	await jobs({ state: "working" });
+	const again = await openHumanPort(harness, root, new FakeAgentPort(), context);
+	cleanup.push(() => again.close());
+	const late: SomaEvent[] = [];
+	again.subscribe((event) => late.push(event));
+	expect(late.some((event) => event.type === "waiting")).toBe(false);
+});

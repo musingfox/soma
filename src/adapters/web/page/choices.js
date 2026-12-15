@@ -125,7 +125,8 @@ export const PRESS_UNKNOWN = "不確定有沒有送出：出錯了，請到 agen
  *   of a prompt not among them, a job's or a foreign agent's, unless this page's press or reply on it is out: its
  *   answer says what became of it. A prompt `offer` makes a box for while it is not among the last of them is closed
  *   so at once.
- * - `shows` says whether a box of the prompt `choices` is open here.
+ * - `shows` says whether a box of the prompt `choices` is open here, or this page answered it while it still waits: a
+ *   press out or sent, or a reply sent, so a reconnect's replay of the item does not offer it a second time.
  * - `responded` closes the boxes of the pressed prompt with the core's answer: the label chosen, or the refusal's text.
  * - `lost` is the socket closing: every press still out may have reached the agent, so its boxes say `PRESS_UNKNOWN`.
  */
@@ -135,6 +136,8 @@ export function createPrompts(send, doc = document, reply) {
 	 * reply is.
 	 */
 	const prompts = new Map();
+	/** The prompts this page pressed or replied to, by key, until a refusal says nothing went or they no longer wait. */
+	const answered = new Map();
 	/** The items still waiting, as the core last gave them. */
 	let waiting;
 	const keyOf = ({ card, key, fingerprint }) => JSON.stringify([card ?? null, key ?? null, fingerprint]);
@@ -174,12 +177,14 @@ export function createPrompts(send, doc = document, reply) {
 						return;
 					}
 					prompt.pressed = options.find((each) => each.id === option)?.label ?? option;
+					answered.set(key, prompt);
 					for (const each of prompt.boxes) pressChoices(each);
 				},
 				doc,
 				reply &&
 					((text) => {
 						prompt.replying = true;
+						answered.set(key, prompt);
 						for (const each of prompt.boxes) pressChoices(each);
 						reply(targetOf(choices), text, (message) => {
 							if (message.again) prompt.replying = false;
@@ -198,17 +203,20 @@ export function createPrompts(send, doc = document, reply) {
 		open(items) {
 			waiting = items;
 			const closed = [];
+			for (const [key, prompt] of answered) if (!waits(prompt)) answered.delete(key);
 			for (const [key, prompt] of prompts) {
 				if (prompt.pressed !== undefined || prompt.replying || waits(prompt)) continue;
 				closed.push(...close(key, ELSEWHERE));
 			}
 			return closed;
 		},
-		shows: (choices) => prompts.has(keyOf(choices)),
+		shows: (choices) => prompts.has(keyOf(choices)) || answered.has(keyOf(choices)),
 		responded(message) {
 			const key = keyOf(message);
 			const pressed = prompts.get(key)?.pressed;
 			if (pressed === undefined) return [];
+			// A refusal sent nothing; one with no refusal may have.
+			if (!message.sent && message.refusal !== undefined) answered.delete(key);
 			return close(key, message.sent ? `已選：${pressed}` : message.text);
 		},
 		lost() {

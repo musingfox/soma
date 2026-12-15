@@ -480,11 +480,76 @@ test("a page that stayed open through a dropped socket shows no second box for a
 	socket().receive({ ...WAITING, questions: ["qj"] });
 	socket().receive(missed(QUIET, { ...asking(QUESTIONS[0] as (typeof QUESTIONS)[number]), loud: false }));
 	expect(document.getElementById("bubble")?.dataset.head).toBe("問題 · +1");
-	// A prompt whose box closed here, its press lost with the socket, is shown again while it still waits.
+	// A prompt whose press was lost with the socket may have been answered: it is not offered again.
 	press(0);
 	reconnect();
 	expect(buttons()).toEqual([["不確定有沒有送出：出錯了，請到 agent 的畫面確認", true]]);
 	socket().receive(WAITING);
 	socket().receive(missed(QUIET));
-	expect(document.getElementById("bubble")?.dataset.head).toBe("問題 · +2");
+	expect(document.getElementById("bubble")?.dataset.head).toBe("問題 · +1");
+});
+
+test("a prompt this page answered is not offered again by a reconnect's replay while it still waits", () => {
+	const head = () => document.getElementById("bubble")?.dataset.head;
+	socket().open();
+	socket().receive(WAITING);
+	// Pressed, and the core says it went.
+	socket().receive(NOTICE);
+	press(0);
+	socket().receive({ type: "responded", card: "fix-bug", fingerprint: "f1", sent: true });
+	reconnect();
+	socket().receive(WAITING);
+	socket().receive(missed(QUIET));
+	expect(head()).toBe("問題");
+	vi.advanceTimersByTime(60_000);
+	expect(buttons()).not.toContainEqual(["Yes", false]);
+	expect(socket().sent).toEqual([]);
+
+	// Replied to, its final outcome told.
+	const other = { ...PROMPT, fingerprint: "f2" };
+	const waitingBoth = { ...WAITING, prompts: [...WAITING.prompts, { card: "fix-bug", fingerprint: "f2" }] };
+	socket().receive(waitingBoth);
+	socket().receive({ ...NOTICE, choices: other });
+	replyWith("改做別的");
+	const { id } = socket().sent.at(-1) as { id: string };
+	socket().receive({ type: "replied", id, text: "已選：No，並送出你的回覆", sent: true });
+	vi.advanceTimersByTime(60_000);
+	reconnect();
+	socket().receive(waitingBoth);
+	socket().receive(missed({ ...QUIET, choices: other }));
+	expect(document.getElementById("bubble")?.hidden).toBe(true);
+
+	// Refused, nothing sent: offered again.
+	socket().receive({ ...WAITING, prompts: [{ card: "fix-bug", fingerprint: "f3" }] });
+	socket().receive(missed({ ...QUIET, choices: { ...PROMPT, fingerprint: "f3" } }));
+	press(0);
+	socket().receive({
+		type: "responded",
+		card: "fix-bug",
+		fingerprint: "f3",
+		sent: false,
+		text: "沒有送出：畫面讀不出選項，或游標停不到選項上",
+		refusal: "unreadable",
+	});
+	vi.advanceTimersByTime(60_000);
+	reconnect();
+	socket().receive({ ...WAITING, prompts: [{ card: "fix-bug", fingerprint: "f3" }] });
+	socket().receive(missed({ ...QUIET, choices: { ...PROMPT, fingerprint: "f3" } }));
+	expect(buttons()).toEqual([
+		["Yes", false],
+		["No", false],
+		["回覆", false],
+	]);
+	vi.advanceTimersByTime(60_000);
+
+	// Once it no longer waited, the same prompt blocking again is offered.
+	socket().receive(NOTHING);
+	socket().receive(WAITING);
+	socket().receive(missed(QUIET));
+	vi.advanceTimersByTime(60_000);
+	expect(buttons()).toEqual([
+		["Yes", false],
+		["No", false],
+		["回覆", false],
+	]);
 });

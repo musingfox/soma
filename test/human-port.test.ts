@@ -15,7 +15,7 @@ import { ForeignPrompts } from "../src/core/extensions/dispatch/foreign.ts";
 import { Dispatches, dispatchExtension } from "../src/core/extensions/dispatch/index.ts";
 import { schedule } from "../src/core/extensions/schedule/index.ts";
 import { openHarness } from "../src/core/harness.ts";
-import { openHumanPort, Pushes, type PushOptions } from "../src/core/human-port.ts";
+import { ItemNotices, openHumanPort, Pushes, type PushOptions } from "../src/core/human-port.ts";
 import { NOTICE, noticeEntry } from "../src/core/notice.ts";
 import type { SomaEvent } from "../src/ports/human.ts";
 import { ringing } from "./ringing.ts";
@@ -801,4 +801,47 @@ test("a foreign agent's prompt told with no buttons is an item told to a later s
 		type: "waiting",
 		notices: [{ type: "notice", kind: "question", class: "action", content: "外部 agent 卡住了" }],
 	});
+});
+
+test("a notice of an item a crash left unkept, committed with no HumanPort handling it, is kept at the next start", async () => {
+	const { harness, root, human } = await setup();
+	const prompt = { card: "a", fingerprint: "f1", options: [{ id: "1", label: "Yes" }] };
+	// What the kept notices were written past, as a start leaves it.
+	await vi.waitFor(async () => expect((await harness.snapshot(ItemNotices, root.id, context))?.entry).toBeDefined());
+	await human.close();
+	await root.commit(async (tx) => {
+		const status = { state: "blocked", kind: "permission", fingerprint: "f1" } as const;
+		(await tx.doc(Dispatches, root.id)).jobs = [{ card: "a", agent: "a", sessionId: "s", status, decisions: [] }];
+		await tx.appendEntry(root.id, noticeEntry("question", "action", "要讓它執行嗎？", prompt));
+	}, context);
+
+	const again = await openHumanPort(harness, root, new FakeAgentPort(), context, {
+		policies: { "chat.web": PRESETS.summary, "chat.telegram": PRESETS.instant },
+	});
+	cleanup.push(() => again.close());
+	const late: SomaEvent[] = [];
+	again.subscribe((event) => late.push(event));
+	expect(late.find((event) => event.type === "waiting")).toEqual({
+		type: "waiting",
+		notices: [
+			{
+				type: "notice",
+				kind: "question",
+				class: "action",
+				content: "要讓它執行嗎？",
+				choices: prompt,
+				delivery: { "chat.web": "log", "chat.telegram": "ring" },
+			},
+		],
+	});
+	// Written once kept: the start after tells it from the kept notices.
+	await again.close();
+	await vi.waitFor(async () =>
+		expect((await harness.snapshot(ItemNotices, root.id, context))?.notices).toHaveLength(1),
+	);
+	const third = await openHumanPort(harness, root, new FakeAgentPort(), context);
+	cleanup.push(() => third.close());
+	const after: SomaEvent[] = [];
+	third.subscribe((event) => after.push(event));
+	expect(after.filter((event) => event.type === "waiting")).toHaveLength(1);
 });

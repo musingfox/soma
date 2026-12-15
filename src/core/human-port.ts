@@ -103,9 +103,10 @@ type ItemNotice = { readonly target: ReplyTarget; readonly notice: NoticeEvent }
  * The last notice told of each item still waiting, as it was emitted, its delivery the widest of the notices told of
  * that item: what a client that subscribes later is told of it (`waiting`). Kept here because neither the notice entry
  * nor anything else holds what each client did with a notice: an entry carries no delivery unless a summary or an
- * escalation wrote one, and the rest was decided from the presence when it was told.
+ * escalation wrote one, and the rest was decided from the presence when it was told. `entry` is the last notice entry
+ * the notices kept were written past: one after it that a crash left unkept is kept at the next start.
  */
-export const ItemNotices = defineDoc<{ notices: ItemNotice[] }>({
+export const ItemNotices = defineDoc<{ notices: ItemNotice[]; entry?: number }>({
 	kind: "soma.item-notices",
 	version: 1,
 	scope: "conversation",
@@ -337,6 +338,17 @@ export async function openHumanPort(
 		return { delivery: deliveries(policies, messageClass, target) };
 	}
 
+	/**
+	 * The delivery of a notice entry handled at a start after a crash, rather than as it was committed: what each
+	 * interface shows of it follows from the policies as then, but which one rang followed the presence, so the default
+	 * interface stands for the target.
+	 */
+	const caughtDelivery = (data: NoticeData, messageClass: MessageClass): Delivered => {
+		if (data.delivery !== undefined) return { delivery: data.delivery };
+		if (data.target !== undefined) return { delivery: deliveries(policies, messageClass, data.target) };
+		if (push === undefined) return {};
+		return replying({ delivery: deliveries(policies, messageClass, defaultTarget) }, data.replyTo ?? [], new Set());
+	};
 	const listeners = new Set<(event: SomaEvent) => void>();
 	// The documents the items still waiting are read from, as the commits handled so far left them, and those items.
 	const itemDocs: { jobs: readonly Job[]; told: Told; questions: Readonly<Record<string, Asked>> } = {
@@ -346,7 +358,10 @@ export async function openHumanPort(
 	};
 	let open: OpenItems = { prompts: [], foreign: [], questions: [] };
 	/** As `ItemNotices` keeps them, by item; `stored` is false while a change is not written yet. */
-	const shown = { notices: new Map<string, ItemNotice>(), stored: true };
+	const shown: { notices: Map<string, ItemNotice>; stored: boolean; entry?: number } = {
+		notices: new Map(),
+		stored: true,
+	};
 	/** Forgets the notices of items no longer waiting, so a later prompt with the same fingerprint is not shown by them. */
 	const forgetSettled = () => {
 		for (const [key, { target }] of shown.notices) {
@@ -374,10 +389,13 @@ export async function openHumanPort(
 		if (shown.stored) return;
 		shown.stored = true;
 		const notices = JSON.parse(JSON.stringify([...shown.notices.values()])) as ItemNotice[];
+		const { entry } = shown;
 		storing = storing
 			.then(() =>
 				root.commit(async (tx) => {
-					(await tx.doc(ItemNotices, root.id)).notices = notices;
+					const doc = await tx.doc(ItemNotices, root.id);
+					doc.notices = notices;
+					if (entry !== undefined) doc.entry = entry;
 				}, context),
 			)
 			.catch((error: unknown) => console.error("[soma] item notices:", error));
@@ -522,6 +540,7 @@ export async function openHumanPort(
 			);
 			if (forwarded) for (const requestId of placed.values()) emit({ type: "notice", kind: "forwarded", requestId });
 			if (entry.kind !== NOTICE) continue;
+			shown.entry = Math.max(shown.entry ?? 0, entry.id);
 			const { kind, content, choices, foreign, target, delivery, replyTo = [] } = entry.data as NoticeData;
 			const messageClass = classOf(entry.data as { class?: unknown });
 			// The interfaces an earlier notice of this round replied to; the round starts at its run's first entry, and past a
@@ -692,26 +711,73 @@ export async function openHumanPort(
 		context,
 	);
 	// Read after the observer attached, so a commit handled before this read is at most as new as what it reads.
-	const { notices: stored, ...docs } = await root.commit(
-		async (tx) =>
-			JSON.parse(
-				JSON.stringify({
-					jobs: (await tx.doc(Dispatches, root.id)).jobs,
-					told: (await tx.doc(ForeignPrompts, root.id)).told,
-					questions: (await tx.doc(Questions, root.id)).questions,
-					notices: (await tx.doc(ItemNotices, root.id)).notices,
-				}),
-			) as typeof itemDocs & { notices: ItemNotice[] },
-		context,
-	);
-	Object.assign(itemDocs, docs);
+	const {
+		notices: stored,
+		caught,
+		last,
+		...docs
+	} = await root.commit(async (tx) => {
+		const kept = await tx.doc(ItemNotices, root.id);
+		// The notice entries past the last write of the kept notices, which a crash may have left unkept; a doc never
+		// written starts at the latest entry.
+		const caught: { id: EntryId; data: NoticeData }[] = [];
+		let last = kept.entry;
+		if (last === undefined) {
+			last = (await tx.scanEntries({ conversationId: root.id }, 1)).items[0]?.id ?? 0;
+		} else {
+			let cursor: Cursor | undefined;
+			do {
+				const page = await tx.scanEntries(
+					{ conversationId: root.id, order: "ascending", minEntryId: (last + 1) as EntryId },
+					200,
+					cursor,
+				);
+				for (const entry of page.items) {
+					if (entry.kind === NOTICE) caught.push({ id: entry.id, data: entry.data as NoticeData });
+					last = entry.id;
+				}
+				cursor = page.next;
+			} while (cursor !== undefined);
+		}
+		return JSON.parse(
+			JSON.stringify({
+				jobs: (await tx.doc(Dispatches, root.id)).jobs,
+				told: (await tx.doc(ForeignPrompts, root.id)).told,
+				questions: (await tx.doc(Questions, root.id)).questions,
+				notices: kept.notices,
+				caught,
+				last,
+				entry: kept.entry ?? null,
+			}),
+		) as typeof itemDocs & { notices: ItemNotice[]; caught: typeof caught; last: number; entry: number | null };
+	}, context);
+	const { entry: written, ...items } = docs;
+	Object.assign(itemDocs, items);
 	open = openItems(itemDocs.jobs, itemDocs.told, itemDocs.questions);
 	// What a commit handled before this read kept is at least as new.
 	for (const each of stored) {
 		const key = itemKey(each.target);
 		if (!shown.notices.has(key)) shown.notices.set(key, each);
 	}
+	// Kept as they would have been when handled, but for which interface rang, which followed the presence then.
+	for (const { data } of caught) {
+		const messageClass = classOf(data);
+		const { kind, content, choices, foreign } = data;
+		remember(itemOf(choices, foreign), {
+			type: "notice",
+			kind,
+			class: messageClass,
+			content,
+			...(choices && { choices }),
+			...caughtDelivery(data, messageClass),
+		});
+	}
+	if (last !== written) {
+		shown.entry = Math.max(shown.entry ?? 0, last);
+		shown.stored = false;
+	}
 	forgetSettled();
+	storeShown();
 
 	// Event-bridge and reconcile write job states into the dispatch list; the doc is where a change shows.
 	await root.commit((tx) => tx.doc(Dispatches, root.id), context);

@@ -22,7 +22,7 @@ import {
 import type { ItemMessage, ItemMessages } from "../../ports/item-messages.ts";
 import type { Outbox } from "../../ports/outbox.ts";
 import { escapeHtml, htmlToPlain, markdownToHtml, splitHtml } from "./html.ts";
-import { renderWithSay, speechText, type VoiceRenderer } from "./voice.ts";
+import { renderWithSay, type SpeechWriter, speechText, type VoiceRenderer } from "./voice.ts";
 
 export interface TelegramConfig {
 	readonly token: string;
@@ -70,7 +70,20 @@ export interface TelegramOptions extends TelegramConfig {
 	readonly afterPart?: (index: number) => void;
 	/** Renders the text of a voice message as OGG/Opus; `say` and `ffmpeg` on this Mac by default. Used only with `voice`. */
 	readonly renderVoice?: VoiceRenderer;
+	/**
+	 * Writes the script a ringing notice's voice speaks, from its raw content; without one, or when it fails, the voice
+	 * reads the notice itself. Used only with `voice`.
+	 */
+	readonly writeSpeech?: SpeechWriter;
+	/** How long `writeSpeech` may take before the voice reads the notice instead; `SPEECH_MS` by default. */
+	readonly speechMs?: number;
 }
+
+/**
+ * How long a voice's script may take to write. A direct request for two sentences is answered in a few seconds, and
+ * every later voice waits behind this one, so a stuck request is given up while its voice is still close to its text.
+ */
+export const SPEECH_MS = 20_000;
 
 /**
  * What goes with a message's parts, kept in its delivery record so that a restart sends the rest the same way: `target`
@@ -425,7 +438,8 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
  * core to stop the round, which ends with only a 🫡 reaction. Polling that fails for `outageAlertMs` calls `alert` once,
  * and the poll that then succeeds tells the chat when Telegram was unreachable. A message sent in parts is recorded in
  * `outbox`, and the next start sends what a stop or a crash left unsent before anything else. With `voice`, each
- * ringing notice is also sent as a voice message, on a queue of its own. Resolves when `signal` aborts.
+ * ringing notice is also sent as a voice message, on a queue of its own, speaking the script `writeSpeech` writes or
+ * else the notice itself. Resolves when `signal` aborts.
  */
 export async function runTelegram(options: TelegramOptions): Promise<void> {
 	const { human, chatId, signal } = options;
@@ -710,19 +724,48 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			})
 			.catch(reported);
 	};
-	// The voice messages of ringing notices, one at a time and in order, on a queue of their own: rendering and a wait for
-	// flood control never hold a text back, and a voice may arrive after later texts. A failure is reported as
-	// `voice: ...` and the voice is dropped.
+	// The voice messages of ringing notices, one at a time and in order, on a queue of their own: writing the script,
+	// rendering and a wait for flood control never hold a text back, and a voice may arrive after later texts. A script
+	// that is not written is reported as `voice: ...` and the notice itself is read; any other failure is reported so and
+	// the voice is dropped.
 	let voicing = Promise.resolve();
 	const render = options.renderVoice ?? ((text: string) => renderWithSay(text, signal));
+	const { writeSpeech, speechMs = SPEECH_MS } = options;
 	const voiceFailed = (error: unknown) =>
 		new Error(`voice: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
+	/** The script `writeSpeech` wrote for `content`, as `speechText` speaks it, or `read` when there is none. */
+	const script = async (content: string, read: string): Promise<string> => {
+		if (writeSpeech === undefined) return read;
+		const timeout = AbortSignal.timeout(speechMs);
+		const bound = AbortSignal.any([signal, timeout]);
+		// A writer that does not heed the signal is given up on all the same.
+		const given = new Promise<never>((_, reject) =>
+			bound.addEventListener(
+				"abort",
+				() => reject(timeout.aborted ? new Error(`not written in ${speechMs} ms`) : bound.reason),
+				{ once: true },
+			),
+		);
+		try {
+			const written = speechText(await Promise.race([writeSpeech(content, bound), given]));
+			if (written === "") throw new Error("nothing to speak in what was written");
+			return written;
+		} catch (error) {
+			if (!signal.aborted) {
+				const message = error instanceof Error ? error.message : String(error);
+				onError(new Error(`voice: script: ${message}; the notice is read instead`, { cause: error }));
+			}
+			return read;
+		}
+	};
 	const speak = (content: string) => {
-		const text = speechText(content);
-		if (text === "") return;
+		const read = speechText(content);
+		if (read === "") return;
 		voicing = voicing.then(async () => {
 			if (signal.aborted) return;
 			try {
+				const text = await script(content, read);
+				if (signal.aborted) return;
 				const form = new FormData();
 				form.set("chat_id", String(chatId));
 				form.set("voice", new Blob([new Uint8Array(await render(text))], { type: "audio/ogg" }), "voice.ogg");

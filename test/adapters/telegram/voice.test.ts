@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { FakeHumanPort } from "../../../src/adapters/fake-human/index.ts";
 import { FakeBotApi } from "../../../src/adapters/fake-telegram/index.ts";
 import { runTelegram, type TelegramOptions } from "../../../src/adapters/telegram/index.ts";
-import { SPEECH_LIMIT, speechText } from "../../../src/adapters/telegram/voice.ts";
+import { SPEECH_LIMIT, speechPrompt, speechText, speechWriter } from "../../../src/adapters/telegram/voice.ts";
 import { screenBlock } from "../../../src/core/domain/report.ts";
 import type { Delivery } from "../../../src/ports/human.ts";
 
@@ -280,5 +280,132 @@ describe("a voice that goes wrong", () => {
 		await vi.waitFor(() => expect(api.voices).toHaveLength(2));
 		expect(order).toEqual(["慢的", "快的"]);
 		expect(api.voices.map((voice) => voice.bytes)).toEqual([1, 2]);
+	});
+});
+
+describe("the script a model writes for a voice", () => {
+	test("the prompt states the rules and carries the notice whole, up to its limit", () => {
+		const content = `要你決定：外部 agent cyris（session s1）在等你核准權限。\n建議選「Yes」，理由：只是建置。`;
+		const { system, user } = speechPrompt(content);
+		expect(system).toContain("Traditional Chinese (繁體中文)");
+		expect(system).toMatch(/one or two short sentences/);
+		expect(system).toMatch(/who is waiting on the human/);
+		expect(system).toMatch(/recommendation/);
+		expect(system).toMatch(
+			/Never say an id, a hash, .*branch.*a file path, code, .*a URL, or the list of options or buttons/s,
+		);
+		expect(user).toBe(`The notice:\n<<<\n${content}\n>>>`);
+		const long = speechPrompt("長".repeat(5_000)).user;
+		expect(long).toContain(`${"長".repeat(4_000)}…`);
+		expect(long).not.toContain("長".repeat(4_001));
+	});
+
+	test("the writer asks with that prompt and the signal it is given", async () => {
+		const complete = vi.fn(async () => "說的話");
+		const signal = new AbortController().signal;
+		expect(await speechWriter(complete)("通知內容", signal)).toBe("說的話");
+		expect(complete).toHaveBeenCalledWith(speechPrompt("通知內容"), signal);
+	});
+
+	test("is what the voice speaks, as speechText makes it, and the text is the notice", async () => {
+		const { spoken, render } = renderer();
+		const writeSpeech = vi.fn(async (_content: string, _signal: AbortSignal) => "**cyris** 在等你批准，我建議批准。");
+		const { human, api, onError } = await run({ renderVoice: render, writeSpeech });
+		const screen = screenBlock("Allow Bash?\n❯ 1. Yes");
+
+		human.emit(notice(`要你決定：cyris 在等你\n\n${screen}`));
+
+		await vi.waitFor(() => expect(api.voices).toHaveLength(1));
+		await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+		expect(writeSpeech.mock.calls.map(([content]) => content)).toEqual([`要你決定：cyris 在等你\n\n${screen}`]);
+		expect(spoken).toEqual(["cyris 在等你批准，我建議批准。"]);
+		expect(api.sent[0]?.text).toMatch(/^\[通知\] 要你決定：cyris 在等你\n[\s\S]*Allow Bash\?/);
+		expect(api.sent[0]?.text).not.toContain("我建議批准");
+		expect(onError).not.toHaveBeenCalled();
+	});
+
+	const scripts: [string, () => Promise<string>, RegExp][] = [
+		["throws", async () => Promise.reject(new Error("model down")), /^voice: script: model down/],
+		["returns only whitespace", async () => " \n\t ", /^voice: script: /],
+		["returns only a code fence", async () => "```\nsay this\n```", /^voice: script: /],
+	];
+	test.each(scripts)("that %s leaves the voice reading the notice, reported once", async (_how, write, message) => {
+		const { spoken, render } = renderer();
+		const writeSpeech = vi.fn(write);
+		const { human, api, onError } = await run({ renderVoice: render, writeSpeech });
+
+		human.emit(notice("**cyris** 在等你批准"));
+
+		await vi.waitFor(() => expect(api.voices).toHaveLength(1));
+		expect(spoken).toEqual(["cyris 在等你批准"]);
+		expect(onError).toHaveBeenCalledTimes(1);
+		expect(onError.mock.calls[0]?.[0]).toBeInstanceOf(Error);
+		expect(onError.mock.calls[0]?.[0].message).toMatch(message);
+		await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	});
+
+	test("not written in time leaves the voice reading the notice, reported once, its signal aborted", async () => {
+		const { spoken, render } = renderer();
+		const given: AbortSignal[] = [];
+		// It heeds no signal, so only the adapter's own bound ends the wait.
+		const writeSpeech = vi.fn((_content: string, signal: AbortSignal) => {
+			given.push(signal);
+			return new Promise<string>(() => {});
+		});
+		const { human, api, onError } = await run({ renderVoice: render, writeSpeech, speechMs: 50 });
+
+		human.emit(notice("cyris 在等你批准"));
+
+		await vi.waitFor(() => expect(api.voices).toHaveLength(1));
+		expect(spoken).toEqual(["cyris 在等你批准"]);
+		expect(given[0]?.aborted).toBe(true);
+		expect(onError).toHaveBeenCalledTimes(1);
+		expect(onError.mock.calls[0]?.[0].message).toMatch(/^voice: script: not written in 50 ms/);
+	});
+
+	test("is not asked for a notice with nothing to speak, nor with voice off", async () => {
+		const { spoken, render } = renderer();
+		const writeSpeech = vi.fn(async (_content: string, _signal: AbortSignal) => "會說的話");
+		const { human, api } = await run({ renderVoice: render, writeSpeech });
+		human.emit(notice(screenBlock("only a screen")));
+		human.emit(notice("後面的通知"));
+		await vi.waitFor(() => expect(api.voices).toHaveLength(1));
+		expect(writeSpeech.mock.calls.map(([content]) => content)).toEqual(["後面的通知"]);
+		expect(spoken).toEqual(["會說的話"]);
+
+		const off = renderer();
+		const unused = vi.fn(async () => "不該說");
+		const quiet = await run({ renderVoice: off.render, writeSpeech: unused, voice: false });
+		quiet.human.emit(notice("響的通知"));
+		await vi.waitFor(() => expect(quiet.api.sent).toHaveLength(1));
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(unused).not.toHaveBeenCalled();
+		expect(quiet.api.voices).toEqual([]);
+	});
+
+	test("a slow script holds no text back, and voices keep their order", async () => {
+		let release = () => {};
+		const gate = new Promise<void>((resolve) => {
+			release = resolve;
+		});
+		const { spoken, render } = renderer();
+		const writeSpeech = vi.fn(async (content: string) => {
+			if (content === "慢的") await gate;
+			return `說${content}`;
+		});
+		const { human, api } = await run({ renderVoice: render, writeSpeech });
+
+		human.emit(notice("慢的"));
+		human.emit(notice("快的"));
+		human.emit({ type: "answer", requestId: "telegram:9", content: "之後的文字" });
+
+		await vi.waitFor(() => expect(api.sent).toHaveLength(3));
+		expect(api.sent.map((message) => message.text)).toEqual(["[通知] 慢的", "[通知] 快的", "之後的文字"]);
+		expect(api.voices).toEqual([]);
+		expect(spoken).toEqual([]);
+
+		release();
+		await vi.waitFor(() => expect(api.voices).toHaveLength(2));
+		expect(spoken).toEqual(["說慢的", "說快的"]);
 	});
 });

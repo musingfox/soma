@@ -84,8 +84,9 @@ function cut(text: string, limit: number): string {
 }
 
 /**
- * What a notice says aloud: its markdown as plain text, with every fenced code block left out (a blocked agent's
- * screen capture is no use to the ear) and the rest cut to `SPEECH_LIMIT` characters. Empty when nothing is left.
+ * What a notice says aloud when no script is written for it, and the form a written script is spoken in: its markdown
+ * as plain text, with every fenced code block left out (a blocked agent's screen capture is no use to the ear) and
+ * the rest cut to `SPEECH_LIMIT` characters. Empty when nothing is left.
  */
 export function speechText(content: string): string {
 	const lines = withoutFences(content)
@@ -93,6 +94,51 @@ export function speechText(content: string): string {
 		.filter((line) => line !== "");
 	return cut(lines.join("\n"), SPEECH_LIMIT);
 }
+
+/** Writes what a ringing notice's voice says, from the notice's raw content; aborting `signal` gives up. */
+export type SpeechWriter = (content: string, signal: AbortSignal) => Promise<string>;
+
+/** A system prompt and one user message, answered with the reply's text. */
+export type SpeechComplete = (prompt: { system: string; user: string }, signal: AbortSignal) => Promise<string>;
+
+/** Room for one or two spoken sentences in Chinese, a few times over. */
+export const SPEECH_TOKENS = 500;
+// The most of a notice the model reads: its head says who waits and on what, and a ringing notice is rarely longer.
+const NOTICE_LIMIT = 4_000;
+
+/**
+ * The request that has a model write the script a ringing notice's voice speaks (ARCHITECTURE.md, "A ringing notice
+ * is also sent as a voice message").
+ */
+export function speechPrompt(content: string): { system: string; user: string } {
+	const system = [
+		"You are soma, an assistant that watches coding agents and jobs for a human. The notice in the user message was",
+		"just sent to that human, and you now tell it to them aloud, as a voice message they hear on the phone.",
+		"Write what you would say: one or two short sentences in Traditional Chinese (繁體中文), never in English except",
+		"for a name. Say who is waiting on the human (the agent or job, and where it works, by its project or tab name),",
+		"what they must decide or answer, and the recommendation the notice gives, when it gives one. For a report of",
+		"finished work, say who finished what and whether it needs the human.",
+		"Never say an id, a hash, a session, branch or card name, a file path, code, a command, a URL, or the list of",
+		"options or buttons. Do not read the screen out. Write for the ear: plain sentences, no markdown, no lists, no",
+		"quotes.",
+		"Reply with the sentences only.",
+		"For example: cyris 分頁的 claude-code 想刪掉舊的建置目錄，在等你批准；我建議批准，那只是它這次任務產生的暫存檔。",
+	].join(" ");
+	const notice = [...content.trim()];
+	const user = [
+		"The notice:",
+		"<<<",
+		notice.length > NOTICE_LIMIT ? `${notice.slice(0, NOTICE_LIMIT).join("")}…` : notice.join(""),
+		">>>",
+	].join("\n");
+	return { system, user };
+}
+
+/** The script writer soma runs: `complete`, a direct, tool-free model request, asked with `speechPrompt`. */
+export const speechWriter =
+	(complete: SpeechComplete): SpeechWriter =>
+	(content, signal) =>
+		complete(speechPrompt(content), signal);
 
 /**
  * Renders `text` on this Mac: `say` with the system's default voice writes an AIFF, which `ffmpeg` encodes as Opus in

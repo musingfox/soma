@@ -14,6 +14,7 @@ import {
 	ABILITIES as TELEGRAM_ABILITIES,
 	ENTRY_KIND as TELEGRAM_KIND,
 } from "./adapters/telegram/index.ts";
+import { SPEECH_TOKENS, speechWriter } from "./adapters/telegram/voice.ts";
 import {
 	runTerminal,
 	ABILITIES as TERMINAL_ABILITIES,
@@ -274,6 +275,8 @@ const telegramDone =
 		alert: macNotifier(),
 		outbox: openOutbox(root, TELEGRAM_KIND, context),
 		items: openItemMessages(root, TELEGRAM_KIND, context),
+		// A voice's script is written as a summary is, by a direct request to the root's model, with no tool.
+		writeSpeech: speechWriter(directModel(models, rootModel, config.model, SPEECH_TOKENS)),
 	});
 // Each open page subscribes on its own, so the web takes none of the notices held for the first subscriber. A page
 // that cannot listen (the tailnet address is down, the port taken) leaves soma running without it, as Telegram stays.

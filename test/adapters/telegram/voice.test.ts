@@ -45,7 +45,11 @@ async function run(extra: Partial<TelegramOptions> = {}) {
 		await running;
 		await api.close();
 	});
-	return { human, api, onError };
+	const stop = async () => {
+		controller.abort();
+		await running;
+	};
+	return { human, api, onError, stop };
 }
 
 const notice = (content: string, delivery?: Record<string, Delivery>) =>
@@ -361,6 +365,30 @@ describe("the script a model writes for a voice", () => {
 		expect(given[0]?.aborted).toBe(true);
 		expect(onError).toHaveBeenCalledTimes(1);
 		expect(onError.mock.calls[0]?.[0].message).toMatch(/^voice: script: not written in 50 ms/);
+	});
+
+	test("a stop while it is written aborts the writer's signal, sends no voice and reports nothing", async () => {
+		const { render } = renderer();
+		const given: AbortSignal[] = [];
+		const writeSpeech = vi.fn((_content: string, signal: AbortSignal) => {
+			given.push(signal);
+			return new Promise<string>(() => {});
+		});
+		const { human, api, onError, stop } = await run({ renderVoice: render, writeSpeech });
+
+		human.emit(notice("cyris 在等你批准"));
+		await vi.waitFor(() => expect(writeSpeech).toHaveBeenCalledTimes(1));
+		await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+		expect(given[0]?.aborted).toBe(false);
+
+		const stopping = stop();
+		// The adapter's signal, not the script's own bound, ends the wait.
+		await vi.waitFor(() => expect(given[0]?.aborted).toBe(true), { timeout: 2_000 });
+		await stopping;
+		expect(render).not.toHaveBeenCalled();
+		expect(api.voices).toEqual([]);
+		expect(api.methods).not.toContain("sendVoice");
+		expect(onError).not.toHaveBeenCalled();
 	});
 
 	test("is not asked for a notice with nothing to speak, nor with voice off", async () => {

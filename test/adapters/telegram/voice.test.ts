@@ -99,13 +99,15 @@ describe("what is spoken", () => {
 });
 
 describe("a voice message with a ringing notice", () => {
-	test("goes after the text, to the same chat, with the rendered bytes", async () => {
+	test("goes to the same chat as the text, with the rendered bytes", async () => {
 		const { spoken, render } = renderer(1234);
 		const { human, api, onError } = await run({ renderVoice: render });
 
 		human.emit(notice("cyris 分頁的 claude-code 在等你批准權限"));
 
+		// The text and the voice go on queues of their own, so either may reach the Bot API first.
 		await vi.waitFor(() => expect(api.voices).toHaveLength(1));
+		await vi.waitFor(() => expect(api.sent).toHaveLength(1));
 		expect(api.sent.map((message) => message.text)).toEqual(["[通知] cyris 分頁的 claude-code 在等你批准權限"]);
 		expect(api.voices).toEqual([{ chat_id: CHAT, bytes: 1234, contentType: "audio/ogg" }]);
 		// The raw content, not the label the text carries.
@@ -126,6 +128,7 @@ describe("a voice message with a ringing notice", () => {
 		});
 
 		await vi.waitFor(() => expect(api.voices).toHaveLength(1));
+		await vi.waitFor(() => expect(api.sent).toHaveLength(1));
 		expect(spoken).toEqual(["要讓它執行嗎？"]);
 		expect(api.sent.map((message) => message.text)).toEqual(["[問題] 要讓它執行嗎？"]);
 	});
@@ -139,6 +142,7 @@ describe("a voice message with a ringing notice", () => {
 		human.emit(notice("好".repeat(400)));
 
 		await vi.waitFor(() => expect(api.voices).toHaveLength(2));
+		await vi.waitFor(() => expect(api.sent).toHaveLength(2));
 		expect(spoken).toEqual(["a 在等你批准權限", "好".repeat(SPEECH_LIMIT)]);
 		// The text still carries everything.
 		expect(api.sent[0]?.text).toContain("Do you want to proceed?");
@@ -154,7 +158,7 @@ describe("a voice message with a ringing notice", () => {
 		// Voices keep their order, so once the second one is there the first would have been.
 		await vi.waitFor(() => expect(api.voices).toHaveLength(1));
 		expect(spoken).toEqual(["後面的通知"]);
-		expect(api.sent).toHaveLength(2);
+		await vi.waitFor(() => expect(api.sent).toHaveLength(2));
 	});
 
 	test.each(["quiet", "log"] as const)("is not sent for a notice delivered %s", async (how) => {
@@ -248,7 +252,7 @@ describe("a voice that goes wrong", () => {
 		await vi.waitFor(() => expect(api.voices).toHaveLength(1));
 		expect(onError).toHaveBeenCalledTimes(1);
 		expect(onError.mock.calls[0]?.[0].message).toMatch(/^voice: sendVoice: /);
-		expect(api.sent).toHaveLength(2);
+		await vi.waitFor(() => expect(api.sent).toHaveLength(2));
 	});
 
 	test("the text does not wait for the renderer, and voices keep their order", async () => {

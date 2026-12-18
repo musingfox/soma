@@ -2,11 +2,11 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import type { Harness, TaskId } from "@earendil-works/pi-durable";
+import { defineExtension, defineTask, type Harness, type TaskId } from "@earendil-works/pi-durable";
 import { afterEach, expect, test } from "vitest";
 import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";
-import { deferralRow } from "../src/core/domain/defer.ts";
-import { deferExtension } from "../src/core/extensions/defer/index.ts";
+import { type Deferred, deferralRow } from "../src/core/domain/defer.ts";
+import { Deferrals, deferExtension } from "../src/core/extensions/defer/index.ts";
 import { Dispatches, dispatchExtension } from "../src/core/extensions/dispatch/index.ts";
 import { openHarness } from "../src/core/harness.ts";
 import type { AgentListing, ResumeRequest } from "../src/ports/agent.ts";
@@ -79,6 +79,58 @@ class DormantAcp extends FakeAgentPort {
 		this.dormant = false;
 		await super.prompt(agent, text);
 	}
+}
+
+/**
+ * A deferral of card-a on `db` left at a `ready` checkpoint as a release before the field wrote it, with no `via`: a
+ * definition of that shape commits it and holds there until its core closes.
+ */
+async function readyWithoutVia(db: string, started: boolean): Promise<string> {
+	const old = defineTask<
+		Deferred,
+		{ phase: "wait" | "ready"; tries: number; until?: number; started?: boolean },
+		string
+	>({
+		name: "soma.defer",
+		version: 1,
+		initial: () => ({ phase: "wait", tries: 0 }),
+		phases: {
+			wait: (_task, runtime, context) =>
+				runtime.commit(
+					() => ({
+						status: "running",
+						checkpoint: { phase: "ready", tries: 0, until: runtime.now() + 60_000, started },
+					}),
+					context,
+				),
+			ready: (_task, runtime) =>
+				new Promise((_resolve, reject) =>
+					runtime.signal.addEventListener("abort", () => reject(new Error("soma went down"))),
+				),
+		},
+		abort: async () => {},
+	});
+	const before = await openHarness(
+		db,
+		[dispatchExtension(new FakeAgentPort(), async () => ""), defineExtension({ name: "soma.defer", tasks: [old] })],
+		context,
+	);
+	const root = await before.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
+	const item: Deferred = { agent: "card-a", card: "card-a", instruction: "go", at: Date.now(), setAt: Date.now() };
+	const id = await root.commit(async (tx) => {
+		const created = await tx.createTask(old, item, { ownership: { kind: "conversation" }, background: true });
+		(await tx.doc(Deferrals, root.id)).items[String(created)] = item;
+		return String(created);
+	}, context);
+	before.resume();
+	for (let tries = 0; ; tries++) {
+		const state = (await before.getTask(Number(id) as TaskId, context))?.state as { checkpoint?: { phase?: string } };
+		if (state?.checkpoint?.phase === "ready") break;
+		expect(tries).toBeLessThan(100);
+		await new Promise((resolve) => setTimeout(resolve, 20));
+	}
+	await before.close(context);
+	return id;
 }
 
 const rows: { path: string; via: string; run: () => Promise<unknown> }[] = [
@@ -175,6 +227,73 @@ const rows: { path: string; via: string; run: () => Promise<unknown> }[] = [
 			agents.emit("card-a", { state: "idle" });
 			const second = await core(db, agents);
 			const via = await second.via(deferral);
+			expect(agents.resumed).toEqual([]);
+			expect(agents.prompts).toHaveLength(1);
+			return via;
+		},
+	},
+	{
+		path: "a listed agent whose sleeping look throws",
+		via: "unknown",
+		run: async () => {
+			const agents = new (class extends FakeAgentPort {
+				async sleeping(): Promise<boolean> {
+					throw new Error("acp cannot tell");
+				}
+			})();
+			agents.emit("card-a", { state: "working" });
+			const soma = await core(await database(), agents);
+			const via = await soma.via(await soma.defer());
+			expect(agents.prompts).toHaveLength(1);
+			return via;
+		},
+	},
+	{
+		path: "an agent not listed at fire time whose window opened before the start, which starts nothing",
+		via: "live",
+		run: async () => {
+			// The window opens just after the fire-time listing, as when the human reopens it: the next listing finds it.
+			const agents = new (class extends FakeAgentPort {
+				opensAt = Date.now() + 900;
+				override async list(): Promise<readonly AgentListing[]> {
+					const listed = await super.list();
+					if (Date.now() >= this.opensAt && !listed.some((each) => each.name === "card-a")) {
+						this.opensAt = Number.POSITIVE_INFINITY;
+						this.emit("card-a", { state: "idle" });
+					}
+					return listed;
+				}
+			})();
+			const soma = await core(await database(), agents);
+			const via = await soma.via(await soma.defer());
+			expect(agents.resumed).toEqual([]);
+			expect(agents.prompts).toHaveLength(1);
+			return via;
+		},
+	},
+	{
+		path: "a ready checkpoint from before the field, whose start returned",
+		via: "resumed",
+		run: async () => {
+			const db = await database();
+			const id = await readyWithoutVia(db, true);
+			const agents = new FakeAgentPort();
+			agents.emit("card-a", { state: "idle" });
+			const via = await (await core(db, agents)).via(id);
+			expect(agents.resumed).toEqual([]);
+			expect(agents.prompts).toHaveLength(1);
+			return via;
+		},
+	},
+	{
+		path: "a ready checkpoint from before the field, whose start did not return",
+		via: "unknown",
+		run: async () => {
+			const db = await database();
+			const id = await readyWithoutVia(db, false);
+			const agents = new FakeAgentPort();
+			agents.emit("card-a", { state: "idle" });
+			const via = await (await core(db, agents)).via(id);
 			expect(agents.resumed).toEqual([]);
 			expect(agents.prompts).toHaveLength(1);
 			return via;

@@ -1301,9 +1301,7 @@ test("a report's offer to open a session again reaches the page; a press goes to
 		opened: true,
 		text: "已在 rex 打開：視窗 w",
 	});
-	expect(human.reopens).toEqual([
-		{ card: "soma-app-1a2b", turn: "0123456789ab", input: { entry: { kind: ENTRY_KIND } } },
-	]);
+	expect(human.reopens).toEqual([{ turn: "0123456789ab", input: { entry: { kind: ENTRY_KIND } } }]);
 	expect(human.said).toEqual([]);
 	expect(human.answers).toEqual([]);
 	expect(human.inputs).toEqual([]);

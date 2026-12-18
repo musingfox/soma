@@ -1021,9 +1021,9 @@ export async function openHumanPort(
 			return toAgents.reply(target, text, input.requestId);
 		},
 		// No model round: the session goes to a window of the rex hangar by code, and the human is told in a notice.
-		async reopen(card, turn, input) {
+		async reopen(turn, input) {
 			await present(input.entry.kind);
-			return reopen(card, turn, input);
+			return reopen(turn, input);
 		},
 		async close() {
 			toAgents.close();

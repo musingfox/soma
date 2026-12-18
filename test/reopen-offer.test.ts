@@ -109,7 +109,7 @@ async function soma({
 			const report = notices().findLast((event) => event.content.includes("這一輪結束了"));
 			return report?.choices as ReopenChoices | undefined;
 		},
-		press: (offer: ReopenChoices, kind = TELEGRAM) => human.reopen(offer.reopen, offer.turn, { entry: { kind } }),
+		press: (offer: ReopenChoices, kind = TELEGRAM) => human.reopen(offer.turn, { entry: { kind } }),
 		held: () =>
 			root.commit(async (tx) => JSON.parse(JSON.stringify((await tx.doc(Holds, root.id)).held)) as unknown[], context),
 		advance: (ms: number) => {
@@ -348,7 +348,6 @@ test("an offer from a report before the job's latest turn opens nothing", async 
 	const offer = await givenBack(core);
 
 	expect(await core.press({ ...offer, turn: "000000000000" })).toEqual({ opened: false, refusal: "stale" });
-	expect(await core.press({ ...offer, reopen: "no-such-job" })).toEqual({ opened: false, refusal: "stale" });
 	expect(core.agents.reopened).toEqual([]);
 });
 

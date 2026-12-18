@@ -334,7 +334,7 @@ test("a hand-off job given back offers to reopen its session: one press opens on
 	if (offer === undefined) throw new Error("no offer");
 	const reopen = reopener({ root: soma.root, context, agents: soma.agents });
 
-	expect(await reopen(offer.reopen, offer.turn, { entry: { kind: "chat.web" } })).toEqual({
+	expect(await reopen(offer.turn, { entry: { kind: "chat.web" } })).toEqual({
 		opened: true,
 		window: "card-a",
 		session: "hangar",
@@ -344,7 +344,7 @@ test("a hand-off job given back offers to reopen its session: one press opens on
 	expect(await soma.pids()).toEqual(pids);
 	expect((await soma.job())?.reclaim).toBeUndefined();
 	expect(await soma.notices()).toContainEqual(expect.stringContaining("的 session 已在 rex 重新打開：視窗 card-a"));
-	expect(await reopen(offer.reopen, offer.turn, { entry: { kind: "chat.web" } })).toEqual({
+	expect(await reopen(offer.turn, { entry: { kind: "chat.web" } })).toEqual({
 		opened: false,
 		refusal: "settled",
 	});

@@ -374,16 +374,16 @@ function parseForeignData(data: string | undefined): { key: string; answer: Answ
 	return { key, answer: { option, fingerprint } };
 }
 
-// A report's offer to open a given-back session again: `ro/<turn>/<card>`. It holds no ':', and starts with neither
-// `ask/` nor `fa/`.
+// A report's offer to open a given-back session again: `ro/<turn>`, the turn's handle alone, which names the offer, so
+// the data fits however long the job's card. It holds no ':', and starts with neither `ask/` nor `fa/`.
 const REOPEN_PREFIX = "ro/";
-const reopenData = ({ reopen, turn }: ReopenChoices) => `${REOPEN_PREFIX}${turn}/${reopen}`;
+const reopenData = ({ turn }: ReopenChoices) => `${REOPEN_PREFIX}${turn}`;
 
-function parseReopenData(data: string | undefined): { card: string; turn: string } | undefined {
+function parseReopenData(data: string | undefined): { turn: string } | undefined {
 	if (!data?.startsWith(REOPEN_PREFIX) || data.includes(":")) return undefined;
-	const [turn, card, ...rest] = data.slice(REOPEN_PREFIX.length).split("/");
-	if (!turn || !card || rest.length > 0) return undefined;
-	return { card, turn };
+	const [turn, ...rest] = data.slice(REOPEN_PREFIX.length).split("/");
+	if (!turn || rest.length > 0) return undefined;
+	return { turn };
 }
 
 /** What a press on the offer to open a session again shows: a refusal's reason cut to fit, which may be pressed again. */
@@ -1133,12 +1133,8 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	};
 	// The human chose to open a given-back session again in rex: no round, and the core tells how it went in a notice
 	// too. A refusal opened nothing and leaves the offer standing, so its button stays for a later press.
-	const reopenPress = async (
-		query: CallbackQuery,
-		messageId: number,
-		{ card, turn }: { card: string; turn: string },
-	) => {
-		const outcome = await human.reopen(card, turn, { entry: { kind: ENTRY_KIND, data: { pressed: messageId } } });
+	const reopenPress = async (query: CallbackQuery, messageId: number, { turn }: { turn: string }) => {
+		const outcome = await human.reopen(turn, { entry: { kind: ENTRY_KIND, data: { pressed: messageId } } });
 		if (!outcome.opened && outcome.refusal === "refused") return reopen(query, messageId, reopenedText(outcome));
 		await settleOn(query, messageId, reopenedText(outcome));
 	};

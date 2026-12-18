@@ -51,17 +51,21 @@ export function reopener({ root, context, agents, liveSession = async () => unde
 		return undefined;
 	}
 
-	/** The job the press names, copied out, or what refuses it; with `claim`, the offer is taken in the same commit. */
-	const check = (card: string, turn: string, kind: string, claim: boolean) =>
+	/**
+	 * The job the press names, copied out, or what refuses it; with `claim`, the offer is taken in the same commit. The
+	 * turn alone names it: the hand-off job whose offer of that turn was taken, or whose latest turn it is.
+	 */
+	const check = (turn: string, kind: string, claim: boolean) =>
 		root.commit(async (tx): Promise<{ job: Job } | { outcome: ReopenedOutcome }> => {
 			const doc = await tx.doc(Dispatches, root.id);
-			const index = doc.jobs.findIndex((each) => each.card === card);
+			const index = doc.jobs.findIndex(
+				(each) =>
+					each.handoff === true &&
+					(each.reopened === turn || (each.resultId !== undefined && reopenKey(each.resultId) === turn)),
+			);
 			const job = doc.jobs[index];
-			if (job === undefined || job.handoff !== true) return { outcome: { opened: false, refusal: "stale" } };
+			if (job === undefined) return { outcome: { opened: false, refusal: "stale" } };
 			if (job.reopened === turn) return { outcome: { opened: false, refusal: "settled" } };
-			if (job.resultId === undefined || reopenKey(job.resultId) !== turn) {
-				return { outcome: { opened: false, refusal: "stale" } };
-			}
 			const why = await held(tx, job);
 			if (why !== undefined) {
 				await tell(tx, kind, notReopened(job, why));
@@ -95,13 +99,9 @@ export function reopener({ root, context, agents, liveSession = async () => unde
 			await tell(tx, kind, content);
 		}, context);
 
-	return async function reopen(
-		card: string,
-		turn: string,
-		{ entry }: Pick<HumanInput, "entry">,
-	): Promise<ReopenedOutcome> {
+	return async function reopen(turn: string, { entry }: Pick<HumanInput, "entry">): Promise<ReopenedOutcome> {
 		const { kind } = entry;
-		const first = await check(card, turn, kind, false);
+		const first = await check(turn, kind, false);
 		if ("outcome" in first) return first.outcome;
 		if (agents.reopen === undefined) return refuse(first.job, kind, "這個 soma 沒有 rex hangar 可以打開它。");
 		let open: Awaited<ReturnType<LiveSession>>;
@@ -119,7 +119,7 @@ export function reopener({ root, context, agents, liveSession = async () => unde
 				`這個 session 還開在一個不是 soma 開的 claude 裡（${where}），soma 不在別的 process 開著的 session 旁邊再開一個。`,
 			);
 		}
-		const claimed = await check(card, turn, kind, true);
+		const claimed = await check(turn, kind, true);
 		if ("outcome" in claimed) return claimed.outcome;
 		const { job } = claimed;
 		let outcome: ReopenOutcome;

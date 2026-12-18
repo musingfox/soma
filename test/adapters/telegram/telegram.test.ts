@@ -115,9 +115,10 @@ async function summaryCore(terminal: Preset = "instant") {
 /**
  * A core with the event bridge over a fake agent side and one idle job, `pick`, whose turns the test ends; with
  * `summary`, Telegram is the default target at `summary` on a clock the test moves, as in `summaryCore`. With `handoff`,
- * `pick` is a session handed off with `soma defer`, given back once a turn of it leaves it at rest.
+ * `pick` is a session handed off with `soma defer`, given back once a turn of it leaves it at rest; `card` names it
+ * instead of `pick`.
  */
-async function jobCore({ summary = false, handoff = false } = {}) {
+async function jobCore({ summary = false, handoff = false, card = "pick" } = {}) {
 	const storage = new MemoryStorage();
 	const faux = fauxProvider();
 	const models = createModels();
@@ -147,7 +148,7 @@ async function jobCore({ summary = false, handoff = false } = {}) {
 	);
 	cleanup.push(() => human.close());
 	await root.commit(async (tx) => {
-		const job = { card: "pick", agent: "pick", sessionId: "s", status: { state: "idle" as const }, decisions: [] };
+		const job = { card, agent: card, sessionId: "s", status: { state: "idle" as const }, decisions: [] };
 		(await tx.doc(Dispatches, root.id)).jobs.push(handoff ? { ...job, handoff: true } : job);
 	}, context);
 	const bridge = eventBridge(root, agents, context);
@@ -155,8 +156,8 @@ async function jobCore({ summary = false, handoff = false } = {}) {
 	agents.onStatus((event) => handled.push(bridge.handle(event)));
 	/** Runs a turn of `pick` that ends on `reply`, and waits until the bridge recorded it. */
 	const turn = async (reply: string) => {
-		agents.emit("pick", { state: "working" });
-		agents.finish("pick", reply);
+		agents.emit(card, { state: "working" });
+		agents.finish(card, reply);
 		await Promise.all(handled);
 	};
 	/** Waits until the bridge handled every status reported so far. */
@@ -164,7 +165,7 @@ async function jobCore({ summary = false, handoff = false } = {}) {
 		await Promise.all(handled);
 	};
 	const job = async () =>
-		(await harness.snapshot(Dispatches, root.id, context))?.jobs.find((each) => each.card === "pick");
+		(await harness.snapshot(Dispatches, root.id, context))?.jobs.find((each) => each.card === card);
 	const held = () =>
 		root.commit(async (tx) => JSON.parse(JSON.stringify((await tx.doc(Holds, root.id)).held)) as unknown[], context);
 	return {
@@ -3175,7 +3176,7 @@ test("a given-back hand-off's report arrives with a button to open its session i
 	await vi.waitFor(async () => expect((await job())?.reclaim).toEqual({ phase: "stopped" }));
 	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
 	const data = api.sent[0]?.reply_markup?.inline_keyboard[0]?.[0]?.callback_data ?? "";
-	expect(data).toMatch(/^ro\/[0-9a-f]{12}\/pick$/);
+	expect(data).toMatch(/^ro\/[0-9a-f]{12}$/);
 	expect(api.sent[0]).toEqual({
 		chat_id: CHAT,
 		text: "[通知] agent pick（卡片 pick）這一輪結束了：\n結果：完成\n改好了。",
@@ -3210,7 +3211,7 @@ test("a press on the offer the core refuses keeps its button and says why; one t
 	const { api, apiBase } = await bot();
 	start(human, apiBase);
 	const offer = { reopen: "soma-app-1a2b", turn: "0123456789ab", options: [{ id: "reopen", label: REOPEN }] };
-	const data = "ro/0123456789ab/soma-app-1a2b";
+	const data = "ro/0123456789ab";
 
 	human.emit({ type: "notice", kind: "report", class: "outcome", content: "做完了。", choices: offer });
 	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
@@ -3242,9 +3243,31 @@ test("a press on the offer the core refuses keeps its button and says why; one t
 	const pressed = first.callback_query.message.message_id;
 	expect(human.reopens).toEqual(
 		Array.from({ length: 3 }, () => ({
-			card: "soma-app-1a2b",
 			turn: "0123456789ab",
 			input: { entry: { kind: TELEGRAM, data: { pressed } } },
 		})),
 	);
+});
+
+test("the offer of a hand-off whose repo has a long name still arrives as a button, and a press opens its window", async () => {
+	// The name a hand-off of /Users/h/my-company-internal-infrastructure-tools gets: 49 bytes, with no cap.
+	const card = "soma-my-company-internal-infrastructure-tools-1a2b";
+	const { human, agents, turn, job } = await jobCore({ handoff: true, card });
+	const { api, apiBase } = await bot();
+	start(human, apiBase);
+
+	await turn("結果：完成\n改好了。");
+	await vi.waitFor(async () => expect((await job())?.reclaim).toEqual({ phase: "stopped" }));
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	const data = api.sent[0]?.reply_markup?.inline_keyboard[0]?.[0]?.callback_data ?? "";
+	expect(api.sent[0]?.reply_markup).toEqual({ inline_keyboard: [[{ text: REOPEN, callback_data: data }]] });
+	expect(Buffer.byteLength(data)).toBeLessThanOrEqual(64);
+
+	api.press(data, CHAT);
+	await vi.waitFor(() => expect(api.calls).toHaveLength(2));
+	expect(agents.reopened).toEqual([card]);
+	expect(api.calls.map(({ params }) => params.text ?? params.reply_markup)).toEqual([
+		`已在 rex 打開：視窗 ${card}`,
+		chosen(`已在 rex 打開：視窗 ${card}`),
+	]);
 });

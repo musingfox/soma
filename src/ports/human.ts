@@ -53,8 +53,8 @@ export type ForeignChoices = {
 /**
  * The offer the report of a hand-off job's turn carries when soma gives the job's session back after it: its one option
  * opens that session again in a window of soma's rex hangar, through `HumanPort.reopen`. `reopen` is the job's card and
- * `turn` the short handle of the reported turn, which fits where a button's data is short. A report, not an item: no
- * reply answers it.
+ * `turn` the short handle of the reported turn, which names the offer alone and fits where a button's data is short,
+ * however long the card. A report, not an item: no reply answers it.
  */
 export type ReopenChoices = { readonly reopen: string; readonly turn: string; readonly options: Choice[] };
 
@@ -253,13 +253,13 @@ export interface HumanPort {
 	 */
 	reply(target: ReplyTarget, text: string, input: Omit<HumanInput, "content">): Promise<ReplyOutcome>;
 	/**
-	 * The human's press on the offer of `ReopenChoices`: the job's session, which soma gave back once its turn was over,
-	 * is opened again in a window of the rex hangar, with no model round, and the job goes on there. Once per report:
+	 * The human's press on the offer of `ReopenChoices`, named by its `turn`: the job's session, which soma gave back once
+	 * that turn was over, is opened again in a window of the rex hangar, with no model round, and the job goes on there. Once per report:
 	 * a press on an offer taken, on any interface, opens nothing. Refused, opening nothing and telling why in a notice
 	 * as well: soma has not stopped the job's ACP process yet, a deferred instruction of it is pending, a claude soma
 	 * did not start has the session open, or the agent side cannot open it.
 	 */
-	reopen(card: string, turn: string, input: Pick<HumanInput, "entry">): Promise<ReopenedOutcome>;
+	reopen(turn: string, input: Pick<HumanInput, "entry">): Promise<ReopenedOutcome>;
 	/**
 	 * The human asks to stop the round the input with `requestId` belongs to; says whether it took. It takes only while
 	 * that input is among the running round's, so a late or repeated ask, or one for a queued or settled input, stops

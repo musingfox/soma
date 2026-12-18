@@ -156,8 +156,9 @@ const RespondForeignSchema = z
 		fingerprint: z.string().min(1).max(200),
 	})
 	.strict();
-// A press on a report's offer to open a given-back session again, naming it as the core gave it. It carries no id and
-// is not resent: the core opens one window per offer, and a press it did not answer may be made again by hand.
+// A press on a report's offer to open a given-back session again, naming it as the core gave it: the core finds it by
+// its turn, and the card is what the page keys its boxes by. It carries no id and is not resent: the core opens one
+// window per offer, and a press it did not answer may be made again by hand.
 const ReopenSchema = z
 	.object({
 		type: z.literal("reopen"),
@@ -507,7 +508,7 @@ export async function startWeb(options: WebOptions): Promise<WebServer> {
 	const reopen = async (socket: WebSocket, { card, turn }: z.infer<typeof ReopenSchema>) => {
 		const reply = { type: "reopened", card, turn } as const;
 		try {
-			const outcome = await human.reopen(card, turn, { entry: { kind: ENTRY_KIND } });
+			const outcome = await human.reopen(turn, { entry: { kind: ENTRY_KIND } });
 			const again = !outcome.opened && outcome.refusal === "refused";
 			sendTo(socket, { ...reply, opened: outcome.opened, text: reopenedText(outcome), ...(again && { again }) });
 		} catch (error) {

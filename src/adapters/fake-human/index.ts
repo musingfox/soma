@@ -68,12 +68,12 @@ export class FakeHumanPort implements HumanPort {
 		return this.replyOutcome;
 	}
 
-	readonly reopens: { readonly card: string; readonly turn: string; readonly input: Pick<HumanInput, "entry"> }[] = [];
+	readonly reopens: { readonly turn: string; readonly input: Pick<HumanInput, "entry"> }[] = [];
 	/** What the next `reopen` returns. */
 	reopenOutcome: ReopenedOutcome = { opened: true, window: "w", session: "hangar" };
 
-	async reopen(card: string, turn: string, input: Pick<HumanInput, "entry">): Promise<ReopenedOutcome> {
-		this.reopens.push({ card, turn, input });
+	async reopen(turn: string, input: Pick<HumanInput, "entry">): Promise<ReopenedOutcome> {
+		this.reopens.push({ turn, input });
 		return this.reopenOutcome;
 	}
 

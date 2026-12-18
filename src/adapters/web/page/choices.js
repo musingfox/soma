@@ -3,6 +3,8 @@
 // A blocked prompt's options are buttons too (`createPrompts`), answered through the core's respond and never resent.
 // An item an agent waits on, a blocked prompt or a job's question, also takes words: a reply line under its buttons.
 // An item no longer waiting, answered on another interface or moved past by its agent, is settled here too.
+// A report's offer to open a given-back session again in rex is a button too (`createReopens`), answered through the
+// core's reopen.
 
 /**
  * A box of one button per option; the first press calls `onChoose` with the option's id, and later ones do nothing.
@@ -223,6 +225,62 @@ export function createPrompts(send, doc = document, reply) {
 			const closed = [];
 			for (const [key, prompt] of prompts) if (prompt.pressed !== undefined) closed.push(...close(key, PRESS_UNKNOWN));
 			return closed;
+		},
+	};
+}
+
+/**
+ * The offers to open a given-back session again in rex this page shows, by card and turn, as the core gave them. A press
+ * sends `{ type: "reopen", card, turn }` through `send` once, which says whether the socket took it; a press the socket
+ * did not take was not sent, so the box takes a press again. Every box of the offer waits for the core's answer. The
+ * core opens one window per offer, whoever pressed, so a press is safe to make again and a lost one is never resent.
+ * - `offer` makes the box for a notice's offer.
+ * - `reopened` takes the core's answer to this page's press: one that opened nothing and leaves the offer standing
+ *   (`again`) opens its boxes to a press again, any other closes them on its text. Returns the boxes it closed.
+ * - `lost` is the socket closing: an offer pressed with no answer yet takes a press again.
+ */
+export function createReopens(send, doc = document) {
+	/** By offer: its boxes, and whether this page's press on it is out. */
+	const offers = new Map();
+	const keyOf = ({ card, turn }) => JSON.stringify([card, turn]);
+	const again = (offer) => {
+		offer.pressed = false;
+		for (const each of offer.boxes) reopenChoices(each);
+	};
+	return {
+		offer({ reopen: card, turn, options }) {
+			const key = keyOf({ card, turn });
+			const offer = offers.get(key) ?? { boxes: [], pressed: false };
+			offers.set(key, offer);
+			const box = renderChoices(
+				options,
+				() => {
+					if (!send({ type: "reopen", card, turn })) {
+						reopenChoices(box);
+						return;
+					}
+					offer.pressed = true;
+					for (const each of offer.boxes) pressChoices(each);
+				},
+				doc,
+			);
+			if (offer.pressed) pressChoices(box);
+			offer.boxes.push(box);
+			return box;
+		},
+		reopened(message) {
+			const offer = offers.get(keyOf(message));
+			if (offer === undefined) return [];
+			if (message.again) {
+				again(offer);
+				return [];
+			}
+			offers.delete(keyOf(message));
+			for (const each of offer.boxes) closeChoices(each, message.text, doc);
+			return offer.boxes;
+		},
+		lost() {
+			for (const offer of offers.values()) if (offer.pressed) again(offer);
 		},
 	};
 }

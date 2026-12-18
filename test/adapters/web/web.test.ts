@@ -24,6 +24,8 @@ import {
 } from "../../../src/adapters/web/index.ts";
 import { createPrompts } from "../../../src/adapters/web/page/choices.js";
 import { askExtension } from "../../../src/core/extensions/ask/index.ts";
+import { eventBridge } from "../../../src/core/extensions/dispatch/bridge.ts";
+import { Dispatches } from "../../../src/core/extensions/dispatch/index.ts";
 import { openHumanPort } from "../../../src/core/human-port.ts";
 import type { HumanPort, ReplyOutcome } from "../../../src/ports/human.ts";
 
@@ -1277,4 +1279,158 @@ test("the items waiting that a page was not open for come as one quiet message, 
 	});
 	human.emit({ type: "run", state: "idle" });
 	expect(await page.next()).toEqual({ type: "run", state: "idle" });
+});
+
+const OFFER = {
+	reopen: "soma-app-1a2b",
+	turn: "0123456789ab",
+	options: [{ id: "reopen", label: "在 rex 重新打開這個 session" }],
+};
+
+test("a report's offer to open a session again reaches the page; a press goes to HumanPort reopen once, answering that page", async () => {
+	const { human, server } = await serve();
+	const page = await open(server.port);
+	human.emit({ type: "notice", kind: "report", class: "outcome", content: "做完了。", choices: OFFER });
+	expect(await page.next()).toEqual({ type: "notice", kind: "report", text: "做完了。", loud: true, choices: OFFER });
+
+	page.send({ type: "reopen", card: "soma-app-1a2b", turn: "0123456789ab" });
+	expect(await page.next()).toEqual({
+		type: "reopened",
+		card: "soma-app-1a2b",
+		turn: "0123456789ab",
+		opened: true,
+		text: "已在 rex 打開：視窗 w",
+	});
+	expect(human.reopens).toEqual([
+		{ card: "soma-app-1a2b", turn: "0123456789ab", input: { entry: { kind: ENTRY_KIND } } },
+	]);
+	expect(human.said).toEqual([]);
+	expect(human.answers).toEqual([]);
+	expect(human.inputs).toEqual([]);
+});
+
+test("each outcome of a reopen press is told as Telegram tells it, and only a refusal may be pressed again", async () => {
+	const { human, server } = await serve();
+	const page = await open(server.port);
+	const reply = { type: "reopened", card: "soma-app-1a2b", turn: "0123456789ab", opened: false };
+	const outcomes = [
+		[
+			{ opened: false, refusal: "refused", reason: "soma 還沒停掉它的 ACP process" },
+			{ ...reply, text: "沒有打開：soma 還沒停掉它的 ACP process", again: true },
+		],
+		[
+			{ opened: false, refusal: "settled" },
+			{ ...reply, text: "已經從這份報告打開過了" },
+		],
+		[
+			{ opened: false, refusal: "stale" },
+			{ ...reply, text: "這份報告已經過時，沒有打開" },
+		],
+		[
+			{ opened: false, refusal: "unsure" },
+			{ ...reply, text: "不確定有沒有打開：請到 rex 的 hangar 確認" },
+		],
+	] as const;
+	for (const [outcome, told] of outcomes) {
+		human.reopenOutcome = outcome;
+		page.send({ type: "reopen", card: "soma-app-1a2b", turn: "0123456789ab" });
+		expect(await page.next()).toEqual(told);
+	}
+	expect(human.reopens).toHaveLength(outcomes.length);
+});
+
+test("a reopen that throws is reported, and answered as a press that may be made again", async () => {
+	const human = new FakeHumanPort();
+	human.reopen = async () => {
+		throw new Error("the db is locked");
+	};
+	const errors: unknown[] = [];
+	const server = await startWeb({ host: HOST, port: 0, human, onError: (error) => errors.push(error) });
+	servers.push(server);
+	const page = await open(server.port);
+	page.send({ type: "reopen", card: "soma-app-1a2b", turn: "0123456789ab" });
+	expect(await page.next()).toEqual({
+		type: "reopened",
+		card: "soma-app-1a2b",
+		turn: "0123456789ab",
+		opened: false,
+		text: "沒有打開：出錯了，可以再按一次",
+		again: true,
+	});
+	expect(errors).toEqual([new Error("the db is locked")]);
+});
+
+test("a malformed reopen message is rejected and never reaches reopen", async () => {
+	const { human, server } = await serve();
+	const page = await open(server.port);
+	const valid = { type: "reopen", card: "soma-app-1a2b", turn: "0123456789ab" };
+	for (const message of [
+		{ ...valid, card: "" },
+		{ ...valid, turn: "0123456789AB" },
+		{ ...valid, turn: "0123" },
+		{ ...valid, id: ID },
+		{ type: "reopen", card: "soma-app-1a2b" },
+		{ ...valid, card: "x".repeat(201) },
+	]) {
+		page.send(message);
+		expect([message, await page.next()]).toEqual([message, { type: "error", text: "not an input" }]);
+	}
+	expect(human.reopens).toEqual([]);
+});
+
+test("a given-back hand-off's report reaches the page with its offer, and a press from the page opens one window", async () => {
+	const context = BACKGROUND_CONTEXT;
+	const models = createModels();
+	models.setProvider(fauxProvider().provider);
+	const harness = await Harness.open(new MemoryStorage(), { models, registry: createRegistry() }, context);
+	const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
+	harness.resume();
+	const agents = new FakeAgentPort();
+	const human = await openHumanPort(harness, root, agents, context);
+	try {
+		await root.commit(async (tx) => {
+			(await tx.doc(Dispatches, root.id)).jobs.push({
+				card: "soma-app-1a2b",
+				agent: "soma-app-1a2b",
+				sessionId: "s",
+				status: { state: "idle" },
+				handoff: true,
+				decisions: [],
+			});
+		}, context);
+		const bridge = eventBridge(root, agents, context);
+		agents.onStatus((event) => void bridge.handle(event));
+		const { server } = await serve(human);
+		const page = await open(server.port);
+
+		agents.emit("soma-app-1a2b", { state: "working" });
+		agents.finish("soma-app-1a2b", "結果：完成\n改好了。");
+		await vi.waitFor(() => expect(agents.stopped).toEqual(["soma-app-1a2b"]));
+		await vi.waitFor(() => expect(page.received.some((message) => message.type === "notice")).toBe(true));
+		const notice = page.received.find((message) => message.type === "notice");
+		const choices = notice?.type === "notice" ? notice.choices : undefined;
+		const turn = choices !== undefined && "reopen" in choices ? choices.turn : "";
+		expect(notice).toEqual({
+			type: "notice",
+			kind: "report",
+			text: "agent soma-app-1a2b（卡片 soma-app-1a2b）這一輪結束了：\n結果：完成\n改好了。",
+			loud: true,
+			choices: { reopen: "soma-app-1a2b", turn, options: [{ id: "reopen", label: "在 rex 重新打開這個 session" }] },
+		});
+
+		page.send({ type: "reopen", card: "soma-app-1a2b", turn });
+		await vi.waitFor(() =>
+			expect(page.received).toContainEqual({
+				type: "reopened",
+				card: "soma-app-1a2b",
+				turn,
+				opened: true,
+				text: "已在 rex 打開：視窗 soma-app-1a2b",
+			}),
+		);
+		expect(agents.reopened).toEqual(["soma-app-1a2b"]);
+	} finally {
+		await human.close();
+		await harness.close(context);
+	}
 });

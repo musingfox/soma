@@ -41,3 +41,16 @@ export function createPrompts(
 	): HTMLElement[];
 	lost(): HTMLElement[];
 };
+export function createReopens(
+	send: (message: { type: "reopen"; card: string; turn: string }) => boolean,
+	doc?: Document,
+): {
+	offer(choices: { readonly reopen: string; readonly turn: string; readonly options: readonly Option[] }): HTMLElement;
+	reopened(message: {
+		readonly card: string;
+		readonly turn: string;
+		readonly text: string;
+		readonly again?: boolean;
+	}): HTMLElement[];
+	lost(): void;
+};

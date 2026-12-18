@@ -4,6 +4,7 @@ import {
 	answerReply,
 	answerShown,
 	createPrompts,
+	createReopens,
 	renderChoices,
 	reopenChoices,
 	settleChoices,
@@ -279,6 +280,13 @@ const prompts = createPrompts(
 	replyTo,
 );
 
+/** The offers to open a given-back session again; a press goes to soma once, and the core opens one window per offer. */
+const reopens = createReopens((message) => {
+	const sent = send(message);
+	if (sent) startHold();
+	return sent;
+}, document);
+
 /** Boxes that took their last press: a bubble showing one of them may fade now. */
 function closed(boxes) {
 	if (shown && boxes.includes(shown.choices)) startHold();
@@ -299,6 +307,7 @@ function asked(choices) {
 	// A blocked prompt names its card, or a foreign agent's its key; the page offers the options the core gave, in its
 	// order, and derives none.
 	if (choices.card !== undefined || choices.key !== undefined) return prompts.offer(choices);
+	if (choices.reopen !== undefined) return reopens.offer(choices);
 	return questionBox(
 		choices.question,
 		choices.options,
@@ -410,6 +419,9 @@ function receive(message) {
 		itemsWaiting(message);
 	} else if (message.type === "responded") {
 		closed(prompts.responded(message));
+	} else if (message.type === "reopened") {
+		// What became of this page's press on an offer; the core's notice says the rest.
+		closed(reopens.reopened(message));
 	} else if (message.type === "replied") {
 		replied(message);
 	} else if (message.type === "error") {
@@ -429,8 +441,9 @@ function connect() {
 	socket.onmessage = (event) => receive(JSON.parse(event.data));
 	socket.onclose = () => {
 		connected = false;
-		// A press out on this socket may have reached the agent or not; it is never sent again.
+		// A press out on this socket may have reached the agent or not; it is never sent again. An offer's may be made again.
 		closed(prompts.lost());
+		reopens.lost();
 		showStatus();
 		setTimeout(connect, retryMs);
 		retryMs = Math.min(retryMs * 2, 10_000);

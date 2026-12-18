@@ -1158,3 +1158,116 @@ test("the session a foreign pane is in is looked for on the rex side", async () 
 	expect(await both.agents.findForeignSession(SESSION)).toBe("block:pane");
 	expect(asked).toEqual([SESSION]);
 });
+
+test("a job soma stopped reopens in one window that goes on with its session, its entry handed over and nothing over ACP", async () => {
+	const both = await sides();
+	await both.ran();
+	const [pid] = await both.pids();
+	const { acpSessionId } = await both.entry();
+	await both.agents.stop("card-a");
+	expect(alive(pid as number)).toBe(false);
+	const heard: AgentStatusEvent[] = [];
+	both.agents.onStatus((event) => heard.push(event));
+	let before: number | undefined;
+
+	const outcome = await both.agents.reopen?.("card-a", async (moved) => {
+		before = heard.length;
+		expect(moved).toEqual({ opened: true, window: "card-a", session: "hangar", ready: true });
+	});
+
+	expect(outcome).toEqual({ opened: true, window: "card-a", session: "hangar", ready: true });
+	// Nothing of the window reached the listener before the move was recorded.
+	expect(before).toBe(0);
+	expect(both.windowsOpened().map((call) => (call.payload as { layout: object }).layout)).toEqual([
+		{
+			block: expect.objectContaining({
+				label: acpSessionId,
+				options: expect.objectContaining({
+					initial_input:
+						`SOMA_SOCKET='/run/soma.sock' SOMA_AGENT='card-a' PATH='/opt/soma/bin':"$PATH" ` +
+						`claude --resume ${acpSessionId} --model 'claude-fake-1'\n`,
+				}),
+			}),
+		},
+	]);
+	const entry = (await both.entry()) as Awaited<ReturnType<Sides["entry"]>> & { stopped?: true };
+	expect(entry.handedOver).toBe(true);
+	expect(entry.stopped).toBeUndefined();
+	expect(await both.pids()).toHaveLength(1);
+	expect(await both.agents.windowless?.("card-a")).toBe(false);
+	expect(await both.agents.list()).toMatchObject([
+		{ name: "card-a", sessionId: acpSessionId, status: { state: "idle" } },
+	]);
+	await both.agents.prompt("card-a", "are you there");
+	expect(both.typed()).toEqual(["are you there"]);
+
+	// Asked again, it opens nothing.
+	expect(await both.agents.reopen?.("card-a")).toEqual({
+		opened: false,
+		reason: "card-a is on rex already, in its window of the same name",
+	});
+	expect(both.windowsOpened()).toHaveLength(1);
+});
+
+test("a job still running over ACP, or never started there, is not reopened: nothing is opened or marked", async () => {
+	const both = await sides();
+	await both.ran();
+	const [pid] = await both.pids();
+
+	expect(await both.agents.reopen?.("card-a")).toEqual({
+		opened: false,
+		reason: "card-a still runs its ACP process: soma has not stopped it",
+	});
+	expect(await both.agents.reopen?.("card-b")).toEqual({ opened: false, reason: "card-b is no agent acp holds" });
+
+	expect(both.windowsOpened()).toEqual([]);
+	expect((await both.entry()).handedOver).toBeUndefined();
+	expect(alive(pid as number)).toBe(true);
+	await both.agents.prompt("card-a", "still here");
+});
+
+test("a window rex refuses leaves the job stopped on ACP, listed nowhere, and a later reopen opens it", async () => {
+	const both = await sides();
+	await both.ran();
+	await both.agents.stop("card-a");
+	const original = both.hangar.client.call.bind(both.hangar.client);
+	let refusing = true;
+	both.hangar.client.call = async (method, payload, schema) => {
+		if (refusing && method === "session.new_window")
+			throw new RexRpcError(method, "refused", "rex refused the window", 400);
+		return original(method, payload, schema);
+	};
+
+	expect(await both.agents.reopen?.("card-a")).toEqual({
+		opened: false,
+		reason: expect.stringContaining("rex refused the window"),
+	});
+	const entry = (await both.entry()) as Awaited<ReturnType<Sides["entry"]>> & { stopped?: true };
+	expect(entry.handedOver).toBeUndefined();
+	expect(entry.stopped).toBe(true);
+	expect(await both.agents.list()).toEqual([]);
+	expect(await both.agents.windowless?.("card-a")).toBe(true);
+
+	refusing = false;
+	expect(await both.agents.reopen?.("card-a")).toMatchObject({ opened: true });
+	expect((await both.entry()).handedOver).toBe(true);
+});
+
+test("a restarted soma routes a reopened job to its window, and a resume of it goes on in rex, never over ACP", async () => {
+	const first = await sides();
+	await first.ran();
+	const { acpSessionId } = await first.entry();
+	await first.agents.stop("card-a");
+	await first.agents.reopen?.("card-a");
+	await first.acp.end();
+
+	const both = await sides({ restartOf: first.acp.cwd, blocks: first.blocks });
+
+	expect(await both.acp.port.dormant()).toEqual([]);
+	expect(await both.agents.list()).toMatchObject([{ name: "card-a", sessionId: acpSessionId }]);
+	// Its window closed by hand: a deferral's resume opens it again on rex.
+	both.blocks.splice(0);
+	await both.agents.resume({ name: "card-a", card: "card-a", sessionId: SESSION });
+	expect(both.windowsOpened()).toHaveLength(1);
+	expect(await both.pids()).toEqual([]);
+});

@@ -766,6 +766,23 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 		return heldOf(name, session);
 	}
 
+	/**
+	 * The session of an agent soma stopped and runs no process of, or a refusal saying why not: a session recorded with
+	 * none of its agent running, dormant or being started again, which only a stop leaves, the stopped mark being on disk.
+	 */
+	function stoppedOf(name: string): HeldSession | Refused {
+		const session = sessions.get(name);
+		const refused = (refusal: Refused["refusal"], reason: string) => ({ refusal, reason: `${name} ${reason}` });
+		if (session === undefined) return refused("not_acp", "is no agent acp holds");
+		if (givenUp(session)) return refused("not_acp", "was handed over: it no longer runs over ACP");
+		if (resuming.has(name)) return refused("not_at_rest", "is being started again for a deferred instruction");
+		if (agents.has(name) || dormant.get(name)?.waking !== undefined) {
+			return refused("not_at_rest", "still runs its ACP process: soma has not stopped it");
+		}
+		if (dormant.has(name)) return refused("not_at_rest", "is not stopped: its next prompt starts it again");
+		return heldOf(name, session);
+	}
+
 	/** The agents that hold a process, or are getting one: what the hangar cap counts. */
 	const running = () =>
 		[...agents.values()].filter((agent) => !agent.exited).length +
@@ -1350,6 +1367,45 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 			const session = { ...rest, givenBack: at ?? 0 };
 			sessions.set(agent, session);
 			dormant.set(agent, { name: agent, session });
+			await record(agent, session);
+		},
+
+		async stoppedSession(agent: string): Promise<HeldSession | Refused> {
+			await loading;
+			return stoppedOf(agent);
+		},
+
+		/**
+		 * Marks the stopped agent's session handed over, in memory before the write, so no resume begins while it is under
+		 * way; a write that fails puts it back, stopped. It has no process to end: its stop ended that.
+		 */
+		async giveUp(agent: string): Promise<HeldSession | Refused> {
+			await loading;
+			const held = stoppedOf(agent);
+			if ("refusal" in held) return held;
+			const before = sessions.get(agent) as Session;
+			const session = { ...withoutStop(before), handedOver: true as const };
+			sessions.set(agent, session);
+			const file = options.sessionsFile;
+			try {
+				if (file !== undefined) await write(file, agent, session);
+			} catch (error) {
+				sessions.set(agent, before);
+				return {
+					refusal: "cannot_resume",
+					reason: `${agent} stays stopped on ACP: that its session went to the other side could not be recorded in ${file}: ${(error as Error).message}`,
+				};
+			}
+			return held;
+		},
+
+		async keepStopped(agent: string): Promise<void> {
+			await loading;
+			const found = sessions.get(agent);
+			if (!found?.handedOver) return;
+			const { handedOver: _kept, ...rest } = found;
+			const session = { ...rest, stopped: true as const };
+			sessions.set(agent, session);
 			await record(agent, session);
 		},
 

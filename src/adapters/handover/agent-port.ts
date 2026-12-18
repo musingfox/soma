@@ -1,5 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { type AgentListing, type AgentPort, type AgentStatusEvent, PromptRefused } from "../../ports/agent.ts";
+import {
+	type AgentListing,
+	type AgentPort,
+	type AgentStatusEvent,
+	PromptRefused,
+	type Reopened,
+	type ReopenOutcome,
+} from "../../ports/agent.ts";
 import {
 	type AgentHandover,
 	type AnswerHeld,
@@ -473,6 +480,58 @@ export function createHandoverAgentPort({
 		}
 	}
 
+	const shut = (reason: string) => ({ opened: false as const, reason });
+
+	/** What a take of a session given up for good came to: a window, plainly none, or one that may still open. */
+	async function opened(session: HeldSession): Promise<ReopenOutcome> {
+		const taken = await to.take(session).catch((error: Error) => error);
+		if (!(taken instanceof Error)) return { opened: true, ...taken };
+		const there = await to.holds(session, to.hangar).catch((failure: Error) => failure);
+		if (there === "window") {
+			return to.adopt(session).then(
+				(adopted) => ({ opened: true as const, ...adopted }),
+				(error: Error) => ({ opened: "unknown" as const, reason: error.message }),
+			);
+		}
+		if (there === "none" && taken instanceof TakeRefused) return shut(taken.message);
+		return { opened: "unknown", reason: taken.message };
+	}
+
+	/**
+	 * Opens the session of a job `from` stopped in a window of the hangar, for good, as a handover lands one (ARCHITECTURE.md
+	 * "Hand-off from a session soma did not dispatch", "Afterwards"). `from` records the session handed over before the
+	 * window is asked for, so neither a restart nor a resume loads it there beside the window; a take that plainly opened
+	 * nothing gives it back, stopped, and one that may still open leaves it on rex, where the listing tells whether it did.
+	 * Held as a move while it runs, so no status of the window reaches the core before `record` has kept the outcome.
+	 */
+	async function reopen(agent: string, record?: (outcome: Reopened) => Promise<void>): Promise<ReopenOutcome> {
+		await loading;
+		if (undecided.has(agent)) await look();
+		if (moved.has(agent)) return shut(`${agent} is on rex already, in its window of the same name`);
+		if (inHand(agent)) return shut(stillMoving(agent));
+		const held = await from.stoppedSession(agent);
+		if ("refusal" in held) return shut(held.reason);
+		const unfit = await to.takeable(held).catch((error: Error) => error.message);
+		if (unfit !== undefined) return shut(unfit);
+		moving.set(agent, held);
+		try {
+			const given = await from.giveUp(agent);
+			if ("refusal" in given) return shut(given.reason);
+			moved.set(agent, given);
+			const outcome = await opened(given);
+			if (outcome.opened === false) {
+				moved.delete(agent);
+				await from.keepStopped(agent);
+				return outcome;
+			}
+			await record?.(outcome).catch(onError);
+			return outcome;
+		} finally {
+			moving.delete(agent);
+			await passOn(agent);
+		}
+	}
+
 	let queue: Promise<unknown> = Promise.resolve();
 	let flushed: Promise<unknown> = Promise.resolve();
 
@@ -494,6 +553,13 @@ export function createHandoverAgentPort({
 
 		handOver(agent, record) {
 			const run = queue.then(() => handOver(agent, record));
+			queue = run.catch(() => {});
+			return run;
+		},
+
+		// One at a time with the handovers, which share its holds.
+		reopen(agent, record) {
+			const run = queue.then(() => reopen(agent, record));
 			queue = run.catch(() => {});
 			return run;
 		},

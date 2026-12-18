@@ -1,19 +1,26 @@
 import type { Context } from "@earendil-works/chord/context";
 import {
 	type Conversation,
+	type Cursor,
 	defineExtension,
 	defineTask,
+	defineTool,
+	section,
 	type TaskId,
+	type TaskRecord,
 	type TaskRuntime,
 	type Tx,
 } from "@earendil-works/pi-durable";
+import { int, obj, opt, str } from "@earendil-works/pi-schema";
 import { type AgentPort, NotImplemented, PromptRefused } from "../../../ports/agent.ts";
 import type { DeferReply, DeferRequest, HandoffRequest } from "../../../ports/defer.ts";
 import type { LiveSession } from "../../../ports/live-session.ts";
 import {
+	type DeferralTask,
 	type Deferred,
 	deferAt,
 	deferNotice,
+	deferralRow,
 	deferredPrompt,
 	givesSessionBack,
 	handoffName,
@@ -23,6 +30,8 @@ import {
 	type SentVia,
 } from "../../domain/defer.ts";
 import type { Job, Reclaim } from "../../domain/dispatch.ts";
+import { INSPECT_DEFAULT_LIMIT, INSPECT_MAX_LIMIT, inRange, window } from "../../domain/inspect.ts";
+import { homeOfCall } from "../../home.ts";
 import { noticeEntry } from "../../notice.ts";
 import { Dispatches } from "../dispatch/index.ts";
 import { reclaimer } from "../dispatch/reclaim.ts";
@@ -41,6 +50,18 @@ export type DeferOutcome = "sent" | "gone" | "unresumed" | "unsure" | "failed" |
  * sent before the field was added holds a bare `"sent"`.
  */
 export type DeferResult = Exclude<DeferOutcome, "sent"> | { readonly ending: "sent"; readonly via: SentVia };
+
+/**
+ * What the root's model is told of deferrals. They run in host code and a sent one leaves nothing in its transcript, so
+ * on 2026-12-18, asked whether it had resumed a session in the background, the model denied what a deferral had done.
+ */
+export const DEFERRALS_RULE =
+	"agent 或人的 Claude Code session 可以用 soma defer 把一個指令延到指定時間，到時由 soma 的主程式直接送回那個 session（必要時先重新啟動它，或打進人開著的 rex 視窗），不會叫醒你，順利送出時也不會在這段對話留下任何紀錄。" +
+	"所以被問到有沒有在背景重啟 session、背景跑過什麼時，先用 deferrals 查延後指令的紀錄再回答。";
+
+const NO_DEFERRALS = "沒有任何延後指令：沒有等待中的，也沒有已結束的。";
+
+const DEFER_TASK = "soma.defer";
 
 type Checkpoint =
 	| { phase: "wait"; at: number; tries: number; error?: string }
@@ -451,7 +472,7 @@ export function deferExtension(
 	}
 
 	const Deferral = defineTask<Deferred, Checkpoint, DeferResult>({
-		name: "soma.defer",
+		name: DEFER_TASK,
 		version: 1,
 		initial: ({ at }) => ({ phase: "wait", at, tries: 0 }),
 		phases: {
@@ -774,5 +795,66 @@ export function deferExtension(
 		while (reclaims.size > 0) await Promise.all(reclaims);
 	}
 
-	return { extension: defineExtension({ name: "soma.defer", tasks: [Deferral] }), defer, reclaiming };
+	/**
+	 * Lists the deferrals of the caller's home conversation, pending and ended, from their tasks: a finished one has left
+	 * the pending items, and its task's result is what is known of it. It reads, in a commit that writes nothing, since
+	 * only `Tx` scans tasks; it has no id or action to create, change or cancel one.
+	 */
+	const deferrals = defineTool({
+		name: "deferrals",
+		description:
+			"唯讀列出延後指令（agent 或 Claude Code session 用 soma defer 交給 soma 的指令），等待中與已結束的都列，到期時間最新的在前。" +
+			"延後指令由 soma 的主程式在到期時送出，不經過你，所以這段對話裡看不到它們。" +
+			"每筆有 id、agent（收指令的 agent 名稱）、at（到期時間）、instruction、state（pending 還沒結束，phase 是進行到哪一步：wait 等到期、resuming 正在重新啟動 session、ready 等它可以接指令、sending 正在送；ended 已結束）與 ending：" +
+			"sent 已送出；open 該 session 還開在 soma 沒啟動的 claude 裡，所以沒送；unresumed 無法重新啟動；gone agent 已經不在；unsure 可能沒送到；failed 重試用盡；cancelled 是它的工作用 show_job 移到 rex 視窗時被取消；aborted 或 faulted 是任務本身被中止或出錯，error 是原因。" +
+			"sent 的 via 是怎麼送的：resumed 是 soma 重新啟動那個 session（resume）後送出，typed 是打進人在 rex 開著的那個視窗，live 是送給當時還開著的 agent，unknown 是較早的紀錄沒有記。" +
+			"從別的 Claude Code session 交接來的另有 session（Claude Code session id）與 cwd。這個工具不能新增、修改或取消延後指令。",
+		parameters: obj({
+			since: opt(str({ description: "ISO 8601 時間，只列到期時間在這一刻或之後的；不填就不設下限" })),
+			until: opt(str({ description: "ISO 8601 時間，只列到期時間在這一刻或之前的；不填就不設上限" })),
+			limit: opt(
+				int({ minimum: 1, maximum: INSPECT_MAX_LIMIT, description: `最多回傳幾筆，預設 ${INSPECT_DEFAULT_LIMIT}` }),
+			),
+		}),
+		replay: "safe",
+		execute: async (args, api, context) => {
+			const text = (value: string) => ({ output: [{ type: "text" as const, text: value }] });
+			const range: { since?: number; until?: number } = {};
+			for (const bound of ["since", "until"] as const) {
+				const value = args[bound];
+				if (value === undefined) continue;
+				const at = Date.parse(value);
+				if (Number.isNaN(at)) return text(JSON.stringify({ error: `${bound} is not an ISO 8601 time: ${value}` }));
+				range[bound] = at;
+			}
+			const home = await homeOfCall(api, context);
+			const tasks = await api.commit(async (tx) => {
+				const found: TaskRecord<unknown, unknown, unknown>[] = [];
+				let cursor: Cursor | undefined;
+				do {
+					const page = await tx.scanTasks({ conversationId: home, kind: DEFER_TASK }, 100, cursor);
+					found.push(...page.items);
+					cursor = page.next;
+				} while (cursor !== undefined);
+				return found;
+			}, context);
+			if (tasks.length === 0) return text(NO_DEFERRALS);
+			const rows = tasks
+				.map((task) => deferralRow(task as unknown as DeferralTask))
+				.filter((row) => inRange(Date.parse(row.at), range))
+				.sort((a, b) => Date.parse(b.at) - Date.parse(a.at) || Number(b.id) - Number(a.id));
+			return text(JSON.stringify(window(rows, args.limit ?? INSPECT_DEFAULT_LIMIT)));
+		},
+	});
+
+	return {
+		extension: defineExtension({
+			name: "soma.defer",
+			tasks: [Deferral],
+			tools: [deferrals],
+			sections: [section("deferrals", () => DEFERRALS_RULE)],
+		}),
+		defer,
+		reclaiming,
+	};
 }

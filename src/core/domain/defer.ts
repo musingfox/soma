@@ -1,4 +1,5 @@
 import type { Job } from "./dispatch.ts";
+import { clip } from "./inspect.ts";
 import { composeHandoffPrompt } from "./launch-prompt.ts";
 import { resolveAt } from "./schedule.ts";
 
@@ -42,6 +43,67 @@ export type Deferred = {
 export type SentVia = "resumed" | "typed" | "live";
 
 const iso = (ms: number) => new Date(ms).toISOString();
+
+/** A deferral's task as the `deferrals` tool reads it: pi-durable's record, of which only these fields are used. */
+export type DeferralTask = {
+	readonly id: number;
+	readonly input: Deferred;
+	readonly state: {
+		readonly status: string;
+		readonly checkpoint?: unknown;
+		readonly outcome?: {
+			readonly status: string;
+			readonly result?: unknown;
+			readonly error?: { readonly message: string };
+			readonly reason?: string;
+		};
+	};
+};
+
+/** What the `deferrals` tool says of one deferral; `via` only for a sent one, `unknown` where it was not recorded. */
+export type DeferralRow = {
+	readonly id: string;
+	readonly agent: string;
+	readonly session?: string;
+	readonly cwd?: string;
+	readonly at: string;
+	readonly instruction: string;
+	readonly state: "pending" | "ended";
+	readonly phase?: string;
+	readonly ending?: string;
+	readonly via?: SentVia | "unknown";
+	readonly error?: string;
+};
+
+/**
+ * One deferral as the model reads it: pending with its phase, or ended as its task did. A task that ended with no
+ * result of its own, aborted or faulted, gives its status, and its error or reason.
+ */
+export function deferralRow({ id, input, state }: DeferralTask): DeferralRow {
+	const { agent, session, cwd, at, instruction } = input;
+	const row = {
+		id: String(id),
+		agent,
+		...(session !== undefined && { session }),
+		...(cwd !== undefined && { cwd }),
+		at: iso(at),
+		instruction: clip(instruction),
+	};
+	const { outcome } = state;
+	if (outcome === undefined) {
+		const phase = (state.checkpoint as { phase?: unknown } | undefined)?.phase;
+		return { ...row, state: "pending", ...(typeof phase === "string" && { phase }) };
+	}
+	const { result } = outcome;
+	if (typeof result === "string") {
+		return { ...row, state: "ended", ending: result, ...(result === "sent" && { via: "unknown" as const }) };
+	}
+	if (typeof result === "object" && result !== null && "via" in result) {
+		return { ...row, state: "ended", ending: "sent", via: result.via as SentVia };
+	}
+	const error = outcome.error?.message ?? outcome.reason;
+	return { ...row, state: "ended", ending: outcome.status, ...(error !== undefined && { error }) };
+}
 
 /** The words the agent gets at `at`: one paragraph, so an adapter that types it sends it as one message. */
 export function deferredPrompt(id: string, { instruction, setAt }: Deferred): string {

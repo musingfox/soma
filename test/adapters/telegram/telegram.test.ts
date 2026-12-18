@@ -114,9 +114,10 @@ async function summaryCore(terminal: Preset = "instant") {
 
 /**
  * A core with the event bridge over a fake agent side and one idle job, `pick`, whose turns the test ends; with
- * `summary`, Telegram is the default target at `summary` on a clock the test moves, as in `summaryCore`.
+ * `summary`, Telegram is the default target at `summary` on a clock the test moves, as in `summaryCore`. With `handoff`,
+ * `pick` is a session handed off with `soma defer`, given back once a turn of it leaves it at rest.
  */
-async function jobCore({ summary = false } = {}) {
+async function jobCore({ summary = false, handoff = false } = {}) {
 	const storage = new MemoryStorage();
 	const faux = fauxProvider();
 	const models = createModels();
@@ -147,7 +148,7 @@ async function jobCore({ summary = false } = {}) {
 	cleanup.push(() => human.close());
 	await root.commit(async (tx) => {
 		const job = { card: "pick", agent: "pick", sessionId: "s", status: { state: "idle" as const }, decisions: [] };
-		(await tx.doc(Dispatches, root.id)).jobs.push(job);
+		(await tx.doc(Dispatches, root.id)).jobs.push(handoff ? { ...job, handoff: true } : job);
 	}, context);
 	const bridge = eventBridge(root, agents, context);
 	const handled: Promise<void>[] = [];
@@ -3161,4 +3162,89 @@ test("a stop names the round of the draft pressed, a pressed option's too; one t
 	api.deliver("二", CHAT);
 	await vi.waitFor(() => expect(human.inputs).toHaveLength(2));
 	expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: "boom" }));
+});
+
+const REOPEN = "在 rex 重新打開這個 session";
+
+test("a given-back hand-off's report arrives with a button to open its session in rex, and a press opens one window", async () => {
+	const { human, agents, turn, job } = await jobCore({ handoff: true });
+	const { api, apiBase } = await bot();
+	start(human, apiBase);
+
+	await turn("結果：完成\n改好了。");
+	await vi.waitFor(async () => expect((await job())?.reclaim).toEqual({ phase: "stopped" }));
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	const data = api.sent[0]?.reply_markup?.inline_keyboard[0]?.[0]?.callback_data ?? "";
+	expect(data).toMatch(/^ro\/[0-9a-f]{12}\/pick$/);
+	expect(api.sent[0]).toEqual({
+		chat_id: CHAT,
+		text: "[通知] agent pick（卡片 pick）這一輪結束了：\n結果：完成\n改好了。",
+		rich: true,
+		reply_markup: { inline_keyboard: [[{ text: REOPEN, callback_data: data }]] },
+	});
+
+	const press = api.press(data, CHAT);
+	await vi.waitFor(() => expect(api.calls).toHaveLength(2));
+	expect(agents.reopened).toEqual(["pick"]);
+	expect(api.calls).toEqual([
+		{
+			method: "answerCallbackQuery",
+			params: { callback_query_id: press.callback_query.id, text: "已在 rex 打開：視窗 pick" },
+		},
+		{
+			method: "editMessageReplyMarkup",
+			params: {
+				chat_id: CHAT,
+				message_id: press.callback_query.message.message_id,
+				reply_markup: chosen("已在 rex 打開：視窗 pick"),
+			},
+		},
+	]);
+	// The core tells where the session went, as a reply to the press here.
+	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
+	expect(api.sent[1]?.text).toContain("的 session 已在 rex 重新打開：視窗 pick，在 session hangar");
+});
+
+test("a press on the offer the core refuses keeps its button and says why; one taken already settles saying so", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	start(human, apiBase);
+	const offer = { reopen: "soma-app-1a2b", turn: "0123456789ab", options: [{ id: "reopen", label: REOPEN }] };
+	const data = "ro/0123456789ab/soma-app-1a2b";
+
+	human.emit({ type: "notice", kind: "report", class: "outcome", content: "做完了。", choices: offer });
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	expect(api.sent[0]?.reply_markup).toEqual({ inline_keyboard: [[{ text: REOPEN, callback_data: data }]] });
+
+	human.reopenOutcome = { opened: false, refusal: "refused", reason: "soma 還沒停掉它的 ACP process" };
+	const first = api.press(data, CHAT);
+	await vi.waitFor(() => expect(api.calls).toHaveLength(1));
+	expect(api.calls).toEqual([
+		{
+			method: "answerCallbackQuery",
+			params: { callback_query_id: first.callback_query.id, text: "沒有打開：soma 還沒停掉它的 ACP process" },
+		},
+	]);
+
+	// A reason too long for the callback's text is cut.
+	human.reopenOutcome = { opened: false, refusal: "refused", reason: "x".repeat(300) };
+	api.press(data, CHAT);
+	await vi.waitFor(() => expect(api.calls).toHaveLength(2));
+	expect([...String(api.calls[1]?.params.text)]).toHaveLength(200);
+
+	human.reopenOutcome = { opened: false, refusal: "settled" };
+	api.press(data, CHAT);
+	await vi.waitFor(() => expect(api.calls).toHaveLength(4));
+	expect(api.calls.slice(2).map(({ params }) => params.text ?? params.reply_markup)).toEqual([
+		"已經從這份報告打開過了",
+		chosen("已經從這份報告打開過了"),
+	]);
+	const pressed = first.callback_query.message.message_id;
+	expect(human.reopens).toEqual(
+		Array.from({ length: 3 }, () => ({
+			card: "soma-app-1a2b",
+			turn: "0123456789ab",
+			input: { entry: { kind: TELEGRAM, data: { pressed } } },
+		})),
+	);
 });

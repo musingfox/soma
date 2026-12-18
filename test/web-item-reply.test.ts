@@ -207,6 +207,8 @@ function targetOf(notice: Notice) {
 	if ("card" in choices) return { card: choices.card, fingerprint: choices.fingerprint, options: choices.options };
 	if ("key" in choices)
 		return { foreign: choices.foreign, key: choices.key, fingerprint: choices.fingerprint, options: choices.options };
+	// A report's offer to open a session again is no item.
+	if ("reopen" in choices) return undefined;
 	return { question: choices.question };
 }
 

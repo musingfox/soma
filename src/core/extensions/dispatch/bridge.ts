@@ -3,6 +3,7 @@ import type { Conversation } from "@earendil-works/pi-durable";
 import type { AgentPort, AgentState, AgentStatusEvent } from "../../../ports/agent.ts";
 import type { HandoverSettling, Settled } from "../../../ports/handover.ts";
 import { complete, observe } from "../../domain/bridge.ts";
+import { givesSessionBack, reopenOffer } from "../../domain/defer.ts";
 import { type Decision, type Job, TICKET_REMINDER, untoldDecisions, type Wake } from "../../domain/dispatch.ts";
 import { listedOptions } from "../../domain/options.ts";
 import {
@@ -19,6 +20,7 @@ import { clip, judgementLines, resultDetail, resultNotice, screenBlock } from ".
 import { dispatchSignal, reblockSignal } from "../../domain/signal.ts";
 import { noticeEntry, withDetail } from "../../notice.ts";
 import { askForJob } from "../ask/index.ts";
+import { Deferrals } from "../defer/deferrals.ts";
 import { recordFact } from "../memory/index.ts";
 import { answerable } from "./foreign.ts";
 import { commitCut, commitMove, commitRefusal, Dispatches, JOB_DONE, UndecidedPrompt } from "./index.ts";
@@ -63,7 +65,8 @@ function wakeContent(job: Job, status: Extract<AgentState, { state: "blocked" }>
  * recorded once per last transcript record: the same record under a new seq is the same turn.
  * An idle or done agent with a deferral pending is stopped after its turn is recorded (`reclaimer`), and a hand-off's
  * job is looked at after each status recorded (`releaser`), which stops it at rest with none pending and no window; a
- * job soma stopped takes no more statuses: what its closed window reports is no news.
+ * job soma stopped takes no more statuses: what its closed window reports is no news. The report of a hand-off's turn
+ * after which it is given back offers to open its session again in rex (`reopenOffer`), where the agent side can.
  *
  * Given `items`, the human answers prompts (config `answerPrompts: "human"`): a block the model would be woken for
  * submits no input and creates no `UndecidedPrompt`. One with a fingerprint and options read creates, in the commit of
@@ -122,6 +125,13 @@ export function eventBridge(conversation: Conversation, agents: AgentPort, conte
 			);
 		}
 		if (action === "launch" && job.launch !== undefined) await agents.prompt(job.agent, job.launch);
+		// Asked before the commit, as the releaser asks it: a hand-off's report offers to open its session again only where
+		// the agent side has a window to open it in and the job runs in none.
+		const offers =
+			action === "complete" &&
+			job.handoff === true &&
+			agents.reopen !== undefined &&
+			((await agents.windowless?.(job.agent).catch(() => false)) ?? false);
 
 		const recorded = await conversation.commit(async (tx) => {
 			const doc = await tx.doc(Dispatches, conversation.id);
@@ -210,12 +220,22 @@ export function eventBridge(conversation: Conversation, agents: AgentPort, conte
 						),
 					);
 				} else if (read !== undefined) {
+					// A turn after which the session goes back to the human, as the releaser gives it back below: at rest, with
+					// nothing deferred of it. Its report offers to open the session again in rex.
+					const { resultId } = next;
+					const offer =
+						offers &&
+						resultId !== undefined &&
+						givesSessionBack(doc.jobs[index] as Job) &&
+						!Object.values((await tx.doc(Deferrals, conversation.id)).items).some((item) => item.agent === job.agent)
+							? reopenOffer(next.card, resultId)
+							: undefined;
 					await tx.appendEntry(
 						conversation.id,
 						withDetail(
 							outcome === "需要你"
 								? noticeEntry("question", "action", resultNotice(next, read) + judged)
-								: noticeEntry("report", "outcome", resultNotice(next, read) + judged),
+								: noticeEntry("report", "outcome", resultNotice(next, read) + judged, offer),
 							resultDetail(next, read) + judged,
 						),
 					);

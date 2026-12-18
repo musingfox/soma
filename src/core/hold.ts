@@ -13,8 +13,9 @@ import {
 	type SubmissionRecord,
 	type Tx,
 } from "@earendil-works/pi-durable";
-import { type Delivery, MESSAGE_CLASSES, PUSHED_ANSWERS, PUSHED_FAILURES } from "../ports/human.ts";
+import { type Delivery, isReopen, MESSAGE_CLASSES, PUSHED_ANSWERS, PUSHED_FAILURES } from "../ports/human.ts";
 import type { Complete } from "./direct-model.ts";
+import { offerStands } from "./domain/defer.ts";
 import type { Told } from "./domain/foreign.ts";
 import {
 	type HeldPush,
@@ -295,7 +296,8 @@ const between = async (tx: Tx, root: Conversation) =>
  * can act on an agent. A restart during the call pins nothing new and calls again. When it answers, one commit writes
  * the summary, with each `卡片：` line of what it covers that the model left out (`withCardLines`), ringing on the
  * interfaces holding what it covers unless one rang since the human last typed, sends each question still waiting
- * there again with its buttons and no sound, and stops holding what it covered. A call that fails or passes
+ * there again with its buttons and no sound, and so each report whose offer to open a given-back session again still
+ * stands (`offerStands`), and stops holding what it covered. A call that fails or passes
  * `summaryMs` keeps everything held. Either way the end of the attempt is kept, and the next summary waits the idle time
  * from it. The summary's text goes into the root's context as the root model's own message once no round runs
  * (`said`), so it never lands inside a round.
@@ -377,9 +379,16 @@ export function summaries({
 			);
 			const { jobs, told, said: answered } = await prompts(tx);
 			for (const push of covered) {
-				if (push.kind !== "question" || promptGone(push, jobs, told, answered)) continue;
-				const question = noticeEntry("question", push.class, push.content, push.choices, push.foreign);
-				await tx.appendEntry(root.id, delivered(question, only(push.to, "quiet")));
+				// A report's offer to open a given-back session again comes back too, while it stands: a summary has no button.
+				const { choices } = push;
+				const offer = choices !== undefined && isReopen(choices) ? choices : undefined;
+				const again =
+					offer !== undefined
+						? offerStands(offer, jobs)
+						: push.kind === "question" && !promptGone(push, jobs, told, answered);
+				if (!again) continue;
+				const notice = noticeEntry(push.kind, push.class, push.content, push.choices, push.foreign);
+				await tx.appendEntry(root.id, delivered(notice, only(push.to, "quiet")));
 			}
 			doc.held = copy(doc.held).filter((push) => !round.keys.includes(push.key));
 			delete doc.round;

@@ -77,6 +77,9 @@ export type Job = {
 	readonly heldItem?: string;
 	// Absent for a job with no deferral pending that soma has not stopped.
 	readonly reclaim?: Reclaim;
+	// The turn, by `reopenKey`, whose report's offer to open the session again in rex the human took: a press on it
+	// again opens nothing.
+	readonly reopened?: string;
 	// The time of the handover mark whose return to ACP the human was last told of; a return of that time is not told again.
 	readonly toldBack?: number;
 	// The id of the refusal the handover bridge last told, for a show_job that could not record it: not told again.

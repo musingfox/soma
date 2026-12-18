@@ -22,8 +22,10 @@ import { Dispatches, dispatchExtension } from "../../../src/core/extensions/disp
 import { reclaimer } from "../../../src/core/extensions/dispatch/reclaim.ts";
 import { openHarness } from "../../../src/core/harness.ts";
 import { NOTICE } from "../../../src/core/notice.ts";
+import { reopener } from "../../../src/core/reopen.ts";
 import type { AgentState } from "../../../src/ports/agent.ts";
 import type { AgentHandover, HandoverSettling, Settled } from "../../../src/ports/handover.ts";
+import type { ReopenChoices } from "../../../src/ports/human.ts";
 import { turnNotice } from "../../turn-notice.ts";
 import { cleanUp } from "../acp/fake.ts";
 import { type Block, fixture, HANGAR } from "../rex/fake.ts";
@@ -136,6 +138,13 @@ async function core(
 		results,
 		job,
 		bridge,
+		root,
+		/** The offers to open a session again that the notices carry, in order. */
+		offers: async () =>
+			(await entries(NOTICE)).flatMap((entry) => {
+				const { choices } = entry.data as { choices?: ReopenChoices };
+				return choices?.reopen === undefined ? [] : [choices];
+			}),
 		wakes: async () => (await entries(AGENT_BLOCKED)).length,
 		// Without the question soma hands the human for each wake the model leaves alone, as this model leaves every one:
 		// it lands once the wake's round is over, at no fixed point among the notices these tests are about. Without the
@@ -307,6 +316,49 @@ test("a hand-off job over ACP whose turn ends 完成 with nothing deferred is st
 	await soma.say(`選 card-a ${(await blockedOn(soma)).fingerprint}`);
 	await soma.until(async () => (await soma.job())?.reclaim?.phase === "stopped", "the hand-off job stopped");
 	expect(await soma.job()).toMatchObject({ outcome: "完成" });
+	soma.off();
+});
+
+test("a hand-off job given back offers to reopen its session: one press opens one window, where its next turn is reported", async () => {
+	const soma = await core();
+	await dispatched(soma);
+	await soma.handedOff();
+	await soma.say("回覆 card-a ASK");
+	await soma.until(async () => (await soma.job())?.status.state === "blocked", "the prompt");
+	await soma.say(`選 card-a ${(await blockedOn(soma)).fingerprint}`);
+	await soma.until(async () => (await soma.job())?.reclaim?.phase === "stopped", "the hand-off job stopped");
+	const pids = await soma.pids();
+	expect(pids.filter(alive)).toEqual([]);
+	const [offer, ...more] = await soma.offers();
+	expect(more).toEqual([]);
+	if (offer === undefined) throw new Error("no offer");
+	const reopen = reopener({ root: soma.root, context, agents: soma.agents });
+
+	expect(await reopen(offer.reopen, offer.turn, { entry: { kind: "chat.web" } })).toEqual({
+		opened: true,
+		window: "card-a",
+		session: "hangar",
+	});
+	expect(soma.windowsOpened()).toHaveLength(1);
+	// No process over ACP started again.
+	expect(await soma.pids()).toEqual(pids);
+	expect((await soma.job())?.reclaim).toBeUndefined();
+	expect(await soma.notices()).toContainEqual(expect.stringContaining("的 session 已在 rex 重新打開：視窗 card-a"));
+	expect(await reopen(offer.reopen, offer.turn, { entry: { kind: "chat.web" } })).toEqual({
+		opened: false,
+		refusal: "settled",
+	});
+	expect(soma.windowsOpened()).toHaveLength(1);
+
+	// The job goes on in its window: its turn there is recorded and told, and it is not stopped, its window being the human's.
+	const told = (await soma.turnNotices()).length;
+	await turn(soma, "結果：完成\nKIWI again");
+	await soma.until(async () => (await soma.turnNotices()).length > told, "the window's turn");
+	expect((await soma.turnNotices()).at(-1)).toContain("KIWI again");
+	await sleep(100);
+	expect((await soma.job())?.reclaim).toBeUndefined();
+	expect(soma.hangar.methods()).not.toContain("block.close");
+	expect(await soma.offers()).toEqual([offer]);
 	soma.off();
 });
 

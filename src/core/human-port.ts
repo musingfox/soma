@@ -38,6 +38,7 @@ import {
 	type SaidOutcome,
 	type SomaEvent,
 } from "../ports/human.ts";
+import type { LiveSession } from "../ports/live-session.ts";
 import { awaitsAnswer, HUMAN_CHOSEN, type Job } from "./domain/dispatch.ts";
 import { type ForeignTurn, foreignKey, type Told } from "./domain/foreign.ts";
 import {
@@ -68,6 +69,7 @@ import {
 	textOf,
 } from "./hold.ts";
 import { failureContent, failureReason, isForwarded, NOTICE, noticeEntry } from "./notice.ts";
+import { reopener } from "./reopen.ts";
 import { replies } from "./reply.ts";
 
 /**
@@ -177,6 +179,11 @@ export interface PushOptions {
 	 * refuses is reminded of its rule.
 	 */
 	readonly answerPrompts?: "model" | "human";
+	/**
+	 * The claude that still has a session open, looked for before a session soma gave back is opened again in rex;
+	 * unset, none ever is.
+	 */
+	readonly liveSession?: LiveSession;
 }
 
 const FIFTEEN_MINUTES = 15 * 60_000;
@@ -253,7 +260,7 @@ export async function openHumanPort(
 	root: Conversation,
 	agents: Pick<
 		AgentPort,
-		"respond" | "prompt" | "listForeign" | "readForeignResult" | "respondForeign" | "promptForeign"
+		"respond" | "prompt" | "listForeign" | "readForeignResult" | "respondForeign" | "promptForeign" | "reopen"
 	>,
 	context: Context,
 	push?: PushOptions,
@@ -893,6 +900,12 @@ export async function openHumanPort(
 		...(push?.answerPrompts !== undefined && { answerPrompts: push.answerPrompts }),
 	});
 	await toAgents.resume();
+	const reopen = reopener({
+		root,
+		context,
+		agents,
+		...(push?.liveSession !== undefined && { liveSession: push.liveSession }),
+	});
 
 	return {
 		async submit(input) {
@@ -1006,6 +1019,11 @@ export async function openHumanPort(
 		async reply(target, text, input) {
 			await present(input.entry.kind);
 			return toAgents.reply(target, text, input.requestId);
+		},
+		// No model round: the session goes to a window of the rex hangar by code, and the human is told in a notice.
+		async reopen(card, turn, input) {
+			await present(input.entry.kind);
+			return reopen(card, turn, input);
 		},
 		async close() {
 			toAgents.close();

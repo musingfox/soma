@@ -14,6 +14,7 @@ import {
 	deliveryTo,
 	type HumanAnswerOutcome,
 	type HumanPort,
+	isReopen,
 	type OpenItems,
 	type ReplyOutcome,
 	replyTarget,
@@ -383,7 +384,9 @@ export async function startWeb(options: WebOptions): Promise<WebServer> {
 			const delivery = deliveryTo(event, ENTRY_KIND);
 			// A job's or a foreign agent's question that lists no options has nothing to press here, only words to reply with.
 			const unlisted = event.choices?.options.length === 0;
-			const choices = unlisted ? undefined : event.choices;
+			// A report's offer to open a given-back session again has no box on the page yet.
+			const offer = event.choices !== undefined && isReopen(event.choices);
+			const choices = unlisted || offer ? undefined : event.choices;
 			const target = unlisted ? replyTarget(event.choices) : undefined;
 			return delivery === "log"
 				? undefined

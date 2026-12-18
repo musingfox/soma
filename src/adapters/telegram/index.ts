@@ -10,6 +10,7 @@ import {
 	type HumanPort,
 	isForeignPrompt,
 	isPrompt,
+	isReopen,
 	isSaid,
 	itemOpen,
 	type NoticeKind,
@@ -376,7 +377,8 @@ function parseForeignData(data: string | undefined): { key: string; answer: Answ
  * when there is no option, as on a job's 需要你 question that lists none.
  */
 function keyboard(choices: Choices) {
-	if (choices.options.length === 0) return undefined;
+	// A report's offer to open a given-back session again has no button here yet.
+	if (choices.options.length === 0 || isReopen(choices)) return undefined;
 	const data = isPrompt(choices)
 		? (id: string) => callbackData(choices.card, { option: id, fingerprint: choices.fingerprint })
 		: isForeignPrompt(choices)

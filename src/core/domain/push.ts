@@ -4,6 +4,7 @@ import {
 	type Delivery,
 	isForeignPrompt,
 	isPrompt,
+	isSaid,
 	MESSAGE_CLASSES,
 	type MessageClass,
 	type NoticeKind,
@@ -121,7 +122,7 @@ export function promptGone(
 	} else if (choices !== undefined && isPrompt(choices)) {
 		const status = jobs.find((job) => job.card === choices.card)?.status;
 		if (status?.state !== "blocked" || status.fingerprint !== choices.fingerprint) return true;
-	} else if (choices !== undefined && said.has(choices.question)) return true;
+	} else if (choices !== undefined && isSaid(choices) && said.has(choices.question)) return true;
 	const { foreign } = push;
 	if (foreign !== undefined) {
 		const current = told[foreign.id];

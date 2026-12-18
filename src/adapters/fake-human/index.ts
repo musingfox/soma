@@ -5,6 +5,7 @@ import type {
 	HumanPort,
 	MessageClass,
 	NoticeKind,
+	ReopenedOutcome,
 	ReplyOutcome,
 	ReplyTarget,
 	SaidOutcome,
@@ -65,6 +66,15 @@ export class FakeHumanPort implements HumanPort {
 	async reply(target: ReplyTarget, text: string, input: Omit<HumanInput, "content">): Promise<ReplyOutcome> {
 		this.replies.push({ target, text, input });
 		return this.replyOutcome;
+	}
+
+	readonly reopens: { readonly turn: string; readonly input: Pick<HumanInput, "entry"> }[] = [];
+	/** What the next `reopen` returns. */
+	reopenOutcome: ReopenedOutcome = { opened: true, window: "w", session: "hangar" };
+
+	async reopen(turn: string, input: Pick<HumanInput, "entry">): Promise<ReopenedOutcome> {
+		this.reopens.push({ turn, input });
+		return this.reopenOutcome;
 	}
 
 	async stop(requestId: string): Promise<boolean> {

@@ -10,6 +10,8 @@ import {
 	type ForeignAgent,
 	type ForeignStatusEvent,
 	PromptRefused,
+	type Reopened,
+	type ReopenOutcome,
 	type ResumeRequest,
 	type StartRequest,
 } from "../../ports/agent.ts";
@@ -148,6 +150,30 @@ export class FakeAgentPort implements AgentPort {
 
 	async windowless(agent: string): Promise<boolean> {
 		return !this.windows.has(agent);
+	}
+
+	/** One entry per window `reopen` opened; and what the next `reopen` answers instead, when a test sets it. */
+	readonly reopened: string[] = [];
+	reopenOutcome: ReopenOutcome | undefined;
+
+	/**
+	 * As the two-sided port's: an agent stopped, so no longer listed, goes on in a window from then on, listed idle once
+	 * the move is recorded; one still listed, or in a window already, is refused.
+	 */
+	async reopen(agent: string, record?: (outcome: Reopened) => Promise<void>): Promise<ReopenOutcome> {
+		const set = this.reopenOutcome;
+		if (set !== undefined) {
+			if (set.opened !== false) await record?.(set);
+			return set;
+		}
+		if (this.#states.has(agent)) return { opened: false, reason: `${agent} still runs` };
+		if (this.windows.has(agent)) return { opened: false, reason: `${agent} is in a window already` };
+		const outcome = { opened: true, window: agent, session: "hangar", ready: true } as const;
+		this.reopened.push(agent);
+		this.windows.add(agent);
+		await record?.(outcome);
+		this.emit(agent, { state: "idle" });
+		return outcome;
 	}
 
 	onForeignStatus(listener: (event: ForeignStatusEvent) => void): () => void {

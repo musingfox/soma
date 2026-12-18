@@ -103,11 +103,13 @@ const ready = new Promise<void>((resolve) => {
 // given it only when the human answers prompts. An item the tasks resume looks at its job only after the reconcile.
 const items = promptItems(agents, judge, { ready });
 const prompted = config.answerPrompts === "human" ? items : undefined;
+// Looked at before a handed-off session is resumed over ACP, and before one soma gave back is opened again in rex.
+const live = liveSession();
 const defers = deferExtension(agents, {
 	reclaim: (agent) => ready.then(() => reclaimer(root, agents, context)(agent)),
 	release: (agent) => ready.then(() => releaser(root, agents, context)(agent)),
 	repoRoot: repoRootOf,
-	liveSession: liveSession(),
+	liveSession: live,
 });
 const reflections = reflection({
 	repo: config.repo,
@@ -207,6 +209,7 @@ const human = await startCore(
 			// A reply's text a restart left waiting after the no looks at its agent once the reconcile caught the jobs up.
 			ready,
 			answerPrompts: config.answerPrompts,
+			liveSession: live,
 		}),
 	[
 		...(config.reflection ? [() => reflections.startReflection(root, REFLECTION_PERIOD_MS, context)] : []),

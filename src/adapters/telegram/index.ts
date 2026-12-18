@@ -10,10 +10,13 @@ import {
 	type HumanPort,
 	isForeignPrompt,
 	isPrompt,
+	isReopen,
 	isSaid,
 	itemOpen,
 	type NoticeKind,
 	type OpenItems,
+	type ReopenChoices,
+	type ReopenedOutcome,
 	type ReplyOutcome,
 	type ReplyTarget,
 	replyTarget,
@@ -371,6 +374,32 @@ function parseForeignData(data: string | undefined): { key: string; answer: Answ
 	return { key, answer: { option, fingerprint } };
 }
 
+// A report's offer to open a given-back session again: `ro/<turn>`, the turn's handle alone, which names the offer, so
+// the data fits however long the job's card. It holds no ':', and starts with neither `ask/` nor `fa/`.
+const REOPEN_PREFIX = "ro/";
+const reopenData = ({ turn }: ReopenChoices) => `${REOPEN_PREFIX}${turn}`;
+
+function parseReopenData(data: string | undefined): { turn: string } | undefined {
+	if (!data?.startsWith(REOPEN_PREFIX) || data.includes(":")) return undefined;
+	const [turn, ...rest] = data.slice(REOPEN_PREFIX.length).split("/");
+	if (!turn || rest.length > 0) return undefined;
+	return { turn };
+}
+
+/** What a press on the offer to open a session again shows: a refusal's reason cut to fit, which may be pressed again. */
+function reopenedText(outcome: ReopenedOutcome): string {
+	if (outcome.opened) return `已在 rex 打開：視窗 ${outcome.window}`;
+	if (outcome.refusal === "refused") {
+		const head = "沒有打開：";
+		const words = [...outcome.reason.trim()];
+		const room = CALLBACK_TEXT_LIMIT - head.length;
+		return head + (words.length <= room ? words.join("") : `${words.slice(0, room - 1).join("")}…`);
+	}
+	if (outcome.refusal === "settled") return "已經從這份報告打開過了";
+	if (outcome.refusal === "stale") return "這份報告已經過時，沒有打開";
+	return "不確定有沒有打開：請到 rex 的 hangar 確認";
+}
+
 /**
  * One button per option, or none when a button's data would not fit, since a cut card name would answer another job, or
  * when there is no option, as on a job's 需要你 question that lists none.
@@ -381,7 +410,9 @@ function keyboard(choices: Choices) {
 		? (id: string) => callbackData(choices.card, { option: id, fingerprint: choices.fingerprint })
 		: isForeignPrompt(choices)
 			? (id: string) => foreignData(choices.key, { option: id, fingerprint: choices.fingerprint })
-			: (id: string) => saidData(choices.question, id);
+			: isReopen(choices)
+				? () => reopenData(choices)
+				: (id: string) => saidData(choices.question, id);
 	const rows = choices.options.map(({ id, label }) => [{ text: label, callback_data: data(id) }]);
 	const fits = rows.every(([button]) => Buffer.byteLength(button?.callback_data ?? "") <= CALLBACK_DATA_LIMIT);
 	return fits ? { inline_keyboard: rows } : undefined;
@@ -427,7 +458,8 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
  * The Telegram client: each text message from the configured chat is an input, and answers and failures of this
  * client's inputs, failures of rounds the core started, and notices go back to that chat. A question that offers
  * choices gets a button per option; a press from that chat goes to the agent, a job or a foreign one, as the human's own
- * answer. A message carrying an item, a decision item, a job's 需要你 question or a foreign agent's turn end that asks,
+ * answer. A report's offer to open a given-back session again gets its button too, whose press goes to
+ * `HumanPort.reopen` and keeps the button after a refusal. A message carrying an item, a decision item, a job's 需要你 question or a foreign agent's turn end that asks,
  * is recorded in `items`, and a message
  * from that chat replying to one goes to the item's agent through `HumanPort.reply`, with no round, the chat told how
  * it went in a reply to it; once the core says the item no longer waits, its buttons are replaced by one disabled
@@ -1099,16 +1131,26 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 					: `未送出：${SAID_REFUSALS[outcome.refusal]}`;
 		await settleOn(query, messageId, result);
 	};
+	// The human chose to open a given-back session again in rex: no round, and the core tells how it went in a notice
+	// too. A refusal opened nothing and leaves the offer standing, so its button stays for a later press.
+	const reopenPress = async (query: CallbackQuery, messageId: number, { turn }: { turn: string }) => {
+		const outcome = await human.reopen(turn, { entry: { kind: ENTRY_KIND, data: { pressed: messageId } } });
+		if (!outcome.opened && outcome.refusal === "refused") return reopen(query, messageId, reopenedText(outcome));
+		await settleOn(query, messageId, reopenedText(outcome));
+	};
 	const answerPress = async (query: CallbackQuery, message: NonNullable<CallbackQuery["message"]>) => {
 		const said = parseSaidData(query.data);
 		const pressed = parseCallbackData(query.data);
 		const foreign = parseForeignData(query.data);
-		if ((said === undefined && pressed === undefined && foreign === undefined) || settled.has(message.message_id))
+		const reopened = parseReopenData(query.data);
+		const known = said ?? pressed ?? foreign ?? reopened;
+		if (known === undefined || settled.has(message.message_id))
 			return quietly("answerCallbackQuery", { callback_query_id: query.id });
 		settled.add(message.message_id);
 		pressing.set(message.message_id, undefined);
 		try {
 			if (said !== undefined) return await sayPress(query, message.message_id, said);
+			if (reopened !== undefined) return await reopenPress(query, message.message_id, reopened);
 			const answer = pressed?.answer ?? foreign?.answer;
 			if (answer === undefined) return;
 			const outcome =
@@ -1123,8 +1165,9 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			// reported and answered instead.
 			if (!signal.aborted) onError(error);
 			// A respond can throw after the keys went, so the message stays settled and says the outcome is unknown.
-			if (said === undefined) await settleOn(query, message.message_id, PRESS_UNKNOWN);
-			// say is idempotent through the questions doc, so its buttons stay and the human can press again.
+			if (said === undefined && reopened === undefined) await settleOn(query, message.message_id, PRESS_UNKNOWN);
+			// say is idempotent through the questions doc, and an offer once taken opens nothing more, so their buttons stay
+			// and the human can press again.
 			else await reopen(query, message.message_id, PRESS_FAILED);
 		} finally {
 			pressing.delete(message.message_id);

@@ -146,6 +146,16 @@ export interface SessionGiver {
 	handingOver(): Promise<readonly HandingOver[]>;
 	// The names of the agents this side listed with no process as it was made, from the soma before it.
 	dormant(): Promise<readonly string[]>;
+	// The session of an agent this side stopped, its stop returned, as `giveUp` would give it now, with nothing done; a
+	// refusal for one that runs a process, is dormant or being started again, was handed over, or is unknown.
+	stoppedSession(agent: string): Promise<HeldSession | Refused>;
+	// The other side takes the session of an agent this side stopped, for good: recorded handed over before any window of
+	// it is asked for, so neither this side nor the next soma's ever loads it again. Refuses what `stoppedSession`
+	// refuses, and a record that does not reach the file, with nothing changed.
+	giveUp(agent: string): Promise<HeldSession | Refused>;
+	// The other side took nothing of what `giveUp` gave it: the agent is this side's again, stopped. A write that fails is
+	// logged, and leaves it handed over, so a restart routes it to the other side, where no window of it is.
+	keepStopped(agent: string): Promise<void>;
 }
 
 /**

@@ -177,4 +177,22 @@ export interface AgentPort {
 	// Whether the agent is listed with no process, as ACP lists one after a restart, so its next prompt starts one again.
 	// Absent where every agent listed has its process.
 	sleeping?(agent: string): Promise<boolean>;
+	// Opens the session of an agent soma stopped, whose process is gone, in a window the human works in, for good, as a
+	// handover lands a job there; refuses, with nothing opened, one that still runs, or one it cannot open. `record` keeps
+	// an outcome that moved the agent before any status of the window reaches the caller. Absent where there is no window
+	// to open one in, as on ACP or rex alone.
+	reopen?(agent: string, record?: (outcome: Reopened) => Promise<void>): Promise<ReopenOutcome>;
 }
+
+/**
+ * What `reopen` did. opened: the session runs in the window `window` of the session labelled `session` now, `ready` once
+ * claude reported itself up there. unknown: the session is the window side's from now on, and whether its window opened
+ * is not known, as when the reply to its opening was lost. Not opened: nothing was opened or changed, for `reason`.
+ */
+export type ReopenOutcome =
+	| { readonly opened: true; readonly window: string; readonly session: string; readonly ready: boolean }
+	| { readonly opened: "unknown"; readonly reason: string }
+	| { readonly opened: false; readonly reason: string };
+
+/** An outcome of `reopen` that moved the agent. */
+export type Reopened = Exclude<ReopenOutcome, { readonly opened: false }>;

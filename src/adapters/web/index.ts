@@ -15,6 +15,7 @@ import {
 	type HumanAnswerOutcome,
 	type HumanPort,
 	type OpenItems,
+	type ReopenedOutcome,
 	type ReplyOutcome,
 	replyTarget,
 	type SaidOutcome,
@@ -155,6 +156,16 @@ const RespondForeignSchema = z
 		fingerprint: z.string().min(1).max(200),
 	})
 	.strict();
+// A press on a report's offer to open a given-back session again, naming it as the core gave it: the core finds it by
+// its turn, and the card is what the page keys its boxes by. It carries no id and is not resent: the core opens one
+// window per offer, and a press it did not answer may be made again by hand.
+const ReopenSchema = z
+	.object({
+		type: z.literal("reopen"),
+		card: z.string().min(1).max(200),
+		turn: z.string().regex(/^[0-9a-f]{12}$/),
+	})
+	.strict();
 // The options of an item as the core gave them, in the order the page shows them: a reply's number or label names one.
 const OptionsSchema = z
 	.array(z.object({ id: z.string().min(1).max(64), label: z.string().min(1).max(1000) }).strict())
@@ -189,6 +200,7 @@ const PageSchema = z.discriminatedUnion("type", [
 	RespondSchema,
 	RespondForeignSchema,
 	ReplySchema,
+	ReopenSchema,
 ]);
 
 type RespondRefusal = Extract<HumanAnswerOutcome, { sent: false }>["refusal"];
@@ -247,6 +259,15 @@ export function replyText(outcome: ReplyOutcome): string {
 	}
 }
 
+/** What the page shows of a press on the offer to open a session again, worded as Telegram tells it. */
+function reopenedText(outcome: ReopenedOutcome): string {
+	if (outcome.opened) return `已在 rex 打開：視窗 ${outcome.window}`;
+	if (outcome.refusal === "refused") return `沒有打開：${outcome.reason}`;
+	if (outcome.refusal === "settled") return "已經從這份報告打開過了";
+	if (outcome.refusal === "stale") return "這份報告已經過時，沒有打開";
+	return "不確定有沒有打開：請到 rex 的 hangar 確認";
+}
+
 /** What a page is told of a reply this server cannot take: too long a text, or an item past the protocol's limits. */
 export const REPLY_REFUSED = "沒有送出：這則回覆或這個項目超出網頁能送的範圍，請按按鈕或到 agent 的畫面回答";
 
@@ -282,7 +303,8 @@ export type WebNotice = {
 	readonly text: string;
 	readonly loud: boolean;
 	// The options of a question soma, a job's agent or a foreign agent's reply asked, or of a blocked prompt (with a
-	// card, or a foreign agent's with a key), offered as buttons.
+	// card, or a foreign agent's with a key), or a report's offer to open a given-back session again (with `reopen`),
+	// offered as buttons.
 	readonly choices?: Choices;
 	// A job's 需要你 question, or a foreign agent's turn end that asks, that lists no options, which `choices`
 	// leaves out: a reply here answers it.
@@ -336,13 +358,24 @@ export type WebMessage =
 			readonly pending?: true;
 			readonly again?: true;
 	  }
+	// What became of this page's press on a report's offer to open a session again, with the text its box shows; `again`,
+	// nothing was opened and the offer takes a press again.
+	| {
+			readonly type: "reopened";
+			readonly card: string;
+			readonly turn: string;
+			readonly opened: boolean;
+			readonly text: string;
+			readonly again?: true;
+	  }
 	| { readonly type: "run"; readonly state: "working" | "idle" }
 	| { readonly type: "error"; readonly text: string };
 
 /**
  * The web client: one page and a WebSocket on one address. Each message the page sends is an input, typed or the press
  * of an option of a question soma asked, or the press of a blocked prompt's option, which goes to `HumanPort.respond` (`respondForeign` for a foreign agent's)
- * and is answered to that page alone, or a reply to an item, which goes to `HumanPort.reply` and is answered so too;
+ * and is answered to that page alone, or a reply to an item, which goes to `HumanPort.reply` and is answered so too, or
+ * the press of a report's offer to open a given-back session again, which goes to `HumanPort.reopen`, answered so too;
  * answers and failures of the page's inputs, failures of rounds the core started, notices, the options said, job
  * statuses, the items still waiting and the final outcomes of the pages' replies that waited go to every page open
  * then; a page that opens is also sent, quiet, the notices of the items still waiting it would have been shown. A push
@@ -471,6 +504,20 @@ export async function startWeb(options: WebOptions): Promise<WebServer> {
 		sendTo(socket, repliedMessage(id, outcome));
 	};
 
+	/** A press on a report's offer to open a session again, answered to the pressing page alone, as a respond is. */
+	const reopen = async (socket: WebSocket, { card, turn }: z.infer<typeof ReopenSchema>) => {
+		const reply = { type: "reopened", card, turn } as const;
+		try {
+			const outcome = await human.reopen(turn, { entry: { kind: ENTRY_KIND } });
+			const again = !outcome.opened && outcome.refusal === "refused";
+			sendTo(socket, { ...reply, opened: outcome.opened, text: reopenedText(outcome), ...(again && { again }) });
+		} catch (error) {
+			// Once taken, an offer opens nothing more, so a press again is safe.
+			onError(error);
+			sendTo(socket, { ...reply, opened: false, text: "沒有打開：出錯了，可以再按一次", again: true });
+		}
+	};
+
 	const receive = async (socket: WebSocket, text: string) => {
 		let parsed: unknown;
 		try {
@@ -488,6 +535,7 @@ export async function startWeb(options: WebOptions): Promise<WebServer> {
 		}
 		if (message.data.type === "respond" || message.data.type === "respondForeign") return respond(socket, message.data);
 		if (message.data.type === "reply") return reply(socket, message.data);
+		if (message.data.type === "reopen") return reopen(socket, message.data);
 		const { id } = message.data;
 		const requestId = REQUEST_PREFIX + id;
 		try {

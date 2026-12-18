@@ -574,3 +574,61 @@ test("a question told with no box is shown by the replay to a page that has not 
 	socket().receive(missed({ ...BLOCKED, text: "另一個卡住了" }));
 	expect(document.getElementById("bubble")?.hidden).toBe(true);
 });
+
+const OFFER_NOTICE = {
+	type: "notice",
+	kind: "report",
+	text: "做完了。",
+	loud: true,
+	choices: {
+		reopen: "soma-app-1a2b",
+		turn: "0123456789ab",
+		options: [{ id: "reopen", label: "在 rex 重新打開這個 session" }],
+	},
+};
+const REOPEN = { type: "reopen", card: "soma-app-1a2b", turn: "0123456789ab" };
+
+test("a report's offer to open its session again shows its button; a press sends one reopen, and the answer settles it", () => {
+	socket().open();
+	socket().receive(OFFER_NOTICE);
+	expect(buttons()).toEqual([["在 rex 重新打開這個 session", false]]);
+
+	press(0);
+	press(0);
+	expect(socket().sent).toEqual([REOPEN]);
+	expect(buttons()).toEqual([["在 rex 重新打開這個 session", true]]);
+
+	socket().receive({
+		type: "reopened",
+		card: "soma-app-1a2b",
+		turn: "0123456789ab",
+		opened: true,
+		text: "已在 rex 打開：視窗 soma-app-1a2b",
+	});
+	expect(buttons()).toEqual([["已在 rex 打開：視窗 soma-app-1a2b", true]]);
+	press(0);
+	expect(socket().sent).toEqual([REOPEN]);
+});
+
+test("a refused reopen takes a press again, and so does one whose socket closed before its answer, never resent", () => {
+	socket().open();
+	socket().receive(OFFER_NOTICE);
+	press(0);
+	socket().receive({
+		type: "reopened",
+		card: "soma-app-1a2b",
+		turn: "0123456789ab",
+		opened: false,
+		text: "沒有打開：soma 還沒停掉它的 ACP process",
+		again: true,
+	});
+	expect(buttons()).toEqual([["在 rex 重新打開這個 session", false]]);
+	press(0);
+	expect(socket().sent).toEqual([REOPEN, REOPEN]);
+
+	reconnect();
+	expect(socket().sent).toEqual([]);
+	expect(buttons()).toEqual([["在 rex 重新打開這個 session", false]]);
+	press(0);
+	expect(socket().sent).toEqual([REOPEN]);
+});

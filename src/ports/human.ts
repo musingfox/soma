@@ -50,11 +50,20 @@ export type ForeignChoices = {
 	readonly options: Choice[];
 };
 
-export type Choices = PromptChoices | SaidChoices | ForeignChoices;
+/**
+ * The offer the report of a hand-off job's turn carries when soma gives the job's session back after it: its one option
+ * opens that session again in a window of soma's rex hangar, through `HumanPort.reopen`. `reopen` is the job's card and
+ * `turn` the short handle of the reported turn, which names the offer alone and fits where a button's data is short,
+ * however long the card. A report, not an item: no reply answers it.
+ */
+export type ReopenChoices = { readonly reopen: string; readonly turn: string; readonly options: Choice[] };
+
+export type Choices = PromptChoices | SaidChoices | ForeignChoices | ReopenChoices;
 
 export const isPrompt = (choices: Choices): choices is PromptChoices => "card" in choices;
 export const isForeignPrompt = (choices: Choices): choices is ForeignChoices => "foreign" in choices;
 export const isSaid = (choices: Choices): choices is SaidChoices => "question" in choices;
+export const isReopen = (choices: Choices): choices is ReopenChoices => "reopen" in choices;
 
 /**
  * What a reply the human writes to an item's message answers, as the client keeps it with the message: a job's or a
@@ -65,7 +74,7 @@ export type ReplyTarget = PromptChoices | ForeignChoices | { readonly question: 
 
 /** What a reply to the message of a notice with `choices` answers; none for a question soma's model asked, or none. */
 export function replyTarget(choices: Choices | undefined): ReplyTarget | undefined {
-	if (choices === undefined) return undefined;
+	if (choices === undefined || isReopen(choices)) return undefined;
 	if (!isSaid(choices)) return choices;
 	return choices.job === undefined && choices.foreignAgent === undefined ? undefined : { question: choices.question };
 }
@@ -135,6 +144,17 @@ export type SaidOutcome =
 	| { readonly said: false; readonly refusal: "settled" | "unsure"; readonly label: string }
 	| { readonly said: false; readonly refusal: "unsent"; readonly reason: string }
 	| { readonly said: false; readonly refusal: "no_question" | "unknown_option" | "not_waiting" };
+
+/**
+ * What became of a press on the offer to open a given-back session again in rex. opened: its window, and the label of
+ * the rex session it is in. `settled`: the offer of this report was taken already, so nothing more was opened. `stale`:
+ * the job ran a turn since the report, or is gone. `refused`: nothing was opened, for `reason`, which a notice tells too;
+ * the offer stands for a later press. `unsure`: the window may or may not have opened, and the offer is taken.
+ */
+export type ReopenedOutcome =
+	| { readonly opened: true; readonly window: string; readonly session: string }
+	| { readonly opened: false; readonly refusal: "settled" | "stale" | "unsure" }
+	| { readonly opened: false; readonly refusal: "refused"; readonly reason: string };
 
 /**
  * requestId prefixes of rounds the core starts itself whose failure no client owns, so every client pushes it:
@@ -232,6 +252,14 @@ export interface HumanPort {
 	 * sends nothing.
 	 */
 	reply(target: ReplyTarget, text: string, input: Omit<HumanInput, "content">): Promise<ReplyOutcome>;
+	/**
+	 * The human's press on the offer of `ReopenChoices`, named by its `turn`: the job's session, which soma gave back once
+	 * that turn was over, is opened again in a window of the rex hangar, with no model round, and the job goes on there. Once per report:
+	 * a press on an offer taken, on any interface, opens nothing. Refused, opening nothing and telling why in a notice
+	 * as well: soma has not stopped the job's ACP process yet, a deferred instruction of it is pending, a claude soma
+	 * did not start has the session open, or the agent side cannot open it.
+	 */
+	reopen(turn: string, input: Pick<HumanInput, "entry">): Promise<ReopenedOutcome>;
 	/**
 	 * The human asks to stop the round the input with `requestId` belongs to; says whether it took. It takes only while
 	 * that input is among the running round's, so a late or repeated ask, or one for a queued or settled input, stops

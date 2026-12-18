@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+import type { ReopenChoices } from "../../ports/human.ts";
 import type { Job } from "./dispatch.ts";
 import { clip } from "./inspect.ts";
 import { composeHandoffPrompt } from "./launch-prompt.ts";
@@ -173,6 +175,22 @@ export function givesSessionBack(job: Job): boolean {
 	const { state } = job.status;
 	if (state !== "idle" && state !== "done") return false;
 	return job.outcome === "完成" || job.outcome === "失敗" || (job.outcome === undefined && state === "idle");
+}
+
+/** The short handle of a turn, by its result id, that an offer to open the session again names its report by. */
+export const reopenKey = (resultId: string) => createHash("sha256").update(resultId, "utf8").digest("hex").slice(0, 12);
+
+/** What the report of the job's turn `resultId` offers when the job gives its session back after it. */
+export const reopenOffer = (card: string, resultId: string): ReopenChoices => ({
+	reopen: card,
+	turn: reopenKey(resultId),
+	options: [{ id: "reopen", label: "在 rex 重新打開這個 session" }],
+});
+
+/** Whether the offer still opens anything: its job's latest turn is the one reported, and the offer was not taken. */
+export function offerStands({ reopen, turn }: ReopenChoices, jobs: readonly Job[]): boolean {
+	const job = jobs.find((each) => each.card === reopen);
+	return job?.resultId !== undefined && job.reopened !== turn && reopenKey(job.resultId) === turn;
 }
 
 /** The one notice for an agent soma could not stop once it deferred: it stays open, and its deferrals still go to it. */

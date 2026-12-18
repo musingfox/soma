@@ -9,7 +9,9 @@ import { accepted, type Core, context, core, database } from "./defer-core.ts";
 
 // The job the core helper seeds for card-a, and the session id it holds.
 const session: ResumeRequest = { name: "card-a", card: "card-a", sessionId: "s-card-a" };
-const sent = { status: "completed", result: "sent" };
+// How a deferral ended sent: through a start of soma's that returned, or into a window found open without one.
+const resumed = { status: "completed", result: { ending: "sent", via: "resumed" } };
+const live = { status: "completed", result: { ending: "sent", via: "live" } };
 const instruction = (id: string) => ({
 	agent: "card-a",
 	text: expect.stringMatching(new RegExp(`^\\[soma deferred instruction ${id}\\] .*: run the tests$`)),
@@ -59,7 +61,7 @@ test("a reclaimed agent is resumed at fire time in its stored session, and gets 
 	expect(agents.stopped).toEqual(["card-a"]);
 	expect(await soma.job("card-a")).toMatchObject({ reclaim: { phase: "stopped" } });
 
-	expect(await soma.outcome(id)).toEqual(sent);
+	expect(await soma.outcome(id)).toEqual(resumed);
 	expect(agents.resumed).toEqual([session]);
 	expect(agents.prompts).toEqual([instruction(id)]);
 	expect(await soma.notices()).toEqual([]);
@@ -85,7 +87,7 @@ test("an agent closed by hand, never reclaimed, is resumed the same way", { time
 	expect(await soma.job("card-a")).toMatchObject({ reclaim: { phase: "due" } });
 	agents.close("card-a");
 
-	expect(await soma.outcome(id)).toEqual(sent);
+	expect(await soma.outcome(id)).toEqual(resumed);
 	expect(agents.stopped).toEqual([]);
 	expect(agents.resumed).toEqual([session]);
 	expect(agents.prompts).toEqual([instruction(id)]);
@@ -103,7 +105,7 @@ test("a hangar whose cap is full does not hold the resume back", { timeout: 20_0
 	const soma = await core(await database(), agents);
 	const id = await accepted(await soma.defer("PT1S"));
 
-	expect(await soma.outcome(id)).toEqual(sent);
+	expect(await soma.outcome(id)).toEqual(resumed);
 	expect(agents.started).toEqual([]);
 	expect(agents.resumed).toEqual([session]);
 	expect(agents.prompts).toEqual([instruction(id)]);
@@ -120,7 +122,7 @@ test("the bridge takes the resumed window's statuses: its turn is recorded, thou
 	await soma.settle();
 	const id = await accepted(await soma.defer("PT1S"));
 	expect(agents.stopped).toEqual(["card-a"]);
-	expect(await soma.outcome(id)).toEqual(sent);
+	expect(await soma.outcome(id)).toEqual(resumed);
 	await soma.settle();
 	expect(await soma.job("card-a")).toMatchObject({ status: { state: "working" } });
 
@@ -140,7 +142,7 @@ test("a resumed agent that defers again is reclaimed again once its turn ends", 
 	agents.emit("card-a", { state: "idle" });
 	const soma = await core(await database(), agents);
 	const id = await accepted(await soma.defer("PT1S"));
-	expect(await soma.outcome(id)).toEqual(sent);
+	expect(await soma.outcome(id)).toEqual(resumed);
 	expect(agents.stopped).toEqual(["card-a"]);
 
 	// At work on the instruction, as an agent running `soma defer` is.
@@ -161,7 +163,7 @@ test("two deferrals that fall due together each send their instruction once, the
 	const first = await accepted(await soma.defer("PT1S"));
 	const second = await accepted(await soma.defer("PT1S"));
 
-	expect([await soma.outcome(first), await soma.outcome(second)]).toEqual([sent, sent]);
+	expect([await soma.outcome(first), await soma.outcome(second)]).toEqual([resumed, live]);
 	// No second start while the first holds the job. One start in all only because this agent never ends the turn the
 	// first instruction began: one that does is at rest with the second pending, so it is reclaimed and started again.
 	expect(agents.resumed).toEqual([session]);
@@ -193,7 +195,7 @@ test("a crash in the start, before its window was made, starts the agent once at
 	const agents = new FakeAgentPort();
 	for (let restart = 0; restart < 2; restart++) {
 		const soma = await core(db, agents);
-		expect(await soma.outcome(id)).toEqual(sent);
+		expect(await soma.outcome(id)).toEqual(resumed);
 		await soma.settle();
 		expect(agents.resumed).toEqual([session]);
 		expect(agents.prompts).toEqual([instruction(id)]);
@@ -228,7 +230,7 @@ test("a crash in the start, after its window was made, starts nothing at restart
 	agents.emit("card-a", { state: "idle" });
 	for (let restart = 0; restart < 2; restart++) {
 		const soma = await core(db, agents);
-		expect(await soma.outcome(id)).toEqual(sent);
+		expect(await soma.outcome(id)).toEqual(live);
 		await soma.settle();
 		expect(agents.resumed).toEqual([]);
 		expect(agents.prompts).toEqual([instruction(id)]);
@@ -280,7 +282,7 @@ test("a deferral that faulted while it held its job resuming holds back no later
 	const soma = await core(db, agents, { retryMs: 100, tries: 3 });
 	expect(await soma.job("card-a")).toMatchObject({ reclaim: { phase: "resuming" } });
 	const id = await accepted(await soma.defer("PT1S"));
-	expect(await soma.outcome(id)).toEqual(sent);
+	expect(await soma.outcome(id)).toEqual(resumed);
 	expect(agents.resumed).toEqual([session]);
 	expect(agents.prompts).toEqual([instruction(id)]);
 	expect((await soma.job("card-a"))?.reclaim).toBeUndefined();
@@ -361,7 +363,7 @@ test("a crash while the resumed agent is not ready yet starts nothing at restart
 	agents.emit("card-a", { state: "idle" });
 	for (let restart = 0; restart < 2; restart++) {
 		const soma = await core(db, agents, { pollMs: 50 });
-		expect(await soma.outcome(id)).toEqual(sent);
+		expect(await soma.outcome(id)).toEqual(resumed);
 		await soma.settle();
 		expect(agents.resumed).toEqual([]);
 		expect(agents.prompts).toEqual([instruction(id)]);
@@ -532,7 +534,7 @@ test("a start that made the window and lost its connection, the listing after it
 	const soma = await core(await database(), agents, { pollMs: 50 });
 	const id = await accepted(await soma.defer("PT1S"));
 
-	expect(await soma.outcome(id)).toEqual(sent);
+	expect(await soma.outcome(id)).toEqual(live);
 	expect(agents.resumed).toEqual([session]);
 	expect(agents.prompts).toEqual([instruction(id)]);
 	expect(await soma.notices()).toEqual([]);
@@ -561,7 +563,7 @@ test("listings that fail past the start's deadline do not take an open window fo
 	const soma = await core(await database(), agents, { readyMs: 400, pollMs: 50 });
 	const id = await accepted(await soma.defer("PT1S"));
 
-	expect(await soma.outcome(id)).toEqual(sent);
+	expect(await soma.outcome(id)).toEqual(live);
 	expect(agents.resumed).toEqual([]);
 	expect(agents.prompts).toEqual([instruction(id)]);
 	expect(await soma.notices()).toEqual([]);
@@ -578,7 +580,7 @@ test("a window of the agent's name the human reopened is prompted in place, and 
 	expect(agents.stopped).toEqual(["card-a"]);
 	agents.emit("card-a", { state: "idle" });
 
-	expect(await soma.outcome(id)).toEqual(sent);
+	expect(await soma.outcome(id)).toEqual(live);
 	expect(agents.resumed).toEqual([]);
 	expect(agents.prompts).toEqual([instruction(id)]);
 	expect(await soma.notices()).toEqual([]);
@@ -604,7 +606,7 @@ test("a window of the agent's name opened while the start was under way is promp
 	const soma = await core(await database(), agents);
 	const id = await accepted(await soma.defer("PT1S"));
 
-	expect(await soma.outcome(id)).toEqual(sent);
+	expect(await soma.outcome(id)).toEqual(live);
 	expect(agents.resumed).toEqual([session]);
 	expect(agents.prompts).toEqual([instruction(id)]);
 	expect(await soma.notices()).toEqual([]);
@@ -653,7 +655,7 @@ test("listings that fail until past the ready deadline decide nothing: the first
 	const soma = await core(await database(), agents, { readyMs: 300, pollMs: 50 });
 	const id = await accepted(await soma.defer("PT1S"));
 
-	expect(await soma.outcome(id)).toEqual(sent);
+	expect(await soma.outcome(id)).toEqual(resumed);
 	expect(agents.resumed).toEqual([session]);
 	expect(agents.prompts).toEqual([instruction(id)]);
 	expect(await soma.notices()).toEqual([]);
@@ -692,7 +694,7 @@ test("listings that keep failing once the resumed window is up end the deferral 
 	// Seen by the bridge, and held for no deferral: the later one goes out once rex lists again.
 	expect((await soma.job("card-a"))?.reclaim).toEqual({ phase: "due" });
 	agents.failing = false;
-	expect(await soma.outcome(later)).toEqual(sent);
+	expect(await soma.outcome(later)).toEqual(live);
 	expect(agents.resumed).toEqual([session]);
 	expect(agents.prompts).toEqual([instruction(later)]);
 	expect(await soma.notices()).toEqual(told);

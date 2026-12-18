@@ -20,6 +20,7 @@ import {
 	handoffRefusal,
 	heldSession,
 	promptOf,
+	type SentVia,
 } from "../../domain/defer.ts";
 import type { Job, Reclaim } from "../../domain/dispatch.ts";
 import { noticeEntry } from "../../notice.ts";
@@ -35,6 +36,12 @@ export { Deferrals };
  */
 export type DeferOutcome = "sent" | "gone" | "unresumed" | "unsure" | "failed" | "cancelled" | "open";
 
+/**
+ * The result a deferral's task ends with: its ending, and for `sent` how it went out (`SentVia`). A task that ended
+ * sent before the field was added holds a bare `"sent"`.
+ */
+export type DeferResult = Exclude<DeferOutcome, "sent"> | { readonly ending: "sent"; readonly via: SentVia };
+
 type Checkpoint =
 	| { phase: "wait"; at: number; tries: number; error?: string }
 	// Committed before the agent, gone when this fell due, is started again in `session`, its job held `resuming`.
@@ -47,7 +54,7 @@ type Checkpoint =
 	// Committed before the prompt goes out: a rerun that finds it cannot tell whether the agent got it.
 	| { phase: "sending"; tries: number };
 
-type Runtime = TaskRuntime<Deferred, Checkpoint, DeferOutcome, object>;
+type Runtime = TaskRuntime<Deferred, Checkpoint, DeferResult, object>;
 
 const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
@@ -275,7 +282,7 @@ export function deferExtension(
 	function steps(id: string, item: Deferred, tried: number, runtime: Runtime, context: Context) {
 		// Set by an ending that armed the job's stop, which goes out once that ending has committed.
 		let armed = false;
-		const ending = async (tx: Tx, outcome: DeferOutcome, notice?: string, gone = false, rests = false) => {
+		const ending = async (tx: Tx, outcome: DeferResult, notice?: string, gone = false, rests = false) => {
 			await settle(tx, runtime.conversationId, id, item.agent, gone);
 			armed = rests && (await giveBack(tx, runtime.conversationId, item.agent));
 			if (notice !== undefined) await tx.appendEntry(runtime.conversationId, noticeEntry("report", "outcome", notice));
@@ -284,17 +291,18 @@ export function deferExtension(
 		// A hand-off's agent this leaves at rest with nothing deferred is stopped, as its turn's end would have stopped it.
 		// Not awaited: the task has ended, and a stop that hangs must not hold it. A sent one takes away the deferral that
 		// held back the bridge's look at a turn recorded meanwhile, after which no status may come: it is looked at again.
-		const end = async (outcome: DeferOutcome, notice?: string, gone = false) => {
-			const rests = outcome !== "sent" && (await restsUnseen(item.agent));
+		const end = async (outcome: DeferResult, notice?: string, gone = false) => {
+			const sent = typeof outcome === "object";
+			const rests = !sent && (await restsUnseen(item.agent));
 			const ended = await runtime.commit((tx) => ending(tx, outcome, notice, gone, rests), context);
 			if (armed) void options.reclaim?.(item.agent).catch(() => {});
-			if (outcome === "sent") void options.release?.(item.agent).catch(() => {});
+			if (sent) void options.release?.(item.agent).catch(() => {});
 			return ended;
 		};
 		// A hand-off that found its session open elsewhere held nothing for it, so its ending touches no job: one an
 		// earlier resume left stays as it was, its reclaim included, which `settle` would disarm.
 		// So does one typed into a pane of the human's.
-		const left = (outcome: DeferOutcome, notice?: string) =>
+		const left = (outcome: DeferResult, notice?: string) =>
 			runtime.commit(async (tx) => {
 				const { items } = await tx.doc(Deferrals, runtime.conversationId);
 				delete items[id];
@@ -316,8 +324,8 @@ export function deferExtension(
 		// Another deferral of the agent holds its job while it starts the agent again or prompts it.
 		const busy = () => new Error(`agent ${item.agent} is being started again for another deferred instruction`);
 
-		/** Prompts the listed agent, at most once, its job held `sending` from the commit before. */
-		async function send(): Promise<void> {
+		/** Prompts the listed agent, at most once, its job held `sending` from the commit before; `via` is how it got there. */
+		async function send(via: Exclude<SentVia, "typed">): Promise<void> {
 			let sending = false;
 			let held = false;
 			await runtime.commit(async (tx) => {
@@ -360,7 +368,7 @@ export function deferExtension(
 				if (error instanceof PromptRefused) return retry(error);
 				return end("unsure", deferNotice.unsure(id, item, errorText(error)));
 			}
-			await end("sent");
+			await end({ ending: "sent", via });
 		}
 
 		/** Holds the job `resuming` for this deferral, unless another holds it, and moves on to starting the agent. */
@@ -436,13 +444,13 @@ export function deferExtension(
 				if (error instanceof PromptRefused) return retry(error);
 				return left("unsure", deferNotice.unsure(id, item, errorText(error)));
 			}
-			await left("sent");
+			await left({ ending: "sent", via: "typed" });
 		}
 
 		return { end, left, retry, send, resume, typeIn };
 	}
 
-	const Deferral = defineTask<Deferred, Checkpoint, DeferOutcome>({
+	const Deferral = defineTask<Deferred, Checkpoint, DeferResult>({
 		name: "soma.defer",
 		version: 1,
 		initial: ({ at }) => ({ phase: "wait", at, tries: 0 }),
@@ -489,7 +497,7 @@ export function deferExtension(
 					if (open !== undefined) return left("open", deferNotice.open(id, task.input, open.pid, open.cwd));
 				}
 				// Gone, as soma stopped it or the human closed its window: it is started again in its session first.
-				return listed ? send() : resume();
+				return listed ? send("live") : resume();
 			},
 			// Listed first, so a rerun never starts an agent again that a start a crash cut short has started already. A
 			// listing that fails is no sign the agent is gone: past `until` it is left to `ready`, which starts nothing.
@@ -573,7 +581,8 @@ export function deferExtension(
 						if (runtime.now() < until + readyMs) continue;
 						return end("failed", deferNotice.unlisted(id, task.input, (2 * readyMs) / 1000, errorText(error)));
 					}
-					if (state === "idle" || state === "done") return send();
+					// Started again only when its `resume` returned, as the notices say: one found open otherwise was there.
+					if (state === "idle" || state === "done") return send(started ? "resumed" : "live");
 					if (runtime.now() >= until)
 						return end("failed", deferNotice.unready(id, task.input, readyMs / 1000, state, started));
 				}

@@ -146,12 +146,28 @@ test("at fire time a listed agent gets one prompt, and the root conversation get
 	const reply = await defer("PT1S");
 	if (!reply.accepted) throw new Error(reply.reason);
 
-	expect(await outcome(harness, reply.id)).toEqual({ status: "completed", result: "sent" });
+	expect(await outcome(harness, reply.id)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
 	expect(agents.prompts).toEqual([
 		{ agent: "card-a", text: expect.stringMatching(/^\[soma deferred instruction \d+\] .*: run the tests$/) },
 	]);
 	expect(await entries(root)).toEqual([]);
 	expect(await pending(harness, root)).toEqual([]);
+});
+
+test("an agent not listed at fire time is started again, and its sent ending says it was resumed", async () => {
+	const agents = new FakeAgentPort();
+	const { harness, root, defer } = await core(await database(), agents);
+
+	const reply = await defer("PT1S");
+	if (!reply.accepted) throw new Error(reply.reason);
+
+	expect(await outcome(harness, reply.id)).toEqual({
+		status: "completed",
+		result: { ending: "sent", via: "resumed" },
+	});
+	expect(agents.resumed).toEqual([{ name: "card-a", card: "card-a", sessionId: "s-1" }]);
+	expect(agents.prompts).toHaveLength(1);
+	expect(await entries(root)).toEqual([]);
 });
 
 test("an agent not listed at fire time that cannot be started again is not prompted, and the human gets one notice", async () => {
@@ -195,7 +211,10 @@ test("a restart while waiting still fires once", { timeout: 20_000 }, async () =
 
 	const second = await core(db, agents);
 
-	expect(await outcome(second.harness, reply.id)).toEqual({ status: "completed", result: "sent" });
+	expect(await outcome(second.harness, reply.id)).toEqual({
+		status: "completed",
+		result: { ending: "sent", via: "live" },
+	});
 	expect(agents.prompts.length).toBe(1);
 	expect(await entries(second.root)).toEqual([]);
 	await second.harness.close(context);
@@ -271,7 +290,7 @@ test("a prompt the agent side refuses, as for a busy agent, is tried again; one 
 	const { harness, root, defer } = await core(await database(), busy, { retryMs: 200, tries: 3 });
 	const once = await defer("PT1S");
 	if (!once.accepted) throw new Error(once.reason);
-	expect(await outcome(harness, once.id)).toEqual({ status: "completed", result: "sent" });
+	expect(await outcome(harness, once.id)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
 	expect(prompts.length).toBe(1);
 	expect(await entries(root)).toEqual([]);
 

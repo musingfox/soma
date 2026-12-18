@@ -189,7 +189,8 @@ try {
 	check(String(retry).includes("started in Code Mode"), `ACP's retry was for ${retry}`);
 	log("acp", { retried: retry, logged });
 	check(
-		JSON.stringify(settled.outcome) === JSON.stringify({ status: "completed", result: "sent" }),
+		JSON.stringify(settled.outcome) ===
+			JSON.stringify({ status: "completed", result: { ending: "sent", via: "resumed" } }),
 		`the deferral ended ${JSON.stringify(settled.outcome)}`,
 	);
 	check(Number(settled.at) >= Date.parse(String(accepted.at)), "the deferral fired early");

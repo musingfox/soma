@@ -226,7 +226,7 @@ try {
 	const settled = await next(second, "settled", at - Date.now() + 120_000);
 	log("fired", { outcome: settled.outcome, late: Number(settled.at) - at });
 	check(
-		isDeepStrictEqual(settled.outcome, { status: "completed", result: "sent" }),
+		isDeepStrictEqual(settled.outcome, { status: "completed", result: { ending: "sent", via: "resumed" } }),
 		`the deferral ended ${JSON.stringify(settled.outcome)}`,
 	);
 	check(Number(settled.at) >= at, "the deferral fired early");

@@ -215,7 +215,7 @@ test("at fire time the session becomes a job, is resumed in its directory, gets 
 
 	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
 
-	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	// Recorded once the resume returned, and held `sending` by the prompt's commit.
 	expect(before).toEqual([]);
 	expect(held).toEqual({
@@ -259,7 +259,7 @@ test("at fire time the session becomes a job, is resumed in its directory, gets 
 /** A hand-off of `src` fired and prompted, its job at work on the instruction with no reclaim. */
 async function fired(soma: Awaited<ReturnType<typeof core>>, src: string) {
 	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
-	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	await soma.settle();
 	expect((await soma.jobs())[0]).toMatchObject({ handoff: true, status: { state: "working" } });
 	expect((await soma.jobs())[0]?.reclaim).toBeUndefined();
@@ -560,7 +560,7 @@ test("a hand-off job whose listing has not caught up with its pending instructio
 	expect(agents.stopped).toEqual([]);
 
 	agents.lagging = true;
-	expect(await soma.outcome(later)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(later)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
 	await until(() => agents.stopped.length > 0, "the stop");
 	await quiet();
 	expect(agents.prompts).toHaveLength(2);
@@ -593,7 +593,7 @@ async function early(windowed = false, reply = "結果：完成\nKUMQUAT") {
 	agents.early = true;
 	if (windowed) agents.windows.add("soma-my-repo-7e33");
 	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
-	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	// The turn was recorded while the prompt still held the job, so the bridge's look then left it running.
 	expect(agents.recorded).toMatchObject({ outcome: /^結果：(\S+)/.exec(reply)?.[1], reclaim: { phase: "sending" } });
 	return { agents, soma, name: "soma-my-repo-7e33" };
@@ -666,7 +666,7 @@ test("a dormant hand-off job whose deferral's turn is recorded 完成 before its
 	const later = id(await soma.handoff(src, SESSION, "PT1S"));
 	agents.dormant = true;
 	agents.early = true;
-	expect(await soma.outcome(later)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(later)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
 	await until(() => agents.stopped.length > 0, "the stop");
 	await quiet();
 	expect((await soma.jobs())[0]).toMatchObject({ outcome: "完成", reclaim: { phase: "stopped" } });
@@ -718,7 +718,7 @@ async function lateTurn(emitsWorking: boolean) {
 		agents.finish(name, "結果：完成\nFIRST");
 		await soma.settle();
 	};
-	expect(await soma.outcome(later)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(later)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
 	await quiet();
 	expect(agents.prompts).toHaveLength(2);
 	return { agents, soma, name };
@@ -1041,7 +1041,7 @@ test("a hand-off job stopped after its 完成 takes a later hand-off of its sess
 
 	const again = id(await soma.handoff(src, SESSION, "PT1S"));
 	expect((await soma.items())[again]).toMatchObject({ agent: name });
-	expect(await soma.outcome(again)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(again)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	await soma.settle();
 	expect(agents.resumed).toEqual([
 		{ name, card: name, sessionId: SESSION, cwd: src },
@@ -1231,7 +1231,7 @@ test("a second hand-off of a session whose own job is listed goes to that job's 
 
 	const deferral = id(await soma.handoff(repo, SESSION, "PT1S"));
 
-	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
 	expect(agents.resumed).toEqual([]);
 	expect(agents.prompts).toEqual([{ agent: "soma-my-repo-7e33", text: expect.stringMatching(/tell me the word$/) }]);
 });
@@ -1335,8 +1335,8 @@ test("two hand-offs of one session falling due together resume it once, the seco
 	const first = id(await soma.handoff(src, SESSION, "PT1S"));
 	const second = id(await soma.handoff(src, SESSION, "PT1S"));
 
-	expect(await soma.outcome(first)).toEqual({ status: "completed", result: "sent" });
-	expect(await soma.outcome(second)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(first)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
+	expect(await soma.outcome(second)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
 	expect(agents.resumed).toHaveLength(1);
 	expect(agents.prompts.map(({ agent }) => agent)).toEqual(["soma-my-repo-7e33", "soma-my-repo-7e33"]);
 	expect((await soma.jobs()).map(({ agent }) => agent)).toEqual(["soma-my-repo-7e33"]);
@@ -1355,7 +1355,7 @@ test("a hand-off whose resume threw but whose agent is listed after it becomes t
 
 	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
 
-	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
 	expect(agents.prompts).toHaveLength(1);
 	const [job, ...more] = await soma.jobs();
 	expect(more).toEqual([]);
@@ -1462,7 +1462,7 @@ test("a look that keeps failing ends the hand-off failed after its tries and nev
 	});
 	const later = id(await again.handoff(src, SESSION, "PT1S"));
 
-	expect(await again.outcome(later)).toEqual({ status: "completed", result: "sent" });
+	expect(await again.outcome(later)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	expect(recovering.resumed).toHaveLength(1);
 	expect(recovering.prompts).toHaveLength(1);
 });
@@ -1506,8 +1506,8 @@ test("a deferral of an agent soma dispatched, or of a hand-off whose agent is li
 	const theirs = id(await soma.dispatched("card-a", "PT1S"));
 	agents.close("card-a");
 
-	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "sent" });
-	expect(await soma.outcome(theirs)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
+	expect(await soma.outcome(theirs)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	expect(agents.resumed).toEqual([{ name: "card-a", card: "card-a", sessionId: "s-card-a" }]);
 	expect(looks).toBe(0);
 });
@@ -1560,7 +1560,7 @@ test("a hand-off whose session is open in a rex pane is typed into it once, with
 
 	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
 
-	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "typed" } });
 	expect(agents.foreignSessionLooks).toEqual([SESSION]);
 	expect(agents.foreignPrompts).toEqual([
 		{
@@ -1590,7 +1590,7 @@ test("a pane that refuses the instruction twice and is then closed is looked for
 
 	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
 
-	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	expect(refusals).toBe(2);
 	expect(agents.foreignSessionLooks).toEqual([SESSION, SESSION, SESSION]);
 	expect(agents.resumed).toEqual([

@@ -33,6 +33,14 @@ export type Deferred = {
 	readonly request?: string;
 };
 
+/**
+ * How a sent deferral reached its agent: `resumed`, started again by soma (`AgentPort.resume`: over ACP, or in a new
+ * rex window for a rex job) and prompted once its `resume` returned; `typed` into the rex pane where the human has a
+ * handed-off session open; `live`, prompted where it was listed, as an agent still open or one found open again without
+ * a `resume` of soma's that returned.
+ */
+export type SentVia = "resumed" | "typed" | "live";
+
 const iso = (ms: number) => new Date(ms).toISOString();
 
 /** The words the agent gets at `at`: one paragraph, so an adapter that types it sends it as one message. */

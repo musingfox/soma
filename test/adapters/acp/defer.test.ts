@@ -229,7 +229,7 @@ test("at fire time a reclaimed agent is resumed in its session and answers the i
 	const id = await deferredInItsTurn(soma, "PT2S", "RECALL");
 	const calls = soma.calls();
 
-	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(id)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	await soma.until((found) => found?.status.state === "done" && found.reclaim === undefined);
 	await soma.recorded(2);
 	expect((await soma.acp.port.readResult("card-a"))?.text).toMatch(/^recall: .*the word is KIWI SLOW$/s);
@@ -266,7 +266,7 @@ test("across a restart a reclaimed agent stays stopped, not gone and not dormant
 	expect(await second.pids()).toEqual([]);
 	expect(await second.loaded()).toBe("");
 
-	expect(await second.outcome(id)).toEqual({ status: "completed", result: "sent" });
+	expect(await second.outcome(id)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	await second.until((found) => found?.status.state === "done" && found.reclaim === undefined);
 	await second.recorded(2);
 	expect((await second.acp.port.readResult("card-a"))?.text).toMatch(/^recall: .*the word is KIWI SLOW$/s);
@@ -294,7 +294,7 @@ test("an agent stopped idle is not taken for gone at the restart, and its next t
 	expect(await second.turns()).toEqual(turns);
 	expect(await second.notices()).toEqual([]);
 
-	expect(await second.outcome(id)).toEqual({ status: "completed", result: "sent" });
+	expect(await second.outcome(id)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	await second.until((found) => found?.status.state === "done" && found.reclaim === undefined);
 	await second.recorded(2);
 	expect((await second.acp.port.readResult("card-a"))?.text).toMatch(/^recall: .*the word is KIWI$/s);
@@ -317,7 +317,7 @@ test("an agent the restart caught before its stop is dormant, holds no process, 
 	expect((await second.job())?.reclaim).toEqual({ phase: "due" });
 	expect(await second.pids()).toEqual([]);
 
-	expect(await second.outcome(id)).toEqual({ status: "completed", result: "sent" });
+	expect(await second.outcome(id)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
 	await second.until((found) => found?.status.state === "done" && found.reclaim === undefined);
 	// The turn the restart cut, recorded over by the reconcile, and the instruction's.
 	await second.recorded(2);
@@ -341,7 +341,7 @@ test("a resume sends no brief the job still holds, and the stop and the resume r
 	expect((await soma.job())?.reclaim).toEqual({ phase: "stopped" });
 	expect(await soma.turns()).toEqual(turns);
 
-	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(id)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	// The instruction's turn never ends, so anything recorded since came of the stop or the resume.
 	await soma.until((found) => found?.status.state === "working");
 	await sleep(200);
@@ -436,7 +436,7 @@ test("a hand-off whose session/load is refused for Code Mode is loaded again wit
 
 	const id = await soma.handoff(HANDED, cwd, "PT1S", "RECALL");
 
-	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(id)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	await soma.until((found) => found?.status.state === "done", "soma-repo-7e33");
 	expect((await soma.acp.port.readResult("soma-repo-7e33"))?.text).toMatch(/^recall: the word is FIG/);
 	// Refused, then loaded with the setting once nothing of the first load was alive.
@@ -455,7 +455,7 @@ test("a stopped agent whose session/load is refused for Code Mode is resumed wit
 	const soma = await core(BRIEF, { fake: { FAKE_ACP_CODE_MODE: codeModeOff, FAKE_ACP_CLI: "1000" } });
 	const id = await deferredInItsTurn(soma, "PT2S", "RECALL");
 
-	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(id)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	await soma.until((found) => found?.status.state === "done" && found.reclaim === undefined);
 	await soma.recorded(2);
 	expect((await soma.acp.port.readResult("card-a"))?.text).toMatch(/^recall: .*the word is KIWI SLOW$/s);
@@ -519,7 +519,7 @@ test("only a refusal for Code Mode is loaded again: a hand-off refused otherwise
 	expect(await codeModeLoads(soma)).toEqual([]);
 	// The same soma loads a Code Mode one again, so what kept the other from it was its reason.
 	const sent = await soma.handoff(HANDED, cwd, "PT1S", "RECALL");
-	expect(await soma.outcome(sent)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(sent)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	expect(await codeModeLoads(soma)).toEqual([`${HANDED} off -`, `${HANDED} on -`]);
 	expect(await soma.pids()).toHaveLength(3);
 	expect(await soma.notices()).toHaveLength(1);

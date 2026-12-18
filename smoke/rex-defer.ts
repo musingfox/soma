@@ -231,7 +231,8 @@ try {
 	check(waiting?.reclaim?.phase === "stopped", `after reopen the job's reclaim is ${JSON.stringify(waiting?.reclaim)}`);
 	const settled = await second.next("settled");
 	check(
-		JSON.stringify(settled.outcome) === JSON.stringify({ status: "completed", result: "sent" }),
+		JSON.stringify(settled.outcome) ===
+			JSON.stringify({ status: "completed", result: { ending: "sent", via: "resumed" } }),
 		`deferral ended ${JSON.stringify(settled.outcome)}`,
 	);
 	check(Number(settled.at) >= Date.parse(at as string), "the deferral fired early");

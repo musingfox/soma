@@ -304,7 +304,7 @@ test("an agent that got its deferred instruction while still open is not stopped
 	const id = await accepted(await soma.defer("PT1S"));
 	expect(await soma.job("card-a")).toMatchObject({ reclaim: { phase: "due" } });
 
-	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(id)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
 	expect((await soma.job("card-a"))?.reclaim).toBeUndefined();
 	agents.finish("card-a", "結果：完成");
 	await soma.settle();
@@ -367,7 +367,7 @@ test("an idle reported after the deferred prompt was typed does not stop the age
 	const id = await accepted(await soma.defer("PT1S"));
 	await accepted(await soma.defer("PT1H"));
 
-	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(id)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
 	await soma.settle();
 	expect(agents.prompts).toHaveLength(1);
 	expect(agents.stopped).toEqual([]);

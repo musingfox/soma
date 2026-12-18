@@ -358,7 +358,7 @@ test("a job that deferred after the handover is stopped and resumed the rex way,
 	expect(soma.blocks).toEqual([]);
 	expect(await soma.notices()).toHaveLength(1);
 
-	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "sent" });
+	expect(await soma.outcome(id)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 
 	const [first, second, ...more] = soma.windowsOpened();
 	expect(more).toEqual([]);

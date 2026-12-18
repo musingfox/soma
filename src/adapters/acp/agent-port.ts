@@ -1388,5 +1388,10 @@ export function createAcpAgentPort(options: AcpAgentPortOptions): AcpAgentPort {
 		promptForeign: (id: string) => Promise.reject(new PromptRefused(`no foreign agent ${id}: acp runs none`)),
 		findForeignSession: async () => undefined,
 		windowless: async () => true,
+
+		async sleeping(agent: string): Promise<boolean> {
+			await loading;
+			return dormant.has(agent);
+		},
 	};
 }

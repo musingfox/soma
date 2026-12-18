@@ -616,5 +616,11 @@ export function createHandoverAgentPort({
 			if (moved.has(agent) || inHand(agent)) return false;
 			return (await from.windowless?.(agent)) ?? false;
 		},
+
+		async sleeping(agent) {
+			await loading;
+			if (moved.has(agent) || inHand(agent)) return false;
+			return (await from.sleeping?.(agent)) ?? false;
+		},
 	};
 }

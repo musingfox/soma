@@ -317,7 +317,7 @@ test("an agent the restart caught before its stop is dormant, holds no process, 
 	expect((await second.job())?.reclaim).toEqual({ phase: "due" });
 	expect(await second.pids()).toEqual([]);
 
-	expect(await second.outcome(id)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
+	expect(await second.outcome(id)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	await second.until((found) => found?.status.state === "done" && found.reclaim === undefined);
 	// The turn the restart cut, recorded over by the reconcile, and the instruction's.
 	await second.recorded(2);

@@ -174,4 +174,7 @@ export interface AgentPort {
 	// Whether the agent runs with no window the human works with it in, as a process over ACP: false for one handed over
 	// to a window or being moved. Absent where every agent has a window.
 	windowless?(agent: string): Promise<boolean>;
+	// Whether the agent is listed with no process, as ACP lists one after a restart, so its next prompt starts one again.
+	// Absent where every agent listed has its process.
+	sleeping?(agent: string): Promise<boolean>;
 }

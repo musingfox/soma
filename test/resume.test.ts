@@ -9,9 +9,10 @@ import { accepted, type Core, context, core, database } from "./defer-core.ts";
 
 // The job the core helper seeds for card-a, and the session id it holds.
 const session: ResumeRequest = { name: "card-a", card: "card-a", sessionId: "s-card-a" };
-// How a deferral ended sent: through a start of soma's that returned, or into a window found open without one.
+// How a deferral ended sent: soma started the agent for it, it was running, or soma cannot tell.
 const resumed = { status: "completed", result: { ending: "sent", via: "resumed" } };
 const live = { status: "completed", result: { ending: "sent", via: "live" } };
+const unknown = { status: "completed", result: { ending: "sent", via: "unknown" } };
 const instruction = (id: string) => ({
 	agent: "card-a",
 	text: expect.stringMatching(new RegExp(`^\\[soma deferred instruction ${id}\\] .*: run the tests$`)),
@@ -230,7 +231,7 @@ test("a crash in the start, after its window was made, starts nothing at restart
 	agents.emit("card-a", { state: "idle" });
 	for (let restart = 0; restart < 2; restart++) {
 		const soma = await core(db, agents);
-		expect(await soma.outcome(id)).toEqual(live);
+		expect(await soma.outcome(id)).toEqual(unknown);
 		await soma.settle();
 		expect(agents.resumed).toEqual([]);
 		expect(agents.prompts).toEqual([instruction(id)]);
@@ -534,7 +535,7 @@ test("a start that made the window and lost its connection, the listing after it
 	const soma = await core(await database(), agents, { pollMs: 50 });
 	const id = await accepted(await soma.defer("PT1S"));
 
-	expect(await soma.outcome(id)).toEqual(live);
+	expect(await soma.outcome(id)).toEqual(resumed);
 	expect(agents.resumed).toEqual([session]);
 	expect(agents.prompts).toEqual([instruction(id)]);
 	expect(await soma.notices()).toEqual([]);
@@ -606,7 +607,7 @@ test("a window of the agent's name opened while the start was under way is promp
 	const soma = await core(await database(), agents);
 	const id = await accepted(await soma.defer("PT1S"));
 
-	expect(await soma.outcome(id)).toEqual(live);
+	expect(await soma.outcome(id)).toEqual(resumed);
 	expect(agents.resumed).toEqual([session]);
 	expect(agents.prompts).toEqual([instruction(id)]);
 	expect(await soma.notices()).toEqual([]);

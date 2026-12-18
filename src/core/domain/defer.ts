@@ -35,12 +35,13 @@ export type Deferred = {
 };
 
 /**
- * How a sent deferral reached its agent: `resumed`, started again by soma (`AgentPort.resume`: over ACP, or in a new
- * rex window for a rex job) and prompted once its `resume` returned; `typed` into the rex pane where the human has a
- * handed-off session open; `live`, prompted where it was listed, as an agent still open or one found open again without
- * a `resume` of soma's that returned.
+ * Whether a claude process of the session was running when a sent deferral fell due: `typed`, in the human's own rex
+ * pane, which soma typed it into; `live`, in a window or process soma manages, prompted directly with nothing started;
+ * `resumed`, soma started or woke one to send it (a `resume` that returned, or threw with the agent listed afterwards, or
+ * a dormant agent woken by its prompt); `unknown`, soma has no evidence, as a crash rerun that finds the window an
+ * earlier start made.
  */
-export type SentVia = "resumed" | "typed" | "live";
+export type SentVia = "resumed" | "typed" | "live" | "unknown";
 
 const iso = (ms: number) => new Date(ms).toISOString();
 
@@ -71,7 +72,7 @@ export type DeferralRow = {
 	readonly state: "pending" | "ended";
 	readonly phase?: string;
 	readonly ending?: string;
-	readonly via?: SentVia | "unknown";
+	readonly via?: SentVia;
 	readonly error?: string;
 };
 

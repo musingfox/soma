@@ -70,8 +70,9 @@ type Checkpoint =
 	| { phase: "resuming"; tries: number; session: string; until: number }
 	// Committed once the start went out, or a window of the agent's name was found: a rerun starts nothing. `until`
 	// bounds the wait for the agent to be listed at rest, and `readyMs` past it the wait for a listing that answers.
-	// `started` when a start returned, so a notice never tells of one that failed or was never made.
-	| { phase: "ready"; tries: number; until: number; started: boolean }
+	// `started` when a start returned, so a notice never tells of one that failed or was never made. `via` is what a sent
+	// ending records; a checkpoint written before it existed has none.
+	| { phase: "ready"; tries: number; until: number; started: boolean; via?: Exclude<SentVia, "typed"> }
 	// Committed before the prompt goes out: a rerun that finds it cannot tell whether the agent got it.
 	| { phase: "sending"; tries: number };
 
@@ -263,9 +264,10 @@ export interface DeferOptions {
  */
 export function deferExtension(
 	// Without the foreign calls, no hand-off's session is ever found open in a pane soma can type into; without
-	// `windowless`, every agent is in a window, and no deferral that ends unsent stops one.
+	// `windowless`, every agent is in a window, and no deferral that ends unsent stops one; without `sleeping`, every
+	// agent listed has its process.
 	agents: Pick<AgentPort, "list" | "prompt" | "resume" | "stop" | "windowless"> &
-		Partial<Pick<AgentPort, "findForeignSession" | "promptForeign">>,
+		Partial<Pick<AgentPort, "findForeignSession" | "promptForeign" | "sleeping">>,
 	options: DeferOptions = {},
 ) {
 	const retryMs = options.retryMs ?? 30_000;
@@ -278,6 +280,9 @@ export function deferExtension(
 	const listing = async (agent: string) => (await agents.list()).find((each) => each.name === agent);
 	// The reclaims `defer` started after its reply that are still under way.
 	const reclaims = new Set<Promise<void>>();
+	// Deferrals whose `resuming` checkpoint this process committed: one a rerun finds there was begun by a soma before, and
+	// a window listed then may be the one that soma's start made.
+	const begun = new Set<string>();
 
 	/**
 	 * Whether `agent` runs with no window and is listed at rest, looked at before a deferral of it ends unsent: only then
@@ -418,6 +423,7 @@ export function deferExtension(
 						}
 					}
 					items[id] = { ...own, resuming: true };
+					begun.add(id);
 					return {
 						status: "running",
 						checkpoint: { phase: "resuming", tries: tried, session: item.session, until: runtime.now() + readyMs },
@@ -433,6 +439,7 @@ export function deferExtension(
 				const before = current.reclaim && { ...current.reclaim };
 				items[id] = { ...own, resuming: true, ...(before && { before }) };
 				const until = runtime.now() + readyMs;
+				begun.add(id);
 				return {
 					status: "running",
 					checkpoint: { phase: "resuming", tries: tried, session: current.sessionId, until },
@@ -488,9 +495,9 @@ export function deferExtension(
 				);
 				// soma was stopping the agent: the listing cannot tell a stop that never went out.
 				if (job?.reclaim?.phase === "stopping") return end("gone", deferNotice.stopping(id, task.input));
-				let listed: boolean;
+				let found: Awaited<ReturnType<typeof listing>>;
 				try {
-					listed = (await listing(task.input.agent)) !== undefined;
+					found = await listing(task.input.agent);
 				} catch (error) {
 					return retry(error);
 				}
@@ -499,7 +506,7 @@ export function deferExtension(
 				const { session } = task.input;
 				// Open in a pane of the agent side, it is typed into there instead. Looked for first: that pane's claude has a
 				// pid file too, which the look below would take for a session soma cannot reach.
-				if (!listed && session !== undefined && agents.findForeignSession !== undefined) {
+				if (found === undefined && session !== undefined && agents.findForeignSession !== undefined) {
 					let pane: string | undefined;
 					try {
 						pane = await agents.findForeignSession(session);
@@ -508,7 +515,7 @@ export function deferExtension(
 					}
 					if (pane !== undefined) return typeIn(pane);
 				}
-				if (!listed && session !== undefined) {
+				if (found === undefined && session !== undefined) {
 					let open: Awaited<ReturnType<LiveSession>>;
 					try {
 						open = await liveSession(session);
@@ -517,8 +524,18 @@ export function deferExtension(
 					}
 					if (open !== undefined) return left("open", deferNotice.open(id, task.input, open.pid, open.cwd));
 				}
+				// A dormant agent has no process: its prompt starts one again. A look that fails leaves no evidence either way.
+				if (found !== undefined) {
+					let asleep: boolean | undefined;
+					try {
+						asleep = (await agents.sleeping?.(task.input.agent)) ?? false;
+					} catch {
+						asleep = undefined;
+					}
+					return send(asleep === undefined ? "unknown" : asleep ? "resumed" : "live");
+				}
 				// Gone, as soma stopped it or the human closed its window: it is started again in its session first.
-				return listed ? send("live") : resume();
+				return resume();
 			},
 			// Listed first, so a rerun never starts an agent again that a start a crash cut short has started already. A
 			// listing that fails is no sign the agent is gone: past `until` it is left to `ready`, which starts nothing.
@@ -529,6 +546,8 @@ export function deferExtension(
 				const unresumed = (error: unknown) =>
 					end("unresumed", deferNotice.unresumed(id, task.input, errorText(error)), true);
 				let started = false;
+				// Nothing started by this run: a window listed was opened by another hand, unless a soma before began this.
+				let via: Exclude<SentVia, "typed"> = begun.delete(id) ? "live" : "unknown";
 				let listed: boolean | undefined;
 				for (;;) {
 					try {
@@ -548,6 +567,7 @@ export function deferExtension(
 								...(cwd !== undefined && { cwd }),
 							});
 							started = true;
+							via = "resumed";
 						} catch (error) {
 							// A side that cannot start an agent again ends this as it did before it could.
 							if (error instanceof NotImplemented)
@@ -559,6 +579,7 @@ export function deferExtension(
 								() => undefined,
 							);
 							if (after === false) return unresumed(error);
+							via = "resumed";
 						}
 					}
 					break;
@@ -566,7 +587,7 @@ export function deferExtension(
 				// Timed from the start, so a start a crash cut short long ago still gets the whole wait.
 				const ready = {
 					status: "running" as const,
-					checkpoint: { phase: "ready" as const, tries: tried, until: runtime.now() + readyMs, started },
+					checkpoint: { phase: "ready" as const, tries: tried, until: runtime.now() + readyMs, started, via },
 				};
 				const item = task.input;
 				// A hand-off's session becomes soma's job once its resume returned, or once a rerun finds its agent listed,
@@ -589,7 +610,7 @@ export function deferExtension(
 			// Only a listing that answers decides, past `until` too: one that fails is no sign of the agent either way. Listings
 			// that still fail `readyMs` past `until`, as rex's do while two windows share the name, end this in doubt.
 			ready: async (task, runtime, context) => {
-				const { tries: tried, until, started } = task.state.checkpoint;
+				const { tries: tried, until, started, via } = task.state.checkpoint;
 				const id = String(task.id);
 				const { end, send } = steps(id, task.input, tried, runtime, context);
 				for (; ; await pause(runtime, pollMs)) {
@@ -602,8 +623,7 @@ export function deferExtension(
 						if (runtime.now() < until + readyMs) continue;
 						return end("failed", deferNotice.unlisted(id, task.input, (2 * readyMs) / 1000, errorText(error)));
 					}
-					// Started again only when its `resume` returned, as the notices say: one found open otherwise was there.
-					if (state === "idle" || state === "done") return send(started ? "resumed" : "live");
+					if (state === "idle" || state === "done") return send(via ?? (started ? "resumed" : "unknown"));
 					if (runtime.now() >= until)
 						return end("failed", deferNotice.unready(id, task.input, readyMs / 1000, state, started));
 				}
@@ -807,7 +827,7 @@ export function deferExtension(
 			"延後指令由 soma 的主程式在到期時送出，不經過你，所以這段對話裡看不到它們。" +
 			"每筆有 id、agent（收指令的 agent 名稱）、at（到期時間）、instruction、state（pending 還沒結束，phase 是進行到哪一步：wait 等到期、resuming 正在重新啟動 session、ready 等它可以接指令、sending 正在送；ended 已結束）與 ending：" +
 			"sent 已送出；open 該 session 還開在 soma 沒啟動的 claude 裡，所以沒送；unresumed 無法重新啟動；gone agent 已經不在；unsure 可能沒送到；failed 重試用盡；cancelled 是它的工作用 show_job 移到 rex 視窗時被取消；aborted 或 faulted 是任務本身被中止或出錯，error 是原因。" +
-			"sent 的 via 是怎麼送的：resumed 是 soma 重新啟動那個 session（resume）後送出，typed 是打進人在 rex 開著的那個視窗，live 是送給當時還開著的 agent，unknown 是較早的紀錄沒有記。" +
+			"sent 的 via 說的是到期時那個 session 有沒有 claude 在跑：typed 是在人自己的 rex 視窗裡跑，soma 把指令打進去；live 是在 soma 管的視窗或程序裡跑，soma 直接送出、沒有啟動任何東西；resumed 是 soma 為了送這個指令啟動或喚醒了一個 claude；unknown 是 soma 沒有證據，例如較早沒記錄的，或當機重來時找到之前啟動留下的視窗。" +
 			"從別的 Claude Code session 交接來的另有 session（Claude Code session id）與 cwd。這個工具不能新增、修改或取消延後指令。",
 		parameters: obj({
 			since: opt(str({ description: "ISO 8601 時間，只列到期時間在這一刻或之後的；不填就不設下限" })),

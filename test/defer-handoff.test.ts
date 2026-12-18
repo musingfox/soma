@@ -642,6 +642,9 @@ class Dormant extends FakeAgentPort {
 			? all.map(({ name, sessionId }) => ({ name, ...(sessionId === undefined ? {} : { sessionId }) }))
 			: all;
 	}
+	async sleeping(): Promise<boolean> {
+		return this.dormant;
+	}
 	override async prompt(agent: string, text: string): Promise<void> {
 		const woke = this.dormant;
 		this.dormant = false;
@@ -666,7 +669,7 @@ test("a dormant hand-off job whose deferral's turn is recorded 完成 before its
 	const later = id(await soma.handoff(src, SESSION, "PT1S"));
 	agents.dormant = true;
 	agents.early = true;
-	expect(await soma.outcome(later)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
+	expect(await soma.outcome(later)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	await until(() => agents.stopped.length > 0, "the stop");
 	await quiet();
 	expect((await soma.jobs())[0]).toMatchObject({ outcome: "完成", reclaim: { phase: "stopped" } });
@@ -1355,7 +1358,7 @@ test("a hand-off whose resume threw but whose agent is listed after it becomes t
 
 	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
 
-	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
+	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	expect(agents.prompts).toHaveLength(1);
 	const [job, ...more] = await soma.jobs();
 	expect(more).toEqual([]);

@@ -393,6 +393,7 @@ test("reply to a hand-off job soma stopped after its last turn is refused, sendi
 
 	expect(result).toEqual({ sent: false, refused: releasedSession("soma-repo-7e33") });
 	expect(releasedSession("x")).toMatch(/session was released after its last turn.*hand off.*dispatch a new job/);
+	expect(releasedSession("x")).toMatch(/deferrals lists what became of the session's deferred instructions\.$/);
 	expect(agents.prompts).toEqual([]);
 	expect(await jobs()).toEqual([stopped]);
 });
@@ -425,6 +426,7 @@ test("reply to a hand-off job soma stopped with a deferral of it pending says th
 	expect(awaitsDeferral("x", at)).toMatch(
 		/deferred instruction of it is pending.*not delivered\. At 2026-11-25T09:00:00\.000Z soma resumes the job's session and gives it the deferred instruction/,
 	);
+	expect(awaitsDeferral("x", at)).toMatch(/deferrals lists it\.$/);
 	expect(agents.prompts).toEqual([]);
 	expect(await jobs()).toEqual([stopped]);
 });

@@ -454,13 +454,14 @@ export async function commitRefusal(
 export const releasedSession = (card: string) =>
 	`Not sent: job ${card} is a hand-off whose session was released after its last turn: soma stopped its agent and ` +
 	"gave the Claude Code session back to the human, so nothing runs to take a reply. To give it more work, hand off " +
-	"from that session again (soma defer in it), or dispatch a new job.";
+	"from that session again (soma defer in it), or dispatch a new job. deferrals lists what became of the session's " +
+	"deferred instructions.";
 
 /** What `reply` returns for a hand-off job soma stopped with a deferral of its agent pending, the first due at `at`. */
 export const awaitsDeferral = (card: string, at: number) =>
 	`Not sent: soma stopped the agent of hand-off job ${card} while a deferred instruction of it is pending, so nothing ` +
 	`runs to take a reply now, and this one is not delivered. At ${new Date(at).toISOString()} soma resumes the job's ` +
-	"session and gives it the deferred instruction; a reply can go to it once it is running again.";
+	"session and gives it the deferred instruction; a reply can go to it once it is running again. deferrals lists it.";
 
 /**
  * The card's job as a reply to it finds it, copied out, and why a reply cannot go to it now, if it cannot: a hand-off
@@ -810,11 +811,12 @@ export function dispatchExtension(
 			"window, for good: it cannot be handed back. Afterwards jobs, screen, reply and respond work on it under the same " +
 			"card, and what runs in it may have more tools than it had. Refused, with nothing done and the reason: an unknown " +
 			"card, a job not on ACP (one already handed over or on another agent side), one blocked on a login, waking, with " +
-			"no session open yet, no conversation written yet or waiting on a deferred instruction, and any job when no rex " +
-			"hangar is configured. A deferred instruction the job sets as it moves is cancelled, and the human told. Refused " +
-			"with its turn cancelled: a turn that does not stop in time, which leaves the job on ACP with nothing closed. On " +
-			"success the human has been told in a notice naming the window and what was cut, and on a refusal that cut a " +
-			"turn or says the job stays on ACP with its process ended, in a notice quoting the reason: do not repeat either.",
+			"no session open yet, no conversation written yet or waiting on a deferred instruction, which deferrals lists, and " +
+			"any job when no rex hangar is configured. A deferred instruction the job sets as it moves is cancelled, and the " +
+			"human told. Refused with its turn cancelled: a turn that does not stop in time, which leaves the job on ACP with " +
+			"nothing closed. On success the human has been told in a notice naming the window and what was cut, and on a " +
+			"refusal that cut a turn or says the job stays on ACP with its process ended, in a notice quoting the reason: do " +
+			"not repeat either.",
 		parameters: obj({ card: str({ description: "The job's card, as jobs lists it" }) }),
 		// Not replayed: a crash mid-call reports it interrupted rather than moving the job a second time.
 		replay: "unsafe",

@@ -37,7 +37,7 @@ test("the summary is one request with no tool to the root's model, whose next ro
 		Array.from({ length: 5 }, () => (request: TranscriptContext, options: SimpleStreamOptions | undefined) => {
 			requests.push({ context: request, options });
 			const last = textOf(request.messages.findLast((message) => message.role === "user")?.content);
-			return fauxAssistantMessage(last.startsWith("[summary]") ? "要你決定：\n- a 在等你核准。" : "摘要說 a 在等你。");
+			return fauxAssistantMessage(last.startsWith("[summary]") ? "僅供參考：\n- a 做完了。" : "摘要說 a 做完了。");
 		}),
 	);
 	const models = createModels();
@@ -63,11 +63,11 @@ test("the summary is one request with no tool to the root's model, whose next ro
 	const seen: SomaEvent[] = [];
 	human.subscribe((event) => seen.push(event));
 
-	await human.notify("要讓 a 執行嗎？", "question", "action");
+	await human.notify("card a 完成", "report", "outcome");
 	await vi.waitFor(async () => expect((await harness.snapshot(Holds, root.id, context))?.held).toHaveLength(1));
 	clock += 30 * MIN;
 	const said = (event: SomaEvent) =>
-		event.type === "notice" && event.kind === "report" && event.content === "要你決定：\n- a 在等你核准。";
+		event.type === "notice" && event.kind === "report" && event.content === "僅供參考：\n- a 做完了。";
 	await vi.waitFor(() => expect(seen.some(said)).toBe(true));
 
 	expect(requests).toHaveLength(1);
@@ -89,6 +89,6 @@ test("the summary is one request with no tool to the root's model, whose next ro
 	expect(tools(next ?? { messages: [] }).map((tool) => tool.name)).toContain("respond");
 	const assistant = (next?.messages ?? []).filter((message) => message.role === "assistant");
 	expect(assistant.map((message) => textOf(message.content))).toEqual([
-		"[summary] 你不在時我送出的摘要：\n要你決定：\n- a 在等你核准。",
+		"[summary] 你不在時我送出的摘要：\n僅供參考：\n- a 做完了。",
 	]);
 });

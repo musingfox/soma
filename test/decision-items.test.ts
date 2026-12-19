@@ -116,10 +116,7 @@ async function itemCore(preset: Preset) {
 
 test("at summary, a blocked foreign agent sends nothing until the summary, which offers it as a decision item a press answers", async () => {
 	const { faux, agents, api, held, inputs, settle, advance } = await itemCore("summary");
-	faux.setResponses([
-		fauxAssistantMessage("摘要：Window 2 在等你核准一個指令。"),
-		fauxAssistantMessage("不該有第二輪"),
-	]);
+	faux.setResponses([fauxAssistantMessage("不該有任何一輪")]);
 
 	agents.emitForeign(PANE, BLOCKED, 10);
 	await settle();
@@ -132,16 +129,17 @@ test("at summary, a blocked foreign agent sends nothing until the summary, which
 
 	advance(31 * MIN);
 	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
-	expect(api.sent[0]).toMatchObject({ text: "[通知] 摘要：Window 2 在等你核准一個指令。" });
+	// The item follows with its buttons, so no model summarizes it: the summary is the line counting it.
+	expect(api.sent[0]).toMatchObject({ text: "[通知] 另有 1 項等你處理，接著逐項送出。" });
 	expect(api.sent[1]).toMatchObject({ text: ITEM, disable_notification: true, reply_markup: KEYBOARD });
 	for (const button of KEYBOARD.inline_keyboard.flat())
 		expect(Buffer.byteLength(button.callback_data)).toBeLessThanOrEqual(64);
-	expect(faux.state.callCount).toBe(1);
+	expect(faux.state.callCount).toBe(0);
 
 	api.press(`fa/1/${FINGERPRINT}/${KEY}`, CHAT);
 	await vi.waitFor(() => expect(api.calls.at(-1)?.params.reply_markup).toEqual(chosen("已選：建議：Yes")));
 	expect(agents.foreignResponses).toEqual([{ id: ID, answer: { option: "1", fingerprint: FINGERPRINT } }]);
-	expect(faux.state.callCount).toBe(1);
+	expect(faux.state.callCount).toBe(0);
 });
 
 test("at summary, a decision item whose agent moved past its prompt is dropped before the summary", async () => {

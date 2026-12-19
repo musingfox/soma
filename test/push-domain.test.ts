@@ -16,7 +16,7 @@ import {
 	summaryDue,
 	summaryRings,
 } from "../src/core/domain/push.ts";
-import { cutAtLine, ITEM_LIMIT, summaryInput, TOTAL_LIMIT } from "../src/core/domain/report.ts";
+import { cutAtLine, ITEM_LIMIT, summaryInput, TOTAL_LIMIT, withAgainLine } from "../src/core/domain/report.ts";
 
 const MIN = 60_000;
 
@@ -241,12 +241,19 @@ test("the summary's input lists the questions first, each push with its class", 
 	expect(prompt).toContain("只寫上面列出的訊息");
 });
 
-test("the summary keeps what waits on the human apart from what is only told, and leaves a question's options to the message that follows", () => {
+test("the summary keeps what waits on the human apart from what is only told, and says nothing of pushes sent after it", () => {
 	const prompt = prompted([{ kind: "question", class: "action", content: "要讓 b 執行嗎？\n1. 是\n2. 否" }]);
 	const instruction = prompt.slice(prompt.lastIndexOf("寫一份給人看的摘要"));
 	expect(instruction.indexOf("要你決定：")).toBeLessThan(instruction.indexOf("僅供參考："));
-	expect(instruction).toContain("不要寫選項、編號或畫面內容");
+	// What is sent again after the summary is kept from its model, so its prompt no longer speaks of it.
+	expect(instruction).not.toContain("再送一次");
 	expect(instruction).toContain("不要貼表格");
+});
+
+test("the summary notice ends with a line counting the items sent after it, and has none when there are none", () => {
+	expect(withAgainLine("摘要：card b 完成。\n", 2)).toBe("摘要：card b 完成。\n\n另有 2 項等你處理，接著逐項送出。");
+	expect(withAgainLine("", 1)).toBe("另有 1 項等你處理，接著逐項送出。");
+	expect(withAgainLine("摘要：card b 完成。", 0)).toBe("摘要：card b 完成。");
 });
 
 const lines = (prefix: string, count: number, width = 99) =>

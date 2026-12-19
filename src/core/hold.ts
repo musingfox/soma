@@ -16,6 +16,7 @@ import {
 import { type Delivery, isReopen, MESSAGE_CLASSES, PUSHED_ANSWERS, PUSHED_FAILURES } from "../ports/human.ts";
 import type { Complete } from "./direct-model.ts";
 import { offerStands } from "./domain/defer.ts";
+import type { Job } from "./domain/dispatch.ts";
 import type { Told } from "./domain/foreign.ts";
 import {
 	type HeldPush,
@@ -26,7 +27,7 @@ import {
 	summaryDue,
 	summaryRings,
 } from "./domain/push.ts";
-import { SUMMARY_SYSTEM, summaryInput, withCardLines } from "./domain/report.ts";
+import { SUMMARY_SYSTEM, summaryInput, withAgainLine, withCardLines } from "./domain/report.ts";
 import { saidQuestions } from "./extensions/ask/index.ts";
 import { ForeignPrompts } from "./extensions/dispatch/foreign.ts";
 import { Dispatches } from "./extensions/dispatch/index.ts";
@@ -56,9 +57,11 @@ type HoldState = {
 	tried?: number;
 	/**
 	 * The summary under way and the pushes it covers, pinned before its call. `submission` is only on one a release before
-	 * 2026-12-14 left: the root round it admitted, which `retireRootSummary` takes back.
+	 * 2026-12-14 left: the root round it admitted, which `retireRootSummary` takes back. `kept` names the covered pushes
+	 * kept from the summary's model, which its commit sends again; a round pinned before 2026-12-20 has none until a check
+	 * pins it again.
 	 */
-	round?: { requestId: string; keys: string[]; submission?: number };
+	round?: { requestId: string; keys: string[]; kept?: string[]; submission?: number };
 	/** Summaries sent whose text the root model is yet to see, written into its context once it is idle. */
 	said?: { requestId: string; text: string }[];
 	/** Summaries begun so far, which numbers each one's requestId. */
@@ -288,19 +291,40 @@ function saidEntry(
 const between = async (tx: Tx, root: Conversation) =>
 	(await tx.doc(LiveDoc, root.id)).run === undefined && (await tx.doc(InboxDoc, root.id)).items.length === 0;
 
+/** What says whether an item still waits: the jobs, the foreign prompts told, and the questions soma asked that were said. */
+type Prompts = { readonly jobs: readonly Job[]; readonly told: Told; readonly said: ReadonlySet<string> };
+
+/**
+ * Whether a push a summary covers comes again after it with its buttons: a question whose prompt is still up, or a
+ * report whose offer to open a given-back session again still stands. Such a push is kept from the summary's model when
+ * the summary is pinned, and its commit sends it again: the one rule for both, so the summary never tells what follows it.
+ */
+function standing(push: HeldPush, { jobs, told, said }: Prompts): boolean {
+	const { choices } = push;
+	if (choices !== undefined && isReopen(choices)) return offerStands(choices, jobs);
+	return push.kind === "question" && !promptGone(push, jobs, told, said);
+}
+
+const keptOf = (pushes: readonly HeldPush[], prompts: Prompts) =>
+	pushes.flatMap((push) => (standing(push, prompts) ? [push.key] : []));
+
 /**
  * The summary of what interfaces hold (ARCHITECTURE.md "Whom to push to"). Once everything held is past the wait, the
  * held questions whose prompt is gone leave the doc, and they do not count towards what is due: the summary waits for
- * the rest. Once that is due, one commit pins what it covers, and one direct, tool-free model call writes it from each
- * covered push's full material (`summaryInput`); nothing is admitted to the root, so nothing the summary's model writes
- * can act on an agent. A restart during the call pins nothing new and calls again. When it answers, one commit writes
- * the summary, with each `卡片：` line of what it covers that the model left out (`withCardLines`), ringing on the
- * interfaces holding what it covers unless one rang since the human last typed, sends each question still waiting
- * there again with its buttons and no sound, and so each report whose offer to open a given-back session again still
- * stands (`offerStands`), and stops holding what it covered. A call that fails or passes
- * `summaryMs` keeps everything held. Either way the end of the attempt is kept, and the next summary waits the idle time
- * from it. The summary's text goes into the root's context as the root model's own message once no round runs
- * (`said`), so it never lands inside a round.
+ * the rest. Once that is due, one commit pins what it covers, and keeps from the summary's model each push that comes
+ * again with its buttons (`standing`): a question whose prompt is still up, and a report whose offer to open a
+ * given-back session again still stands (`offerStands`). One direct, tool-free model call writes the summary from each
+ * other covered push's full material (`summaryInput`); with none, no call is made. Nothing is admitted to the root, so
+ * nothing the summary's model writes can act on an agent. A restart during the call pins nothing new and calls again.
+ * When it answers, one commit writes the summary, with each `卡片：` line of what the model was given that it left out
+ * (`withCardLines`) and a last line counting what the commit sends again (`withAgainLine`), ringing on the interfaces
+ * holding what it covers unless one rang since the human last typed; it sends each kept question still waiting there
+ * again with its buttons and no sound, and so each kept report, with its offer while that still stands and without it
+ * once it does not; and it stops holding what it covered. A question whose prompt went during the call is neither
+ * summarized nor sent again, and with nothing to summarize nor send again no summary is sent. A call that fails or
+ * passes `summaryMs` keeps everything held. Either way the end of the attempt is kept, and the next summary waits the
+ * idle time from it. The summary's text goes into the root's context as the root model's own message once no round
+ * runs (`said`), so it never lands inside a round.
  */
 export function summaries({
 	root,
@@ -319,28 +343,41 @@ export function summaries({
 		said: await saidQuestions(tx, root.id),
 	});
 
+	/**
+	 * What the summary covers of `pushes`: those `kept` from its model, and those `summaryInput` lists of the rest, with
+	 * the model's input when there are any.
+	 */
+	const cover = (pushes: readonly HeldPush[], kept: readonly string[]) => {
+		const told = pushes.filter((push) => !kept.includes(push.key));
+		const keep = pushes.flatMap((push) => (kept.includes(push.key) ? [push.key] : []));
+		if (told.length === 0) return { keys: keep, kept: keep, user: undefined };
+		const { user, covered } = summaryInput(told);
+		return { keys: [...covered, ...keep], kept: keep, user };
+	};
+
 	/** The summary to write: one pinned before, a restart having cut its call short, or one pinned now if due. */
 	const pin = () =>
 		root.commit(async (tx) => {
 			const doc = await tx.doc(Holds, root.id);
 			if (doc.round !== undefined) {
-				const keys = doc.round.keys;
-				const { user, covered } = summaryInput(copy(doc.held).filter((push) => keys.includes(push.key)));
-				doc.round = { requestId: doc.round.requestId, keys: covered };
-				return { requestId: doc.round.requestId, keys: covered, user };
+				const { requestId, keys, kept } = doc.round;
+				const pinned = copy(doc.held).filter((push) => keys.includes(push.key));
+				const round = cover(pinned, kept ?? keptOf(pinned, await prompts(tx)));
+				doc.round = { requestId, keys: round.keys, kept: round.kept };
+				return { requestId, ...round };
 			}
 			const held = copy(doc.held);
 			if (!summaryDue(held, presence(), doc.tried, now(), idleMs)) return undefined;
-			const { jobs, told, said } = await prompts(tx);
-			const live = held.filter((push) => !promptGone(push, jobs, told, said));
+			const state = await prompts(tx);
+			const live = held.filter((push) => !promptGone(push, state.jobs, state.told, state.said));
 			if (live.length !== held.length) doc.held = live;
 			if (!summaryDue(live, presence(), doc.tried, now(), idleMs)) return undefined;
 			const begun = (doc.begun ?? 0) + 1;
 			const requestId = `summary:${begun}`;
-			const { user, covered } = summaryInput(live);
+			const round = cover(live, keptOf(live, state));
 			doc.begun = begun;
-			doc.round = { requestId, keys: covered };
-			return { requestId, keys: covered, user };
+			doc.round = { requestId, keys: round.keys, kept: round.kept };
+			return { requestId, ...round };
 		}, context);
 
 	/** The call, bounded by `summaryMs`; a close aborts it through `stopping`. */
@@ -353,47 +390,53 @@ export function summaries({
 		return Promise.race([summarizer.complete({ system: SUMMARY_SYSTEM, user }, bound), gaveUp]);
 	}
 
-	const send = (round: { requestId: string; keys: string[] }, summary: string) =>
+	const send = (round: { requestId: string; keys: string[]; kept: string[] }, summary: string) =>
 		root.commit(async (tx) => {
 			const doc = await tx.doc(Holds, root.id);
 			if (doc.round?.requestId !== round.requestId) return;
 			const covered = copy(doc.held).filter((push) => round.keys.includes(push.key));
+			const told = covered.filter((push) => !round.kept.includes(push.key));
+			const state = await prompts(tx);
+			// What was kept from the model comes again: a question while its prompt is still up, and a report always, with
+			// its offer to open a given-back session again while that stands, so an outcome is never lost.
+			const again = covered.flatMap((push): HeldPush[] => {
+				if (!round.kept.includes(push.key)) return [];
+				if (standing(push, state)) return [push];
+				const { choices: _gone, ...plain } = push;
+				return push.choices !== undefined && isReopen(push.choices) ? [plain] : [];
+			});
 			const to = [...new Set(covered.flatMap((push) => push.to))];
 			const kinds = [...new Set([...Object.keys(policies), ...to])];
 			const only = (shown: readonly string[], how: Delivery) =>
 				Object.fromEntries(kinds.map((kind) => [kind, shown.includes(kind) ? how : "log"]));
 			const rings = summaryRings(presence(), doc.rang);
-			const messageClass = MESSAGE_CLASSES.find((each) => covered.some((push) => push.class === each)) ?? "ambient";
-			// A ticket's card name reaches the human by code, not by the model copying it.
-			const content = withCardLines(
-				summary,
-				covered.map((push) => push.content),
-			);
-			const said = { requestId: round.requestId, text: content };
-			// Admitted before the commit's table writes, as an admission must be.
-			if (await between(tx, root)) await root.admit(tx, { type: "write", entry: saidEntry(summarizer, said, now()) });
-			else doc.said = [...copy(doc.said ?? []), said];
-			await tx.appendEntry(
-				root.id,
-				delivered(noticeEntry("report", messageClass, content), only(to, rings ? "ring" : "quiet")),
-			);
-			const { jobs, told, said: answered } = await prompts(tx);
-			for (const push of covered) {
-				// A report's offer to open a given-back session again comes back too, while it stands: a summary has no button.
-				const { choices } = push;
-				const offer = choices !== undefined && isReopen(choices) ? choices : undefined;
-				const again =
-					offer !== undefined
-						? offerStands(offer, jobs)
-						: push.kind === "question" && !promptGone(push, jobs, told, answered);
-				if (!again) continue;
+			if (told.length > 0 || again.length > 0) {
+				const messageClass = MESSAGE_CLASSES.find((each) => covered.some((push) => push.class === each)) ?? "ambient";
+				// A ticket's card name reaches the human by code, not by the model copying it; a push sent again carries its own.
+				const content = withAgainLine(
+					withCardLines(
+						summary,
+						told.map((push) => push.content),
+					),
+					again.length,
+				);
+				const said = { requestId: round.requestId, text: content };
+				// Admitted before the commit's table writes, as an admission must be.
+				if (await between(tx, root)) await root.admit(tx, { type: "write", entry: saidEntry(summarizer, said, now()) });
+				else doc.said = [...copy(doc.said ?? []), said];
+				await tx.appendEntry(
+					root.id,
+					delivered(noticeEntry("report", messageClass, content), only(to, rings ? "ring" : "quiet")),
+				);
+				if (rings) doc.rang = now();
+			}
+			for (const push of again) {
 				const notice = noticeEntry(push.kind, push.class, push.content, push.choices, push.foreign);
 				await tx.appendEntry(root.id, delivered(notice, only(push.to, "quiet")));
 			}
 			doc.held = copy(doc.held).filter((push) => !round.keys.includes(push.key));
 			delete doc.round;
 			doc.tried = now();
-			if (rings) doc.rang = now();
 		}, context);
 
 	/** Writes the summaries the root model is yet to see into its context, one a commit, while no round runs. */
@@ -423,9 +466,10 @@ export function summaries({
 				await tell();
 				const round = await pin();
 				if (round === undefined) return;
-				let summary: string;
+				let summary = "";
 				try {
-					summary = await write(round.user, stop.signal);
+					// With every covered push sent again, there is nothing for a model to write.
+					if (round.user !== undefined) summary = await write(round.user, stop.signal);
 				} catch (error) {
 					// A close is no failure: the next start calls again.
 					if (stop.signal.aborted) return;

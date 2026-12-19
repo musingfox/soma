@@ -3,7 +3,8 @@
 //   1. three jobs end 失敗 and a blocked fourth is escalated by the model: the terminal shows all four at once and
 //      Telegram gets none of them;
 //   2. the core is killed while they are held and reopened: once the human has typed nowhere for the idle time,
-//      Telegram gets one summary with a sound, then the question with its buttons and no sound;
+//      Telegram gets one summary with a sound, of the three results and counting the question, then the question with
+//      its buttons and no sound;
 //   3. killed and reopened once more, past the idle time again: Telegram gets nothing more.
 //   node smoke/push-summary.ts [payloads.json]   (the run's Bot API payloads and terminal lines are written there)
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
@@ -99,8 +100,13 @@ try {
 	);
 	check(summary?.text.includes("摘要：") === true, `the first message is not the summary: ${summary?.text}`);
 	check(summary?.disable_notification === undefined, "the summary did not ring");
-	for (const card of ["c1", "c2", "c3", "c4"])
-		check(summary?.text.includes(card) === true, `the summary lacks ${card}`);
+	for (const card of ["c1", "c2", "c3"]) check(summary?.text.includes(card) === true, `the summary lacks ${card}`);
+	// c4's question follows with its buttons, so the summary does not restate it but counts it in its last line.
+	check(summary?.text.includes("c4") === false, `the summary restates c4's question: ${summary?.text}`);
+	check(
+		summary?.text.endsWith("另有 1 項等你處理，接著逐項送出。") === true,
+		`the summary does not end with the line counting c4's question: ${summary?.text}`,
+	);
 	check(question?.text.includes("卡片 c4") === true, `the second message is not c4's question: ${question?.text}`);
 	check(question?.reply_markup !== undefined, "the question came without its buttons");
 	check(question?.disable_notification === true, "the question rang");

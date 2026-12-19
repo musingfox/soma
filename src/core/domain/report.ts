@@ -75,6 +75,16 @@ export function withCardLines(summary: string, contents: readonly string[]): str
 	return summary.trim() === "" ? missing.join("\n") : `${summary.trimEnd()}\n${missing.join("\n")}`;
 }
 
+/**
+ * The summary notice: the summary, then a line written by code counting the `again` items its commit sends again with
+ * their buttons, which the summary's model was not given. No line when there are none.
+ */
+export function withAgainLine(summary: string, again: number): string {
+	if (again === 0) return summary;
+	const line = `另有 ${again} 項等你處理，接著逐項送出。`;
+	return summary.trim() === "" ? line : `${summary.trimEnd()}\n\n${line}`;
+}
+
 const CLASS_LABELS: Record<MessageClass, string> = {
 	action: "等人處理",
 	outcome: "工作結果",
@@ -109,7 +119,8 @@ export const SUMMARY_SYSTEM =
 	"只根據使用者訊息列出的內容寫，用繁體中文，不要加入其他事，也不要提到這些規則。";
 
 /**
- * The input of a summary of the pushes interfaces held (ARCHITECTURE.md "Whom to push to"), questions first, each with
+ * The input of a summary of the pushes interfaces held (ARCHITECTURE.md "Whom to push to"), given only those the
+ * summary's commit does not send again with their buttons (`summaries` in hold.ts), questions first, each with
  * its class and its full material (`detail`, else the content), at most `ITEM_LIMIT` characters a push, cut at a line
  * end, and `TOTAL_LIMIT` in all. Past the total a push is listed by its content alone, or left out when even that does
  * not fit; the input says which. `covered` names the pushes listed, the ones the summary covers; the rest stay held for
@@ -151,7 +162,7 @@ export function summaryInput(held: readonly SummaryItem[]): { user: string; cove
 		(dropped > 0 ? `（另有 ${dropped} 則訊息超過這份摘要的長度上限，沒有列出，留到下一份摘要。）\n` : "") +
 		"\n寫一份給人看的摘要，分成兩段，沒有內容的段落就不寫：\n" +
 		"要你決定：\n" +
-		"- 每個問題寫一行，寫出是誰在問、要人決定什麼。不要寫選項、編號或畫面內容，因為每個問題在摘要之後會帶著它的選項和按鈕再送一次。\n" +
+		"- 每個問題寫一行，寫出是誰在問、要人決定什麼。\n" +
 		"僅供參考：\n" +
 		"- 每件事寫一行，寫出結果和要人注意的事。\n" +
 		"每句只講一件事，句子要短。不要貼表格、整段文件或其他長篇內容。只寫上面列出的訊息，不要加入其他事。";

@@ -1697,7 +1697,7 @@ test("at summary, a question asked in a schedule round is held, then offered aga
 	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
 	const question = questionOf(api.sent[1]);
 	expect(api.sent).toEqual([
-		{ chat_id: CHAT, text: "[通知] 摘要：有一個問題等你。", rich: true },
+		{ chat_id: CHAT, text: "[通知] 摘要：有一個問題等你。\n\n另有 1 項等你處理，接著逐項送出。", rich: true },
 		{
 			chat_id: CHAT,
 			text: "[問題] 晚餐吃什麼？",
@@ -1821,22 +1821,31 @@ test("a press on a job's question that races the job moving on sends nothing and
 	expect(agents.prompts).toEqual([]);
 });
 
-test("at summary, a job's question with options is held, then offered again with its buttons after the summary", async () => {
+test("at summary, a job's question and an outcome held together: the summary tells the outcome and counts the question, which follows once with its buttons", async () => {
 	const { faux, human, agents, turn, held, advance } = await jobCore({ summary: true });
-	faux.setResponses([fauxAssistantMessage("摘要：pick 在問你選 A 還是 B。"), fauxAssistantMessage("不該有第二輪")]);
+	const summarized: string[] = [];
+	faux.setResponses([
+		(request: { messages: { role: string; content: unknown }[] }) => {
+			summarized.push(JSON.stringify(request.messages.at(-1)?.content));
+			return fauxAssistantMessage("摘要：card b 做完了。");
+		},
+		fauxAssistantMessage("不該有第二輪"),
+	]);
 	const { api, apiBase } = await bot();
 	start(human, apiBase);
 
 	await turn(AB);
-	await vi.waitFor(async () => expect(await held()).toHaveLength(1));
+	await human.notify("agent b（卡片 b）這一輪結束了：\n結果：完成\n改好了。", "report", "outcome");
+	await vi.waitFor(async () => expect(await held()).toHaveLength(2));
 	await pause();
 	expect(api.sent).toEqual([]);
 
 	advance(31 * MIN);
 	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
+	await pause();
 	const question = questionOf(api.sent[1]);
 	expect(api.sent).toEqual([
-		{ chat_id: CHAT, text: "[通知] 摘要：pick 在問你選 A 還是 B。", rich: true },
+		{ chat_id: CHAT, text: "[通知] 摘要：card b 做完了。\n\n另有 1 項等你處理，接著逐項送出。", rich: true },
 		{
 			chat_id: CHAT,
 			text: AB_NOTICE,
@@ -1850,22 +1859,59 @@ test("at summary, a job's question with options is held, then offered again with
 			},
 		},
 	]);
+	// The summary's model read the outcome, and not the question that follows it.
+	expect(summarized).toHaveLength(1);
+	expect(summarized[0]).toContain("改好了。");
+	expect(summarized[0]).not.toContain("選 A 還是 B");
 	expect(await held()).toEqual([]);
 
 	api.press(`ask/${question}/1`, CHAT);
 	await vi.waitFor(() => expect(api.calls.at(-1)?.params.reply_markup).toEqual(chosen("已選：A")));
 	expect(agents.prompts).toEqual([{ agent: "pick", text: "A" }]);
-	expect(faux.state.callCount).toBe(1);
+});
+
+test("at summary, a job's question held alone is not summarized: no model is called, and the line counting it precedes it", async () => {
+	const { faux, human, agents, turn, held, advance } = await jobCore({ summary: true });
+	faux.setResponses([fauxAssistantMessage("不該有任何一輪")]);
+	const { api, apiBase } = await bot();
+	start(human, apiBase);
+
+	await turn(AB);
+	await vi.waitFor(async () => expect(await held()).toHaveLength(1));
+	await pause();
+	expect(api.sent).toEqual([]);
+
+	advance(31 * MIN);
+	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
+	await pause();
+	const question = questionOf(api.sent[1]);
+	expect(api.sent).toEqual([
+		{ chat_id: CHAT, text: "[通知] 另有 1 項等你處理，接著逐項送出。", rich: true },
+		{
+			chat_id: CHAT,
+			text: AB_NOTICE,
+			rich: true,
+			disable_notification: true,
+			reply_markup: {
+				inline_keyboard: [
+					[{ text: "A", callback_data: `ask/${question}/1` }],
+					[{ text: "B", callback_data: `ask/${question}/2` }],
+				],
+			},
+		},
+	]);
+	expect(faux.state.callCount).toBe(0);
+	expect(await held()).toEqual([]);
+
+	api.press(`ask/${question}/1`, CHAT);
+	await vi.waitFor(() => expect(api.calls.at(-1)?.params.reply_markup).toEqual(chosen("已選：A")));
+	expect(agents.prompts).toEqual([{ agent: "pick", text: "A" }]);
+	expect(faux.state.callCount).toBe(0);
 });
 
 test("with two interfaces at summary, the one whose message the round answers gets the question at once, the other holds it", async () => {
 	const { faux, root, human, seen, held, advance } = await summaryCore("summary");
-	faux.setResponses([
-		dinner,
-		fauxAssistantMessage("選一個吧。"),
-		fauxAssistantMessage("摘要：有一個問題等你。"),
-		fauxAssistantMessage("不該有第四輪"),
-	]);
+	faux.setResponses([dinner, fauxAssistantMessage("選一個吧。"), fauxAssistantMessage("不該有第三輪")]);
 	const { api, apiBase } = await bot();
 	start(human, apiBase);
 
@@ -1880,9 +1926,10 @@ test("with two interfaces at summary, the one whose message the round answers ge
 	advance(31 * MIN);
 	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
 	expect(api.sent.map(({ text, disable_notification }) => [text, disable_notification])).toEqual([
-		["[通知] 摘要：有一個問題等你。", undefined],
+		["[通知] 另有 1 項等你處理，接著逐項送出。", undefined],
 		["[問題] 晚餐吃什麼？", true],
 	]);
+	expect(faux.state.callCount).toBe(2);
 	expect(questionOf(api.sent[1])).toMatch(/^[0-9a-f]{16}$/);
 	// The terminal, which got the question at once, is shown neither the summary nor the question again.
 	const after = seen.filter((event) => event.type === "notice" && event.kind !== "forwarded").slice(-2);

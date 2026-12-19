@@ -362,7 +362,9 @@ test("under the summary policy the report is held, then comes again with its off
 	core.advance(31 * MIN);
 	await vi.waitFor(() => expect(core.notices()).toHaveLength(3));
 	const [, summarized, again] = core.notices();
-	expect(summarized).toMatchObject({ kind: "report", content: expect.stringContaining("摘要") });
+	// The report comes again with its offer, so no model restates it: the summary is the line counting it alone.
+	expect(summarized).toMatchObject({ kind: "report", content: "另有 1 項等你處理，接著逐項送出。" });
+	expect(core.faux.state.callCount).toBe(0);
 	expect(again).toMatchObject({
 		kind: "report",
 		content: `agent ${NAME}（卡片 ${NAME}）這一輪結束了：\n${DONE}`,
@@ -388,4 +390,48 @@ test("under the summary policy an offer taken before the summary does not come a
 	expect(core.notices().filter((event) => event.choices !== undefined)).toEqual([
 		expect.objectContaining({ content: expect.stringContaining("這一輪結束了") }),
 	]);
+});
+
+test("under the summary policy a report kept from the summary's model comes again without its offer once that is taken during the call", async () => {
+	const core = await soma({ summary: true });
+	let offer: ReopenChoices | undefined;
+	let summarized = "";
+	core.faux.setResponses([
+		async (request: { messages: { role: string; content: unknown }[] }) => {
+			summarized = JSON.stringify(request.messages.at(-1)?.content);
+			// Taken on another interface while the summary is written.
+			if (offer !== undefined) await core.press(offer, WEB);
+			return fauxAssistantMessage("摘要：card b 完成了。");
+		},
+		fauxAssistantMessage("不該有第二輪"),
+	]);
+	offer = await givenBack(core);
+	await core.human.notify("card b 完成", "report", "outcome");
+	await vi.waitFor(async () => expect(await core.held()).toHaveLength(2));
+	const before = core.notices().length;
+
+	core.advance(31 * MIN);
+	const isSummary = (event: NoticeEvent) => event.content.startsWith("摘要：");
+	await vi.waitFor(() => expect(core.notices().some(isSummary)).toBe(true));
+	await new Promise((resolve) => setTimeout(resolve, 50));
+	expect(summarized).toContain("card b 完成");
+	expect(summarized).not.toContain("這一輪結束了");
+	expect(core.agents.reopened).toEqual([NAME]);
+	// Past the reopening's own notice, held for the next summary.
+	const [summary, again, ...rest] = core
+		.notices()
+		.slice(before)
+		.filter((event) => event.delivery?.[TELEGRAM] !== "log");
+	expect(summary).toMatchObject({
+		kind: "report",
+		content: "摘要：card b 完成了。\n\n另有 1 項等你處理，接著逐項送出。",
+	});
+	expect(again).toEqual({
+		type: "notice",
+		kind: "report",
+		class: "outcome",
+		content: `agent ${NAME}（卡片 ${NAME}）這一輪結束了：\n${DONE}`,
+		delivery: { [TELEGRAM]: "quiet" },
+	});
+	expect(rest).toEqual([]);
 });

@@ -338,7 +338,7 @@ describe("summary", () => {
 				type: "notice",
 				kind: "report",
 				class: "action",
-				content: "摘要：三件事和一個問題。",
+				content: "摘要：三件事和一個問題。\n\n另有 1 項等你處理，接著逐項送出。",
 				delivery: { [TELEGRAM]: "ring", [TERMINAL]: "log" },
 			},
 			{
@@ -351,12 +351,13 @@ describe("summary", () => {
 			},
 		]);
 		expect(await held()).toEqual([]);
+		// The question comes after the summary with its buttons, so the summary's model is not given it.
 		const prompt = prompts.find((each) => each.startsWith("[summary]")) ?? "";
-		expect(prompt.indexOf("要讓 a 執行嗎？")).toBeLessThan(prompt.indexOf("card b 完成"));
+		expect(prompt).not.toContain("要讓 a 執行嗎？");
 		for (const content of ["card b 完成", "card c 失敗", "記下了"]) expect(prompt).toContain(content);
 	});
 
-	test("a question soma asked is left out of the summary once pressed, and not offered again if pressed meanwhile", async () => {
+	test("a question soma asked is left out of the summary, and not offered again nor counted if pressed meanwhile", async () => {
 		const options = [
 			{ id: "1", label: "好" },
 			{ id: "2", label: "不用" },
@@ -390,9 +391,11 @@ describe("summary", () => {
 		const summary = prompts.find((each) => each.startsWith("[summary]")) ?? "";
 		expect([summary.includes("問 q1"), summary.includes("問 q2"), summary.includes("問 q3")]).toEqual([
 			false,
-			true,
-			true,
+			false,
+			false,
 		]);
+		expect(summary).toContain("card b 完成");
+		expect(notices(seen)[before]?.content).toBe("摘要：三件事和一個問題。\n\n另有 1 項等你處理，接著逐項送出。");
 		expect(notices(seen)[before + 1]).toEqual({
 			type: "notice",
 			kind: "question",
@@ -514,6 +517,88 @@ describe("summary", () => {
 		expect(notices(seen)).toHaveLength(1);
 		expect(prompts.filter((each) => each.startsWith("[summary]"))).toEqual([]);
 		expect(await root.commit(async (tx) => (await tx.doc(Holds, root.id)).tried, context)).toBeUndefined();
+	});
+
+	test("a question held alone is not summarized: the summary is the line counting it, without its card line, which it carries itself", async () => {
+		const { root, open, advance, job, held, notices, prompts, settle } = await holdingPort();
+		await job(blocked);
+		const { seen } = await open();
+		const asked = "要讓 a 執行嗎？\n卡片：soma-a-card";
+		await root.submit({ type: "write", entry: noticeEntry("question", "action", asked, choices) }, context);
+		await vi.waitFor(async () => expect(await held()).toHaveLength(1));
+		const before = notices(seen).length;
+
+		advance(30 * MIN);
+		await vi.waitFor(() => expect(notices(seen)).toHaveLength(before + 2));
+		await settle();
+		expect(notices(seen).slice(before)).toEqual([
+			{
+				type: "notice",
+				kind: "report",
+				class: "action",
+				content: "另有 1 項等你處理，接著逐項送出。",
+				delivery: { [TELEGRAM]: "ring", [TERMINAL]: "log" },
+			},
+			{
+				type: "notice",
+				kind: "question",
+				class: "action",
+				content: asked,
+				choices,
+				delivery: { [TELEGRAM]: "quiet", [TERMINAL]: "log" },
+			},
+		]);
+		expect(prompts.filter((each) => each.startsWith("[summary]"))).toEqual([]);
+		expect(await held()).toEqual([]);
+	});
+
+	test("a pinned summary with nothing to tell nor send again sends no notice, and still ends its attempt", async () => {
+		const { root, open, advance, job, held, notices, settle } = await holdingPort();
+		await job(blocked);
+		const first = await open();
+		await root.submit({ type: "write", entry: noticeEntry("question", "action", "要讓 a 執行嗎？", choices) }, context);
+		await vi.waitFor(async () => expect(await held()).toHaveLength(1));
+		await first.human.close();
+		// Pinned with the question kept from the model, whose prompt then goes before the summary is sent.
+		await root.commit(async (tx) => {
+			const doc = await tx.doc(Holds, root.id);
+			const keys = doc.held.map((push) => push.key);
+			doc.begun = 1;
+			doc.round = { requestId: "summary:1", keys, kept: keys };
+		}, context);
+		await job({ state: "idle" });
+		advance(30 * MIN);
+
+		const { seen } = await open();
+		await vi.waitFor(async () => expect(await held()).toEqual([]));
+		await settle();
+		expect(notices(seen)).toEqual([]);
+		const doc = await root.commit(async (tx) => JSON.parse(JSON.stringify(await tx.doc(Holds, root.id))), context);
+		expect(doc.round).toBeUndefined();
+		expect(doc.tried).toBe(130 * MIN);
+		expect(doc.rang).toBeUndefined();
+		expect(doc.said).toBeUndefined();
+	});
+
+	test("a summary pinned before what is sent again was kept from its model keeps it from the model when called again", async () => {
+		const port = await holdingPort();
+		const { root, open, advance, prompts } = port;
+		const first = await heldFour(port);
+		await first.human.close();
+		// As a release before 2026-12-20 pinned it: no `kept`.
+		await root.commit(async (tx) => {
+			const doc = await tx.doc(Holds, root.id);
+			doc.begun = 1;
+			doc.round = { requestId: "summary:1", keys: doc.held.map((push) => push.key) };
+		}, context);
+		advance(30 * MIN);
+
+		const { seen } = await open();
+		await vi.waitFor(() => expect(summariesOf(seen)).toHaveLength(1));
+		expect(summariesOf(seen)[0]?.content).toBe("摘要：三件事和一個問題。\n\n另有 1 項等你處理，接著逐項送出。");
+		const prompt = prompts.find((each) => each.startsWith("[summary]")) ?? "";
+		expect(prompt).not.toContain("要讓 a 執行嗎？");
+		expect(prompt).toContain("card b 完成");
 	});
 
 	test("a question whose prompt is gone is not the oldest held push: a report held after it waits its own idle time and is summarized alone", async () => {

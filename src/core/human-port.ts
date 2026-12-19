@@ -163,7 +163,7 @@ export interface PushOptions {
 	readonly summaryIdleMs?: number;
 	/** The Harness's own storage, read at start for a pushed round a crash left unheld. */
 	readonly storage?: Pick<Storage, "scanSubmissions">;
-	/** The model that writes the summaries; without one, what is held stays held. */
+	/** The model that writes the summaries; without one, what a summary would give it stays held. */
 	readonly summarizer?: Summarizer;
 	/** How long a summary's model call may take; 120 s by default. */
 	readonly summaryMs?: number;

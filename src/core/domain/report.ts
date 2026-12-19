@@ -160,11 +160,7 @@ export function summaryInput(held: readonly SummaryItem[]): { user: string; cove
 		(questions.length > 0 ? `等人回答的問題：\n${list(questions)}\n` : "") +
 		(rest.length > 0 ? `其他：\n${list(rest)}\n` : "") +
 		(dropped > 0 ? `（另有 ${dropped} 則訊息超過這份摘要的長度上限，沒有列出，留到下一份摘要。）\n` : "") +
-		"\n寫一份給人看的摘要，分成兩段，沒有內容的段落就不寫：\n" +
-		"要你決定：\n" +
-		"- 每個問題寫一行，寫出是誰在問、要人決定什麼。\n" +
-		"僅供參考：\n" +
-		"- 每件事寫一行，寫出結果和要人注意的事。\n" +
+		"\n寫一份給人看的摘要：每件事寫一行，寫出結果和要人注意的事。\n" +
 		"每句只講一件事，句子要短。不要貼表格、整段文件或其他長篇內容。只寫上面列出的訊息，不要加入其他事。";
 	return { user, covered: listed.map(({ push }) => push.key) };
 }

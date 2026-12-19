@@ -244,7 +244,7 @@ export interface SummaryOptions {
 	readonly presence: () => Presence;
 	/** How long the human types nowhere before what is held is summarized. */
 	readonly idleMs: number;
-	/** Without one every attempt fails, and what is held stays held. */
+	/** Without one every attempt that needs a call fails, and what it covers stays held. */
 	readonly summarizer?: Summarizer;
 	readonly summaryMs?: number;
 	readonly log?: (message: string) => void;

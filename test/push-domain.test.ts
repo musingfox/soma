@@ -241,11 +241,14 @@ test("the summary's input lists the questions first, each push with its class", 
 	expect(prompt).toContain("只寫上面列出的訊息");
 });
 
-test("the summary keeps what waits on the human apart from what is only told, and says nothing of pushes sent after it", () => {
-	const prompt = prompted([{ kind: "question", class: "action", content: "要讓 b 執行嗎？\n1. 是\n2. 否" }]);
+test("the summary tells each listed push in a line, with no section for questions, and says nothing of pushes sent after it", () => {
+	const prompt = prompted([{ kind: "report", class: "outcome", content: "card a 完成" }]);
 	const instruction = prompt.slice(prompt.lastIndexOf("寫一份給人看的摘要"));
-	expect(instruction.indexOf("要你決定：")).toBeLessThan(instruction.indexOf("僅供參考："));
-	// What is sent again after the summary is kept from its model, so its prompt no longer speaks of it.
+	expect(instruction).toContain("每件事寫一行，寫出結果和要人注意的事");
+	// What waits on the human comes after the summary with its buttons and is kept from its model, so its prompt neither
+	// asks for a section of questions nor speaks of them.
+	expect(instruction).not.toContain("要你決定");
+	expect(instruction).not.toContain("僅供參考");
 	expect(instruction).not.toContain("再送一次");
 	expect(instruction).toContain("不要貼表格");
 });

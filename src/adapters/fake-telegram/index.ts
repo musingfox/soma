@@ -177,7 +177,8 @@ const badButtonData = (markup: InlineKeyboard | undefined) =>
  * client runs over real HTTP without a bot. A message from the human may reply to one sent (`deliver`'s `replyTo`), and a
  * message sent as a reply records its `reply_parameters` (`reply_to`). A draft's stop button is pressed with `stopGeneration`; getUpdates delivers
  * only the update types its `allowed_updates` names. An update stays queued until a getUpdates offset above its id
- * confirms it, as Telegram does; `redeliver` puts one back, as Telegram does when a confirmation was lost.
+ * confirms it, as Telegram does; `redeliver` puts one back, as Telegram does when a confirmation was lost. A network
+ * failure is a call cut before it is handled (`dropping`) or after (`cutting`), or the whole API `unreachable`.
  */
 export class FakeBotApi {
 	readonly sent: SentMessage[] = [];
@@ -213,6 +214,11 @@ export class FakeBotApi {
 	/** Methods whose connection is cut without an answer, as a network failure looks to the client. */
 	readonly dropping = new Set<string>();
 	/**
+	 * Methods whose next calls, this many of them, are handled and then cut without an answer, as a connection reset after
+	 * Telegram took a message looks to the client: the message is sent all the same.
+	 */
+	readonly cutting = new Map<string, number>();
+	/**
 	 * Methods whose next calls are answered with a 429 and these `retry_after`s in seconds, one each, as flood control
 	 * answers: https://core.telegram.org/bots/api#responseparameters
 	 */
@@ -238,6 +244,7 @@ export class FakeBotApi {
 	#nextMessage = 1;
 	#wake = new Set<() => void>();
 	#server: Server | undefined;
+	#port: number | undefined;
 
 	constructor(token: string) {
 		this.#token = token;
@@ -249,7 +256,9 @@ export class FakeBotApi {
 			const chunks: Buffer[] = [];
 			for await (const chunk of request) chunks.push(chunk as Buffer);
 			const raw = Buffer.concat(chunks);
+			let cut = false;
 			const reply = (status: number, value: object) => {
+				if (cut) return void response.destroy();
 				response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(value));
 			};
 			const [, token, method] = /^\/bot([^/]+)\/(\w+)$/.exec(request.url ?? "") ?? [];
@@ -264,6 +273,12 @@ export class FakeBotApi {
 			>;
 			if (method !== undefined && method !== "getUpdates") this.methods.push(method);
 			if (method !== undefined && this.dropping.has(method)) return void response.destroy();
+			const cuts = method === undefined ? undefined : this.cutting.get(method);
+			if (method !== undefined && cuts !== undefined) {
+				if (cuts <= 1) this.cutting.delete(method);
+				else this.cutting.set(method, cuts - 1);
+				cut = true;
+			}
 			if (method !== undefined && this.stalling.has(method)) {
 				const closed = await new Promise<boolean>((resolve) => {
 					this.#held.push(() => resolve(false));
@@ -417,7 +432,26 @@ export class FakeBotApi {
 		});
 		this.#server = server;
 		await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-		return `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+		this.#port = (server.address() as AddressInfo).port;
+		return `http://127.0.0.1:${this.#port}`;
+	}
+
+	/**
+	 * Stops listening and cuts every open connection, so a call fails before it is made, as an unreachable Bot API looks
+	 * to the client; `reachable` listens again on the same port.
+	 */
+	async unreachable(): Promise<void> {
+		const server = this.#server;
+		if (server === undefined) return;
+		const closed = new Promise((resolve) => server.close(resolve));
+		server.closeAllConnections();
+		await closed;
+	}
+
+	async reachable(): Promise<void> {
+		const server = this.#server;
+		if (server === undefined || server.listening) return;
+		await new Promise<void>((resolve) => server.listen(this.#port, "127.0.0.1", resolve));
 	}
 
 	/** Queue a text message from `chatId` as a new update; with `replyTo`, a reply to that message. */
@@ -494,7 +528,7 @@ export class FakeBotApi {
 		this.release();
 		for (const wake of this.#wake) wake();
 		this.#server?.closeAllConnections();
-		await new Promise((resolve) => this.#server?.close(resolve));
+		if (this.#server?.listening) await new Promise((resolve) => this.#server?.close(resolve));
 	}
 
 	async #updates(params: Record<string, unknown>): Promise<(FakeUpdate | RawUpdate)[]> {

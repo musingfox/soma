@@ -851,6 +851,35 @@ test("an answer that is not the Bot API's, such as a proxy's error page, counts 
 	expect(resent(onError)[0]?.[0].message).toContain("is not JSON");
 });
 
+test("a 5xx answer from Telegram's gateway counts as none: the message goes again, as it was, and is not refused", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	const { records, onError } = await recording(human, apiBase);
+	api.answering.set("sendRichMessage", [{ ok: false, error_code: 502, description: "Bad Gateway" }]);
+	api.answering.set("sendMessage", [{ ok: false, error_code: 504, description: "Gateway Timeout" }]);
+
+	human.emit({ type: "answer", requestId: "telegram:1", content: "**one**" });
+	human.emit({ type: "answer", requestId: "telegram:2", content: WIDE });
+
+	await vi.waitFor(async () => expect((await records()).map(({ state }) => state)).toEqual(["delivered", "delivered"]));
+	expect(api.sent.map(({ rich, text }) => [rich ?? false, text === "**one**" ? text : text.length])).toEqual([
+		[true, "**one**"],
+		[false, 4096],
+		[false, 4096],
+		[false, 2731],
+	]);
+	expect(
+		api.sent
+			.map(({ text }) => text)
+			.slice(1)
+			.join(""),
+	).toBe(WIDE);
+	expect(onError.mock.calls.map(([error]) => error.message)).toEqual([
+		"sendRichMessage goes again until Telegram answers: sendRichMessage: Bad Gateway",
+		"sendMessage goes again until Telegram answers: sendMessage: Gateway Timeout",
+	]);
+});
+
 test("a stop while a message goes again leaves it and every message behind it to the next start, which sends them as they were", async () => {
 	const human = new FakeHumanPort();
 	const { api, apiBase } = await bot();

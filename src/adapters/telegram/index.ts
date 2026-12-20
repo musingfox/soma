@@ -219,6 +219,7 @@ const ResponseSchema = z.discriminatedUnion("ok", [
 	z
 		.object({
 			ok: z.literal(false),
+			error_code: z.number().optional(),
 			description: z.string().optional(),
 			parameters: z.object({ retry_after: z.number().optional() }).passthrough().optional(),
 		})
@@ -266,15 +267,25 @@ export function messageParts(text: string): string[] {
 
 /**
  * A call the Bot API answered with `ok: false`, as opposed to one that never got an answer. `retryAfter`: flood
- * control's seconds to wait before the next call: https://core.telegram.org/bots/api#responseparameters
+ * control's seconds to wait before the next call: https://core.telegram.org/bots/api#responseparameters. `code`: the
+ * answer's `error_code`, or its HTTP status when it names none.
  */
 class Refused extends Error {
 	readonly retryAfter: number | undefined;
-	constructor(message: string, retryAfter?: number) {
+	readonly code: number;
+	constructor(message: string, code: number, retryAfter?: number) {
 		super(message);
+		this.code = code;
 		this.retryAfter = retryAfter;
 	}
 }
+
+/**
+ * Whether a send that failed with `error` was refused by Telegram itself. Telegram answers its own gateway failures as
+ * `ok: false` with a 5xx `error_code` (502 Bad Gateway, 504 Gateway Timeout, seen in prod about once a day): those say
+ * nothing of the message, so a text message goes again as after no answer.
+ */
+const refusal = (error: unknown): error is Refused => error instanceof Refused && error.code < 500;
 
 const REFUSALS: Record<Extract<HumanAnswerOutcome, { sent: false }>["refusal"], string> = {
 	not_blocked: "agent 已經不在等回答",
@@ -512,7 +523,11 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			throw new Error(`${method}: the response (${response.status}) has an unexpected shape: ${wrong(checked.error)}`);
 		const parsed = checked.data;
 		if (!parsed.ok)
-			throw new Refused(`${method}: ${parsed.description ?? response.status}`, parsed.parameters?.retry_after);
+			throw new Refused(
+				`${method}: ${parsed.description ?? response.status}`,
+				parsed.error_code ?? response.status,
+				parsed.parameters?.retry_after,
+			);
 		return parsed.result;
 	};
 
@@ -573,8 +588,9 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		}
 	};
 	/**
-	 * A text message's call that gets no answer, or an answer that is not the Bot API's (a proxy's error page), goes again
-	 * until Telegram answers: the request may have reached Telegram, so the message may show twice. Each wait doubles
+	 * A text message's call that gets no answer, an answer that is not the Bot API's (a proxy's error page), or a 5xx
+	 * answer from Telegram's own gateway, goes again until Telegram answers: the request may have reached Telegram, so the
+	 * message may show twice. Each wait doubles
 	 * from `resendMs` up to RESEND_MAX_MS. The first failure of the call is reported, the later ones of the same outage
 	 * are not, and `unsure` runs then, once. A refusal throws as from `patiently`, and so does a failure once `signal`
 	 * aborts, leaving the message to the next start.
@@ -585,7 +601,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			try {
 				return await patiently(method, body);
 			} catch (error) {
-				if (error instanceof Refused || signal.aborted) throw error;
+				if (refusal(error) || signal.aborted) throw error;
 				if (tries === 1) {
 					const message = error instanceof Error ? error.message : String(error);
 					onError(new Error(`${method} goes again until Telegram answers: ${message}`, { cause: error }));

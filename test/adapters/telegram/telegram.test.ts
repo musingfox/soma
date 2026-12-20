@@ -36,6 +36,8 @@ const CHAT = 42;
 const TELEGRAM = "chat.telegram";
 const TERMINAL = "chat.terminal";
 const MIN = 60_000;
+// The first wait before a message that got no answer goes again, short so a test sees several tries.
+const RESEND = 20;
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
 	for (const close of cleanup.splice(0).reverse()) await close();
@@ -57,6 +59,7 @@ function start(human: HumanPort, apiBase: string, onError = vi.fn(), extra: Part
 		apiBase,
 		signal: controller.signal,
 		onError,
+		resendMs: RESEND,
 		...extra,
 	});
 	const stop = () => {
@@ -457,6 +460,7 @@ async function recording(
 		signal: controller.signal,
 		onError,
 		outbox: outbox?.(real) ?? real,
+		resendMs: RESEND,
 	});
 	const stop = () => {
 		controller.abort();
@@ -466,7 +470,7 @@ async function recording(
 	return { root, real, records, stop, onError };
 }
 
-test("a reply in parts is recorded before its first part and turns delivered only with its last receipt; one message records nothing", async () => {
+test("every message is recorded before its first try, in order, and turns delivered only with its last receipt", async () => {
 	const human = new FakeHumanPort();
 	const { api, apiBase } = await bot();
 	const calls: string[] = [];
@@ -485,16 +489,26 @@ test("a reply in parts is recorded before its first part and turns delivered onl
 	human.emit({ type: "answer", requestId: "telegram:1", content: "好".repeat(10923) });
 	human.emit({ type: "answer", requestId: "telegram:2", content: "short" });
 
-	await vi.waitFor(() => expect(api.sent).toHaveLength(4));
-	expect(calls).toEqual(["open 3 after 0 sent", "accepted 0 sending", "accepted 1 sending", "accepted 2 delivered"]);
-	expect(await records()).toEqual([
-		expect.objectContaining({
-			state: "delivered",
-			receipts: api.receipts.slice(0, 3).map(({ message_id }) => message_id),
-			uncertain: [],
-		}),
+	await vi.waitFor(async () => expect((await records()).map(({ state }) => state)).toEqual(["delivered", "delivered"]));
+	expect(calls).toEqual([
+		"open 3 after 0 sent",
+		"open 1 after 0 sent",
+		"accepted 0 sending",
+		"accepted 1 sending",
+		"accepted 2 delivered",
+		"accepted 0 delivered",
 	]);
-	expect((await records())[0]?.parts).toBeUndefined();
+	expect(api.sent.map(({ rich, text }) => [rich ?? false, text.length])).toEqual([
+		[false, 4096],
+		[false, 4096],
+		[false, 2731],
+		[true, "short".length],
+	]);
+	expect(await records()).toEqual([
+		expect.objectContaining({ receipts: api.receipts.slice(0, 3).map(({ message_id }) => message_id), uncertain: [] }),
+		expect.objectContaining({ receipts: [api.receipts[3]?.message_id], uncertain: [] }),
+	]);
+	expect((await records()).every(({ parts }) => parts === undefined)).toBe(true);
 });
 
 test("a record left sending goes on from its first part without a receipt, marked uncertain, before anything else", async () => {
@@ -581,6 +595,7 @@ test("a part Telegram accepts with no message in its answer is recorded with rec
 				state: "delivered",
 				receipts: [0, ...api.receipts.slice(0, 2).map(({ message_id }) => message_id)],
 			}),
+			expect.objectContaining({ state: "delivered", receipts: [api.receipts[2]?.message_id] }),
 		]),
 	);
 	expect(onError).not.toHaveBeenCalled();
@@ -631,19 +646,30 @@ test("a receipt that cannot be written stops the message's parts; the next start
 	expect(first.onError).toHaveBeenCalledWith(new Error("disk full"));
 	expect(await first.records()).toEqual([
 		expect.objectContaining({ state: "sending", receipts: [null, null, null], uncertain: [] }),
+		expect.objectContaining({ state: "sending", receipts: [null], uncertain: [] }),
 	]);
 	await first.stop();
 
 	const second = await recording(new FakeHumanPort(), apiBase, undefined, first.root);
-	await vi.waitFor(async () => expect((await second.records())[0]?.state).toBe("delivered"));
-	const parts = api.sent.filter(({ text }) => text !== "after");
-	expect(parts.map(({ text }) => text.length)).toEqual([4096, 4096, 4096, 2731]);
-	expect(parts[1]?.text).toBe(parts[0]?.text);
+	await vi.waitFor(async () =>
+		expect((await second.records()).map(({ state }) => state)).toEqual(["delivered", "delivered"]),
+	);
+	// The message whose receipt was not written goes again too: it shows twice, as that one part does.
+	expect(api.sent.map(({ text }) => (text === "after" ? text : text.length))).toEqual([
+		4096,
+		"after",
+		4096,
+		4096,
+		2731,
+		"after",
+	]);
+	expect(api.sent[2]?.text).toBe(api.sent[0]?.text);
 	expect(await second.records()).toEqual([
 		expect.objectContaining({
-			receipts: api.receipts.slice(2).map(({ message_id }) => message_id),
+			receipts: api.receipts.slice(2, 5).map(({ message_id }) => message_id),
 			uncertain: [0],
 		}),
+		expect.objectContaining({ receipts: [api.receipts[5]?.message_id], uncertain: [0] }),
 	]);
 });
 
@@ -700,9 +726,12 @@ test("a record whose resend cannot be written sends nothing of it, and what foll
 
 	await vi.waitFor(() => expect(api.sent.map(({ text }) => text)).toEqual(["[通知] after"]));
 	expect(onError).toHaveBeenCalledWith(new Error("disk full"));
-	expect(await records()).toEqual([
-		expect.objectContaining({ state: "sending", receipts: [null, null], uncertain: [] }),
-	]);
+	await vi.waitFor(async () =>
+		expect(await records()).toEqual([
+			expect.objectContaining({ state: "sending", receipts: [null, null], uncertain: [] }),
+			expect.objectContaining({ state: "delivered" }),
+		]),
+	);
 });
 
 test("a throw while resuming the records left sending is reported, and what follows still goes", async () => {
@@ -717,6 +746,195 @@ test("a throw while resuming the records left sending is reported, and what foll
 	await vi.waitFor(() => expect(api.sent.map(({ text }) => text)).toEqual(["[通知] after"]));
 	expect(onError).toHaveBeenCalledWith(expect.any(TypeError));
 	expect(await real.pending()).toEqual([]);
+});
+
+/** The reports that a message call got no answer and goes again. */
+const resent = (onError: ReturnType<typeof vi.fn>) =>
+	onError.mock.calls.filter(([error]) => /goes again until Telegram answers/.test(String(error?.message)));
+
+test("a message that cannot reach Telegram goes again until it does, once, and the messages after it wait their turn", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	const { records, onError } = await recording(human, apiBase);
+	await api.unreachable();
+
+	human.emit({ type: "answer", requestId: "telegram:1", content: "**one**" });
+	human.emit({ type: "answer", requestId: "telegram:2", content: WIDE });
+	human.emit({ type: "answer", requestId: "telegram:3", content: "three" });
+	await vi.waitFor(() => expect(resent(onError)).toHaveLength(1));
+	await pause();
+	expect(api.methods).toEqual([]);
+	expect(resent(onError)).toHaveLength(1);
+	expect(resent(onError)[0]?.[0].message).toMatch(/^sendRichMessage goes again/);
+	await api.reachable();
+
+	await vi.waitFor(async () =>
+		expect((await records()).map(({ state }) => state)).toEqual(["delivered", "delivered", "delivered"]),
+	);
+	expect(
+		api.sent.map(({ rich, text }) => [rich ?? false, text === "three" || text === "**one**" ? text : text.length]),
+	).toEqual([
+		[true, "**one**"],
+		[false, 4096],
+		[false, 4096],
+		[false, 2731],
+		[true, "three"],
+	]);
+	expect(resent(onError)).toHaveLength(1);
+});
+
+test("an HTML part that cannot reach Telegram goes again until it does, once, and the parts after it follow", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	const { records, onError } = await recording(human, apiBase);
+	api.stalling.add("sendMessage");
+
+	human.emit({ type: "answer", requestId: "telegram:1", content: WIDE });
+	await vi.waitFor(() => expect(api.holding).toBe(1));
+	await api.unreachable();
+	api.stalling.delete("sendMessage");
+	await vi.waitFor(() => expect(resent(onError)).toHaveLength(1));
+	expect(resent(onError)[0]?.[0].message).toMatch(/^sendMessage goes again/);
+	await pause();
+	await api.reachable();
+
+	await vi.waitFor(async () => expect((await records())[0]?.state).toBe("delivered"));
+	expect(api.sent.map(({ text }) => text.length)).toEqual([4096, 4096, 2731]);
+	expect(api.sent.map(({ text }) => text).join("")).toBe(WIDE);
+	expect(await records()).toEqual([
+		expect.objectContaining({ receipts: api.receipts.map(({ message_id }) => message_id), uncertain: [0] }),
+	]);
+});
+
+test("a message whose connection is cut after Telegram took it goes again, and may show twice with nothing to mark it", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	const { records, onError } = await recording(human, apiBase);
+	api.cutting.set("sendRichMessage", 1);
+	api.cutting.set("sendMessage", 1);
+
+	human.emit({ type: "notice", kind: "question", class: "action", content: "**one**", choices });
+	human.emit({ type: "answer", requestId: "telegram:2", content: WIDE });
+
+	await vi.waitFor(async () => expect((await records()).map(({ state }) => state)).toEqual(["delivered", "delivered"]));
+	expect(api.sent.map(({ rich, text }) => [rich ?? false, text.length])).toEqual([
+		[true, "[問題] **one**".length],
+		[true, "[問題] **one**".length],
+		[false, 4096],
+		[false, 4096],
+		[false, 4096],
+		[false, 2731],
+	]);
+	expect(api.sent[1]).toEqual(api.sent[0]);
+	expect(api.sent[3]).toEqual(api.sent[2]);
+	expect(await records()).toEqual([
+		expect.objectContaining({ receipts: [api.receipts[1]?.message_id], uncertain: [0] }),
+		expect.objectContaining({ receipts: api.receipts.slice(3).map(({ message_id }) => message_id), uncertain: [0] }),
+	]);
+	expect(resent(onError)).toHaveLength(2);
+});
+
+test("an answer that is not the Bot API's, such as a proxy's error page, counts as none and the message goes again", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	const { onError } = start(human, apiBase);
+	api.answering.set("sendRichMessage", ["<html><body>502 Bad Gateway</body></html>", { result: "no ok" }]);
+
+	human.emit({ type: "answer", requestId: "telegram:1", content: "one" });
+	await vi.waitFor(() => expect(api.sent).toEqual([{ chat_id: CHAT, text: "one", rich: true }]));
+	expect(api.methods.filter((method) => method.startsWith("send"))).toEqual([
+		"sendRichMessage",
+		"sendRichMessage",
+		"sendRichMessage",
+	]);
+	expect(resent(onError)).toHaveLength(1);
+	expect(resent(onError)[0]?.[0].message).toContain("is not JSON");
+});
+
+test("a stop while a message goes again leaves it and every message behind it to the next start, which sends them as they were", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	const first = await recording(human, apiBase);
+	await api.unreachable();
+
+	human.emit({ type: "notice", kind: "question", class: "action", content: "**one**", choices });
+	human.emit({ type: "answer", requestId: "telegram:2", content: WIDE });
+	human.emit({ type: "notice", kind: "report", class: "outcome", content: "three" });
+	await vi.waitFor(() => expect(resent(first.onError)).toHaveLength(1));
+	await first.stop();
+	expect(await first.records()).toEqual([
+		expect.objectContaining({ state: "sending", count: 1, receipts: [null], uncertain: [0] }),
+		expect.objectContaining({ state: "sending", count: 3, receipts: [null, null, null], uncertain: [] }),
+		expect.objectContaining({ state: "sending", count: 1, receipts: [null], uncertain: [] }),
+	]);
+	await api.reachable();
+
+	const second = await recording(new FakeHumanPort(), apiBase, undefined, first.root);
+	await vi.waitFor(async () =>
+		expect((await second.records()).map(({ state }) => state)).toEqual(["delivered", "delivered", "delivered"]),
+	);
+	expect(
+		api.sent.map(({ rich, text, reply_markup }) => [rich ?? false, text.length, reply_markup !== undefined]),
+	).toEqual([
+		[true, "[問題] **one**".length, true],
+		[false, 4096, false],
+		[false, 4096, false],
+		[false, 2731, false],
+		[true, "[通知] three".length, false],
+	]);
+	expect(api.sent[0]?.text).toBe("[問題] **one**");
+	expect(second.onError).not.toHaveBeenCalled();
+});
+
+test("a message sent while the records left sending are still being read is recorded after them and sent once", async () => {
+	const { api, apiBase } = await bot();
+	const { root } = await core();
+	await openOutbox(root, TELEGRAM, context).open({ id: "left", parts: ["left"], extra: { rich: true } });
+	let read = () => {};
+	const reading = new Promise<void>((resolve) => {
+		read = resolve;
+	});
+	const human = new FakeHumanPort();
+	const { records } = await recording(
+		human,
+		apiBase,
+		(real) => ({
+			...real,
+			pending: async () => {
+				await reading;
+				return real.pending();
+			},
+		}),
+		root,
+	);
+
+	human.emit({ type: "notice", kind: "report", class: "outcome", content: "new" });
+	await pause();
+	read();
+	await vi.waitFor(async () => expect((await records()).map(({ state }) => state)).toEqual(["delivered", "delivered"]));
+	await pause();
+	expect(api.sent.map(({ text }) => text)).toEqual(["left", "[通知] new"]);
+});
+
+test("a rich message Telegram refuses turns its record to HTML parts, which a restart sends as such", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	api.failing.add("sendRichMessage");
+	api.dropping.add("sendMessage");
+	const first = await recording(human, apiBase);
+
+	human.emit({ type: "answer", requestId: "telegram:1", content: "**x**" });
+	await vi.waitFor(() => expect(resent(first.onError)).toHaveLength(1));
+	await first.stop();
+	expect(await first.records()).toEqual([
+		expect.objectContaining({ state: "sending", parts: ["<b>x</b>"], extra: {}, receipts: [null], uncertain: [0] }),
+	]);
+	api.failing.delete("sendRichMessage");
+	api.dropping.delete("sendMessage");
+
+	const second = await recording(new FakeHumanPort(), apiBase, undefined, first.root);
+	await vi.waitFor(async () => expect((await second.records())[0]?.state).toBe("delivered"));
+	expect(api.sent).toEqual([{ chat_id: CHAT, text: "<b>x</b>", parse_mode: "HTML" }]);
 });
 
 test("a failing Bot API is reported and polled again", async () => {
@@ -2354,17 +2572,23 @@ test("a text whose rich message Telegram refuses arrives as Telegram HTML, and t
 	);
 });
 
-test("a rich message that gets no answer is reported and not resent as HTML", async () => {
+test("a rich message that gets no answer is reported once and goes again as a rich message, never as HTML", async () => {
 	const human = new FakeHumanPort();
 	const { api, apiBase } = await bot();
 	const { onError } = start(human, apiBase);
 	api.dropping.add("sendRichMessage");
 
 	human.emit({ type: "answer", requestId: "telegram:1", content: "**x**" });
-	await vi.waitFor(() => expect(onError).toHaveBeenCalledOnce());
-	await new Promise((resolve) => setTimeout(resolve, 100));
-	expect(api.methods.filter((method) => method.startsWith("send"))).toEqual(["sendRichMessage"]);
-	expect(api.sent).toEqual([]);
+	const sends = () => api.methods.filter((method) => method.startsWith("send"));
+	await vi.waitFor(() => expect(sends().length).toBeGreaterThanOrEqual(3));
+	expect(new Set(sends())).toEqual(new Set(["sendRichMessage"]));
+	expect(onError).toHaveBeenCalledOnce();
+	expect(onError).toHaveBeenCalledWith(
+		expect.objectContaining({ message: expect.stringMatching(/^sendRichMessage goes again until Telegram answers: /) }),
+	);
+	api.dropping.delete("sendRichMessage");
+	await vi.waitFor(() => expect(api.sent).toEqual([{ chat_id: CHAT, text: "**x**", rich: true }]));
+	expect(onError).toHaveBeenCalledOnce();
 });
 
 test("notices, prompts with buttons and pushed failures go as rich messages too, and the buttons still go once answered", async () => {
@@ -3025,6 +3249,26 @@ test("an answer whose waits for flood control would pass a minute in all goes by
 	answer("telegram:2", "二");
 	await vi.waitFor(() => expect(api.sent.map(({ text }) => text)).toEqual(["一", "二"]));
 	expect(api.sent[1]).toEqual({ chat_id: CHAT, text: "二", parse_mode: "HTML" });
+});
+
+test("a message that gets no answer goes again after 1 s, waiting twice as long after each try, a minute at most", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	api.dropping.add("sendRichMessage");
+	const clock = manualClock();
+	streaming(human, apiBase, clock);
+	const tries = () => api.methods.filter((method) => method === "sendRichMessage").length;
+
+	human.emit({ type: "answer", requestId: "telegram:1", content: "one" });
+	await vi.waitFor(() => expect(tries()).toBe(1));
+	for (const [index, wait] of [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000].entries()) {
+		await settle();
+		clock.advance(wait - 1);
+		await settle();
+		expect(tries()).toBe(index + 1);
+		clock.advance(1);
+		await vi.waitFor(() => expect(tries()).toBe(index + 2));
+	}
 });
 
 test("a draft flood control asks to wait past a minute waits a minute, and the round's text drafts stop", async () => {

@@ -57,8 +57,8 @@ export interface TelegramOptions extends TelegramConfig {
 	/** The zone an outage's times are told in, the machine's by default. */
 	readonly timeZone?: string;
 	/**
-	 * Where a message sent in parts is recorded, so that the next start sends the parts a stop or a crash left unsent;
-	 * without one, they are lost with the process.
+	 * Where each text message is recorded before its first try, so that the next start sends what a stop or a crash left
+	 * unsent; without one, it is lost with the process.
 	 */
 	readonly outbox?: Outbox;
 	/**
@@ -81,6 +81,11 @@ export interface TelegramOptions extends TelegramConfig {
 	readonly writeSpeech?: SpeechWriter;
 	/** How long `writeSpeech` may take before the voice reads the notice instead; `SPEECH_MS` by default. */
 	readonly speechMs?: number;
+	/**
+	 * How long a text message whose call got no answer waits before it goes again, doubled after each try up to
+	 * `RESEND_MAX_MS`; `RESEND_MS` by default.
+	 */
+	readonly resendMs?: number;
 }
 
 /**
@@ -91,9 +96,11 @@ export const SPEECH_MS = 20_000;
 
 /**
  * What goes with a message's parts, kept in its delivery record so that a restart sends the rest the same way: `target`
- * is the item a reply to it answers, and `replyTo` the message from the chat it replies to.
+ * is the item a reply to it answers, and `replyTo` the message from the chat it replies to. With `rich`, the one part is
+ * markdown that goes as one rich message, and as HTML parts once Telegram refuses it.
  */
 type PartsExtra = {
+	readonly rich?: true;
 	readonly markup?: object;
 	readonly silent?: boolean;
 	readonly prompt?: Choices;
@@ -141,6 +148,11 @@ const DRAFT_REFUSALS = 3;
 // the round's text drafts, and a timer that long would overflow and fire at once.
 const SEND_RETRIES = 2;
 const FLOOD_WAIT_MS = 60_000;
+// A text message whose call gets no answer goes again until Telegram answers, the human's choice on 2026-12-21: never
+// lose a message, even at the cost of a rare duplicate. The waits double from this up to a minute, so a short outage
+// costs seconds and a long one a call a minute.
+const RESEND_MS = 1_000;
+const RESEND_MAX_MS = 60_000;
 // Decided by the human on 2026-11-24: a shorter outage tells nothing, on either channel.
 const OUTAGE_ALERT_MS = 10 * 60_000;
 
@@ -469,8 +481,9 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
  * `replied` event says how it went, while the polling goes on. A message Telegram delivers again keeps its requestId, so the core admits it, or sends a
  * reply on, once; the update offset only lives in memory. A round's draft offers a stop button; a press from that chat asks the
  * core to stop the round, which ends with only a 🫡 reaction. Polling that fails for `outageAlertMs` calls `alert` once,
- * and the poll that then succeeds tells the chat when Telegram was unreachable. A message sent in parts is recorded in
- * `outbox`, and the next start sends what a stop or a crash left unsent before anything else. With `voice`, each
+ * and the poll that then succeeds tells the chat when Telegram was unreachable. Each text message is recorded in
+ * `outbox` before its first try and goes again until Telegram answers, in order, so a network error never loses one
+ * though one may show twice; the next start sends what a stop or a crash left unsent before anything else. With `voice`, each
  * ringing notice is also sent as a voice message, on a queue of its own, speaking the script `writeSpeech` writes or
  * else the notice itself; a summary that is only its count line speaks of the notices it counts instead. Resolves when
  * `signal` aborts.
@@ -559,13 +572,38 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			}
 		}
 	};
+	/**
+	 * A text message's call that gets no answer, or an answer that is not the Bot API's (a proxy's error page), goes again
+	 * until Telegram answers: the request may have reached Telegram, so the message may show twice. Each wait doubles
+	 * from `resendMs` up to RESEND_MAX_MS. The first failure of the call is reported, the later ones of the same outage
+	 * are not, and `unsure` runs then, once. A refusal throws as from `patiently`, and so does a failure once `signal`
+	 * aborts, leaving the message to the next start.
+	 */
+	const persistently = async (method: string, body: object, unsure?: () => Promise<void>): Promise<unknown> => {
+		let wait = options.resendMs ?? RESEND_MS;
+		for (let tries = 1; ; tries++) {
+			try {
+				return await patiently(method, body);
+			} catch (error) {
+				if (error instanceof Refused || signal.aborted) throw error;
+				if (tries === 1) {
+					const message = error instanceof Error ? error.message : String(error);
+					onError(new Error(`${method} goes again until Telegram answers: ${message}`, { cause: error }));
+					await unsure?.();
+				}
+				await pause(wait);
+				if (signal.aborted) throw error;
+				wait = Math.min(wait * 2, RESEND_MAX_MS);
+			}
+		}
+	};
 	// A part Telegram refuses for its entities goes again as the text it shows, so formatting never loses a message.
-	const sendPart = async (html: string, extra: object): Promise<unknown> => {
+	const sendPart = async (html: string, extra: object, unsure?: () => Promise<void>): Promise<unknown> => {
 		try {
-			return await patiently("sendMessage", { chat_id: chatId, text: html, parse_mode: "HTML", ...extra });
+			return await persistently("sendMessage", { chat_id: chatId, text: html, parse_mode: "HTML", ...extra }, unsure);
 		} catch (error) {
 			if (!(error instanceof Error) || !ENTITY_REFUSAL.test(error.message)) throw error;
-			return patiently("sendMessage", { chat_id: chatId, text: htmlToPlain(html), ...extra });
+			return persistently("sendMessage", { chat_id: chatId, text: htmlToPlain(html), ...extra }, unsure);
 		}
 	};
 	// The id of the Message a send answered with. A result of any other shape names none, and is no failure: the call was
@@ -629,13 +667,17 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 				return false;
 			},
 		);
+	// A part of record `id` whose try got no answer may have arrived, and goes again marked uncertain.
+	const unsure = (id: string | undefined, index: number) => async () => {
+		if (outbox !== undefined && id !== undefined) await recorded(outbox.resend(id, index));
+	};
 	/**
-	 * Sends `parts` in order from part `from`. A message in more than one part has a delivery record (`id`), and each
-	 * part's receipt goes into it before the next part goes. A part that fails ends the record failed and the rest stays
-	 * unsent, as without a record; one that fails because soma is stopping leaves the record sending, for the next start.
-	 * A receipt that cannot be written stops the message there too, its record left sending: the next start sends that
-	 * part again and the rest after it, so no more than that one part shows twice. `earlier` holds the message ids of the
-	 * parts before `from`, so the item the message carries is recorded with every part.
+	 * Sends `parts` in order from part `from`, each going again until Telegram answers. A message with a delivery record
+	 * (`id`) has each part's receipt written into it before the next part goes. A part Telegram refuses ends the record
+	 * failed and the rest stays unsent, as without a record; one cut because soma is stopping leaves the record sending,
+	 * for the next start. A receipt that cannot be written stops the message there too, its record left sending: the next
+	 * start sends that part again and the rest after it, so no more than that one part shows twice. `earlier` holds the
+	 * message ids of the parts before `from`, so the item the message carries is recorded with every part.
 	 */
 	const sendParts = async (
 		parts: readonly string[],
@@ -651,11 +693,15 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			const last = final && markup !== undefined;
 			let sent: unknown;
 			try {
-				sent = await sendPart(parts[index] ?? "", {
-					...(last ? { reply_markup: markup } : {}),
-					...(silent ? { disable_notification: true } : {}),
-					...(index === 0 && replyTo !== undefined ? replying(replyTo) : {}),
-				});
+				sent = await sendPart(
+					parts[index] ?? "",
+					{
+						...(last ? { reply_markup: markup } : {}),
+						...(silent ? { disable_notification: true } : {}),
+						...(index === 0 && replyTo !== undefined ? replying(replyTo) : {}),
+					},
+					unsure(id, index),
+				);
 			} catch (error) {
 				if (signal.aborted) return;
 				onError(error);
@@ -677,12 +723,63 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 				return;
 		}
 	};
-	// One at a time, so a long answer's parts and the messages after it arrive in order, a wait for flood control included.
-	// First the rest of each message a stop or a crash left half sent, before anything this process sends; its first part
-	// without a receipt may have arrived already, and goes again marked uncertain. A throw is reported and the queue goes on.
+	/**
+	 * Sends a message from its record's shape, `id` its record when there is one: a rich message as one rich message,
+	 * which goes as HTML parts once Telegram refuses it, its record turned to those parts first; parts from part `from`.
+	 * A record that cannot be turned is left sending, so the next start tries the rich message again.
+	 */
+	const deliver = async (
+		parts: readonly string[],
+		extra: PartsExtra,
+		id?: string,
+		from = 0,
+		earlier: readonly number[] = [],
+	) => {
+		const { rich, ...plain } = extra;
+		if (rich !== true) return sendParts(parts, from, extra, id, earlier);
+		const { markup, silent = false, prompt, target, replyTo } = extra;
+		const markdown = parts[0] ?? EMPTY_ANSWER;
+		try {
+			const sent = await persistently(
+				"sendRichMessage",
+				{
+					chat_id: chatId,
+					rich_message: { markdown },
+					...(markup !== undefined ? { reply_markup: markup } : {}),
+					...(silent ? { disable_notification: true } : {}),
+					...(replyTo !== undefined ? replying(replyTo) : {}),
+				},
+				unsure(id, 0),
+			);
+			keep(prompt, sent);
+			const messageId = messageIdOf(sent);
+			if (messageId !== undefined) await remember(target, [messageId], markup && messageId);
+			if (outbox !== undefined && id !== undefined) await recorded(outbox.accepted(id, 0, messageId ?? 0));
+			return;
+		} catch (error) {
+			if (signal.aborted) return;
+			onError(error);
+			if (!(error instanceof Refused)) return;
+		}
+		const html = messageParts(markdown);
+		if (outbox !== undefined && id !== undefined && !(await recorded(outbox.replace(id, html, plain)))) return;
+		await sendParts(html, 0, plain, id);
+	};
+	// One at a time, so a long answer's parts and the messages after it arrive in order, a wait for flood control or for
+	// Telegram to answer included. First what a stop or a crash left unsent, before anything this process sends; its
+	// first part without a receipt may have arrived already, and goes again marked uncertain. A throw is reported and the
+	// queue goes on.
 	const reported = (error: unknown) => {
 		if (!signal.aborted) onError(error);
 	};
+	// The records still sending, read before this process records any message, so none of its own goes twice.
+	const left =
+		outbox === undefined
+			? Promise.resolve([])
+			: outbox.pending().catch((error: unknown) => {
+					onError(error);
+					return [];
+				});
 	let sending = (async () => {
 		// The item messages a stop left unsettled, settled once the core says their items no longer wait.
 		const unsettled = await (items?.unsettled() ?? Promise.resolve([])).catch((error: unknown) => {
@@ -691,18 +788,33 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		});
 		for (const { target, messageIds, buttons } of unsettled) await follow(target, messageIds, buttons);
 		if (outbox === undefined) return;
-		const records = await outbox.pending().catch((error: unknown) => {
-			onError(error);
-			return [];
-		});
-		for (const record of records) {
+		for (const record of await left) {
 			const from = record.receipts.indexOf(null);
 			if (signal.aborted || record.parts === undefined || from === -1) continue;
 			const earlier = record.receipts.slice(0, from).filter((receipt): receipt is number => (receipt ?? 0) > 0);
 			if (await recorded(outbox.resend(record.id, from)))
-				await sendParts(record.parts, from, (record.extra ?? {}) as PartsExtra, record.id, earlier);
+				await deliver(record.parts, (record.extra ?? {}) as PartsExtra, record.id, from, earlier);
 		}
 	})().catch(reported);
+	// Each message is recorded before its first try, in the order it was sent, so a stop or a crash at any point leaves it
+	// to the next start, a message still waiting behind another included. One that cannot be recorded is reported and goes
+	// without a record, lost if the process ends before Telegram takes it.
+	let opening: Promise<unknown> = left;
+	const record = (parts: readonly string[], extra: PartsExtra): Promise<string | undefined> => {
+		if (outbox === undefined) return Promise.resolve(undefined);
+		const id = randomUUID();
+		const opened = opening
+			.then(() => outbox.open({ id, parts, extra }))
+			.then(
+				() => id,
+				(error: unknown) => {
+					onError(error);
+					return undefined;
+				},
+			);
+		opening = opened;
+		return opened;
+	};
 	const send = (
 		text: string,
 		markup?: object,
@@ -713,50 +825,20 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			replyTo,
 		}: { silent?: boolean; prompt?: Choices; target?: ReplyTarget; replyTo?: number } = {},
 	) => {
-		sending = sending
-			.then(async () => {
-				// One rich message shows the markdown as written, tables and headings included. A text too long for one, or
-				// one Telegram refuses, goes as HTML parts, so formatting never loses a message; a refusal is still reported.
-				const markdown = text.trim() === "" ? EMPTY_ANSWER : text;
-				if (Buffer.byteLength(markdown) <= RICH_LIMIT) {
-					try {
-						const sent = await patiently("sendRichMessage", {
-							chat_id: chatId,
-							rich_message: { markdown },
-							...(markup !== undefined ? { reply_markup: markup } : {}),
-							...(silent ? { disable_notification: true } : {}),
-							...(replyTo !== undefined ? replying(replyTo) : {}),
-						});
-						keep(prompt, sent);
-						const messageId = messageIdOf(sent);
-						if (messageId !== undefined) await remember(target, [messageId], markup && messageId);
-						return;
-					} catch (error) {
-						if (!signal.aborted) onError(error);
-						if (!(error instanceof Refused)) return;
-					}
-				}
-				const parts = messageParts(text);
-				const extra: PartsExtra = {
-					...(markup !== undefined && { markup }),
-					...(silent && { silent }),
-					...(prompt !== undefined && { prompt }),
-					...(target !== undefined && { target }),
-					...(replyTo !== undefined && { replyTo }),
-				};
-				// Recorded before the first part goes. One that cannot be written is reported and the message goes
-				// without it, so a crash before its last part loses the rest, as before records.
-				let id: string | undefined;
-				if (outbox !== undefined && parts.length > 1) {
-					id = randomUUID();
-					await outbox.open({ id, parts, extra }).catch((error: unknown) => {
-						onError(error);
-						id = undefined;
-					});
-				}
-				await sendParts(parts, 0, extra, id);
-			})
-			.catch(reported);
+		const extra: PartsExtra = {
+			...(markup !== undefined && { markup }),
+			...(silent && { silent }),
+			...(prompt !== undefined && { prompt }),
+			...(target !== undefined && { target }),
+			...(replyTo !== undefined && { replyTo }),
+		};
+		// One rich message shows the markdown as written, tables and headings included. A text too long for one, or one
+		// Telegram refuses, goes as HTML parts, so formatting never loses a message; a refusal is still reported.
+		const markdown = text.trim() === "" ? EMPTY_ANSWER : text;
+		const [parts, shape]: [readonly string[], PartsExtra] =
+			Buffer.byteLength(markdown) <= RICH_LIMIT ? [[markdown], { rich: true, ...extra }] : [messageParts(text), extra];
+		const id = record(parts, shape);
+		sending = sending.then(async () => deliver(parts, shape, await id)).catch(reported);
 	};
 	// The voice messages of ringing notices, one at a time and in order, on a queue of their own: writing the script,
 	// rendering and a wait for flood control never hold a text back, and a voice may arrive after later texts. A script

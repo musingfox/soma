@@ -266,9 +266,10 @@ const dropServer = await serveDrop({
 
 const { telegram } = config;
 const stopTelegram = new AbortController();
-// The alert of a Telegram outage cannot go through Telegram, so it shows on this Mac, the machine soma runs on. A reply
-// sent in parts is recorded in the db, so a stop or a crash between two parts leaves the rest to the next start, and so
-// is each message carrying an item, so the human's reply to it reaches the item's agent after a restart too.
+// The alert of a Telegram outage cannot go through Telegram, so it shows on this Mac, the machine soma runs on. Each text
+// message is recorded in the db before its first try, so a stop or a crash before Telegram took all of it leaves the rest
+// to the next start, and so is each message carrying an item, so the human's reply to it reaches the item's agent after
+// a restart too.
 const telegramDone =
 	telegram &&
 	runTelegram({

@@ -1,7 +1,8 @@
 /**
- * A message a client sends as several parts, recorded in soma's db before its first part goes and after each part's
- * receipt, so that a process killed between two parts leaves the rest to the next start. At least once, never exactly
- * once: the part that was going when the process died may have arrived, and goes again marked `uncertain`.
+ * A message a client sends, in one part or several, recorded in soma's db before its first part goes and after each
+ * part's receipt, so that a process killed before the endpoint took all of it leaves the rest to the next start. At
+ * least once, never exactly once: the part that was going when the process died, or whose try got no answer, may have
+ * arrived, and goes again marked `uncertain`.
  */
 export interface DeliveryRecord {
 	readonly id: string;

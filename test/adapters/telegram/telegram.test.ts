@@ -14,7 +14,9 @@ import { afterEach, expect, test, vi } from "vitest";
 import { FakeAgentPort } from "../../../src/adapters/fake-agent/index.ts";
 import { FakeHumanPort } from "../../../src/adapters/fake-human/index.ts";
 import { FakeBotApi, type SentMessage } from "../../../src/adapters/fake-telegram/index.ts";
-import { runTelegram, splitMessage } from "../../../src/adapters/telegram/index.ts";
+import { runTelegram, splitMessage, type TelegramOptions } from "../../../src/adapters/telegram/index.ts";
+import { SPEECH_TOKENS, speechWriter } from "../../../src/adapters/telegram/voice.ts";
+import { directModel } from "../../../src/core/direct-model.ts";
 import { HUMAN_CHOSEN } from "../../../src/core/domain/dispatch.ts";
 import { PRESETS, type Preset } from "../../../src/core/domain/push.ts";
 import { askExtension } from "../../../src/core/extensions/ask/index.ts";
@@ -46,9 +48,17 @@ async function bot() {
 	return { api, apiBase };
 }
 
-function start(human: HumanPort, apiBase: string, onError = vi.fn()) {
+function start(human: HumanPort, apiBase: string, onError = vi.fn(), extra: Partial<TelegramOptions> = {}) {
 	const controller = new AbortController();
-	const running = runTelegram({ human, token: TOKEN, chatId: CHAT, apiBase, signal: controller.signal, onError });
+	const running = runTelegram({
+		human,
+		token: TOKEN,
+		chatId: CHAT,
+		apiBase,
+		signal: controller.signal,
+		onError,
+		...extra,
+	});
 	const stop = () => {
 		controller.abort();
 		return running;
@@ -1906,6 +1916,48 @@ test("at summary, a job's question held alone is not summarized: no model is cal
 	api.press(`ask/${question}/1`, CHAT);
 	await vi.waitFor(() => expect(api.calls.at(-1)?.params.reply_markup).toEqual(chosen("已選：A")));
 	expect(agents.prompts).toEqual([{ agent: "pick", text: "A" }]);
+	expect(faux.state.callCount).toBe(0);
+});
+
+test("with voice on, a summary that is only the line counting a job's question rings one voice, written from the question", async () => {
+	const { faux, human, turn, held, advance } = await jobCore({ summary: true });
+	faux.setResponses([fauxAssistantMessage("不該有任何一輪")]);
+	// The voice's script model, apart from the summary's.
+	const speech = fauxProvider();
+	const speechModels = createModels();
+	speechModels.setProvider(speech.provider);
+	const asked: string[] = [];
+	speech.setResponses([
+		(request: { messages: { role: string; content: unknown }[] }) => {
+			asked.push(JSON.stringify(request.messages.at(-1)?.content));
+			return fauxAssistantMessage("pick 在等你選 A 還是 B。");
+		},
+		fauxAssistantMessage("不該有第二個腳本"),
+	]);
+	const spoken: string[] = [];
+	const { api, apiBase } = await bot();
+	start(human, apiBase, vi.fn(), {
+		voice: true,
+		writeSpeech: speechWriter(directModel(speechModels, speech.getModel(), "faux", SPEECH_TOKENS)),
+		renderVoice: async (text) => {
+			spoken.push(text);
+			return new Uint8Array(7);
+		},
+	});
+
+	await turn(AB);
+	await vi.waitFor(async () => expect(await held()).toHaveLength(1));
+	advance(31 * MIN);
+	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
+	await vi.waitFor(() => expect(api.voices).toHaveLength(1));
+	await pause();
+	expect(api.sent.map(({ text }) => text)).toEqual(["[通知] 另有 1 項等你處理，接著逐項送出。", AB_NOTICE]);
+	expect(api.voices).toHaveLength(1);
+	expect(asked).toHaveLength(1);
+	expect(asked[0]).toContain("agent pick（卡片 pick）這一輪結束了");
+	expect(asked[0]).toContain("選 A 還是 B？");
+	expect(asked[0]).not.toContain("另有 1 項");
+	expect(spoken).toEqual(["pick 在等你選 A 還是 B。"]);
 	expect(faux.state.callCount).toBe(0);
 });
 

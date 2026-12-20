@@ -2,7 +2,13 @@ import { afterEach, describe, expect, test, vi } from "vitest";
 import { FakeHumanPort } from "../../../src/adapters/fake-human/index.ts";
 import { FakeBotApi } from "../../../src/adapters/fake-telegram/index.ts";
 import { runTelegram, type TelegramOptions } from "../../../src/adapters/telegram/index.ts";
-import { SPEECH_LIMIT, speechPrompt, speechText, speechWriter } from "../../../src/adapters/telegram/voice.ts";
+import {
+	SPEECH_LIMIT,
+	type Spoken,
+	speechPrompt,
+	speechText,
+	speechWriter,
+} from "../../../src/adapters/telegram/voice.ts";
 import { screenBlock } from "../../../src/core/domain/report.ts";
 import type { Delivery } from "../../../src/ports/human.ts";
 
@@ -79,6 +85,13 @@ describe("what is spoken", () => {
 		expect(speechText(screenBlock("a screen"))).toBe("");
 		expect(speechText("   \n\n")).toBe("");
 		expect(speechText("---\n```\ncode\n```")).toBe("");
+	});
+
+	test("of the notices a summary counts, the lines of each in turn, fenced blocks left out, 300 characters in all", () => {
+		const screen = screenBlock("Allow Bash?\n❯ 1. Yes");
+		expect(speechText([`**a** 在等你批准\n\n${screen}`, "b 問你選 A 還是 B"])).toBe("a 在等你批准\nb 問你選 A 還是 B");
+		expect(speechText(["好".repeat(400), "第二項"])).toBe("好".repeat(SPEECH_LIMIT));
+		expect(speechText([screen, screen])).toBe("");
 	});
 
 	test("at most 300 characters, cut after a sentence when one is near and at 300 when none is", () => {
@@ -311,9 +324,74 @@ describe("the script a model writes for a voice", () => {
 		expect(complete).toHaveBeenCalledWith(speechPrompt("通知內容"), signal);
 	});
 
+	test("for the notices a summary counts, the prompt carries each without its fenced blocks, and asks a sentence each", () => {
+		const screen = screenBlock("Do you want to proceed?\n❯ 1. Yes");
+		const { system, user } = speechPrompt([`a 在等你批准\n\n${screen}`, "b 問你選 A 還是 B"]);
+		expect(system).toMatch(/one short sentence for each notice/);
+		expect(system).toMatch(/who is waiting on the human/);
+		expect(system).toMatch(/Never say an id, a hash/);
+		expect(user).toBe("The notices:\n<<<\na 在等你批准\n>>>\n<<<\nb 問你選 A 還是 B\n>>>");
+		// One notice is asked for as it always was.
+		expect(speechPrompt("a 在等你批准").system).not.toMatch(/for each notice/);
+	});
+
+	test("a long first notice leaves the second its share, and a short one leaves the rest of its share to the long", () => {
+		const second = "第二項在等你";
+		const { user } = speechPrompt(["長".repeat(5_000), second]);
+		expect(user).toContain(`<<<\n${second}\n>>>`);
+		expect(user).toContain(`${"長".repeat(4_000 - second.length)}…`);
+		expect(user).not.toContain("長".repeat(4_000 - second.length + 1));
+		const both = speechPrompt(["甲".repeat(5_000), "乙".repeat(5_000)]).user;
+		expect(both).toContain(`<<<\n${"甲".repeat(2_000)}…\n>>>\n<<<\n${"乙".repeat(2_000)}…\n>>>`);
+	});
+
+	test("for a summary that is only its count line, is written from what it counts, as one voice; a quiet one has none", async () => {
+		const { spoken, render } = renderer();
+		const writeSpeech = vi.fn(async (_spoken: Spoken, _signal: AbortSignal) => "a 和 b 在等你。");
+		const { human, api, onError } = await run({ renderVoice: render, writeSpeech });
+		const counted = ["a 在等你批准", "b 問你選 A 還是 B"];
+
+		human.emit({ ...notice("另有 2 項等你處理，接著逐項送出。", { [TELEGRAM]: "quiet" }), again: counted });
+		human.emit({ ...notice("另有 2 項等你處理，接著逐項送出。"), again: counted });
+		for (const content of counted)
+			human.emit({ type: "notice", kind: "question", class: "action", content, delivery: { [TELEGRAM]: "quiet" } });
+
+		await vi.waitFor(() => expect(api.sent).toHaveLength(4));
+		await vi.waitFor(() => expect(api.voices).toHaveLength(1));
+		await new Promise((resolve) => setTimeout(resolve, 100));
+		expect(api.voices).toHaveLength(1);
+		expect(writeSpeech.mock.calls.map(([each]) => each)).toEqual([counted]);
+		expect(spoken).toEqual(["a 和 b 在等你。"]);
+		expect(api.sent[1]?.text).toBe("[通知] 另有 2 項等你處理，接著逐項送出。");
+		expect(onError).not.toHaveBeenCalled();
+	});
+
+	const unwritten: [string, Partial<TelegramOptions>][] = [
+		["no writer", {}],
+		["a writer that throws", { writeSpeech: async () => Promise.reject(new Error("model down")) }],
+		["a writer that returns nothing", { writeSpeech: async () => " " }],
+		["a writer too slow", { writeSpeech: () => new Promise<string>(() => {}), speechMs: 50 }],
+	];
+	test.each(unwritten)(
+		"with %s, a summary that is only its count line reads what it counts, not the line",
+		async (_how, extra) => {
+			const { spoken, render } = renderer();
+			const { human, api } = await run({ renderVoice: render, ...extra });
+			const screen = screenBlock("Allow Bash?\n❯ 1. Yes");
+
+			human.emit({
+				...notice("另有 2 項等你處理，接著逐項送出。"),
+				again: [`**a** 在等你批准\n\n${screen}`, "b 問你選 A 還是 B"],
+			});
+
+			await vi.waitFor(() => expect(api.voices).toHaveLength(1));
+			expect(spoken).toEqual(["a 在等你批准\nb 問你選 A 還是 B"]);
+		},
+	);
+
 	test("is what the voice speaks, as speechText makes it, and the text is the notice", async () => {
 		const { spoken, render } = renderer();
-		const writeSpeech = vi.fn(async (_content: string, _signal: AbortSignal) => "**cyris** 在等你批准，我建議批准。");
+		const writeSpeech = vi.fn(async (_spoken: Spoken, _signal: AbortSignal) => "**cyris** 在等你批准，我建議批准。");
 		const { human, api, onError } = await run({ renderVoice: render, writeSpeech });
 		const screen = screenBlock("Allow Bash?\n❯ 1. Yes");
 
@@ -352,7 +430,7 @@ describe("the script a model writes for a voice", () => {
 		const { spoken, render } = renderer();
 		const given: AbortSignal[] = [];
 		// It heeds no signal, so only the adapter's own bound ends the wait.
-		const writeSpeech = vi.fn((_content: string, signal: AbortSignal) => {
+		const writeSpeech = vi.fn((_spoken: Spoken, signal: AbortSignal) => {
 			given.push(signal);
 			return new Promise<string>(() => {});
 		});
@@ -370,7 +448,7 @@ describe("the script a model writes for a voice", () => {
 	test("a stop while it is written aborts the writer's signal, sends no voice and reports nothing", async () => {
 		const { render } = renderer();
 		const given: AbortSignal[] = [];
-		const writeSpeech = vi.fn((_content: string, signal: AbortSignal) => {
+		const writeSpeech = vi.fn((_spoken: Spoken, signal: AbortSignal) => {
 			given.push(signal);
 			return new Promise<string>(() => {});
 		});
@@ -393,7 +471,7 @@ describe("the script a model writes for a voice", () => {
 
 	test("is not asked for a notice with nothing to speak, nor with voice off", async () => {
 		const { spoken, render } = renderer();
-		const writeSpeech = vi.fn(async (_content: string, _signal: AbortSignal) => "會說的話");
+		const writeSpeech = vi.fn(async (_spoken: Spoken, _signal: AbortSignal) => "會說的話");
 		const { human, api } = await run({ renderVoice: render, writeSpeech });
 		human.emit(notice(screenBlock("only a screen")));
 		human.emit(notice("後面的通知"));
@@ -417,7 +495,7 @@ describe("the script a model writes for a voice", () => {
 			release = resolve;
 		});
 		const { spoken, render } = renderer();
-		const writeSpeech = vi.fn(async (content: string) => {
+		const writeSpeech = vi.fn(async (content: Spoken) => {
 			if (content === "慢的") await gate;
 			return `說${content}`;
 		});

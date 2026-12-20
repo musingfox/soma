@@ -25,7 +25,7 @@ import {
 import type { ItemMessage, ItemMessages } from "../../ports/item-messages.ts";
 import type { Outbox } from "../../ports/outbox.ts";
 import { escapeHtml, htmlToPlain, markdownToHtml, splitHtml } from "./html.ts";
-import { renderWithSay, type SpeechWriter, speechText, type VoiceRenderer } from "./voice.ts";
+import { renderWithSay, type SpeechWriter, type Spoken, speechText, type VoiceRenderer } from "./voice.ts";
 
 export interface TelegramConfig {
 	readonly token: string;
@@ -74,8 +74,9 @@ export interface TelegramOptions extends TelegramConfig {
 	/** Renders the text of a voice message as OGG/Opus; `say` and `ffmpeg` on this Mac by default. Used only with `voice`. */
 	readonly renderVoice?: VoiceRenderer;
 	/**
-	 * Writes the script a ringing notice's voice speaks, from its raw content; without one, or when it fails, the voice
-	 * reads the notice itself. Used only with `voice`.
+	 * Writes the script a ringing notice's voice speaks, from its raw content, or from the contents of what a summary
+	 * that is only its count line counts; without one, or when it fails, the voice reads those itself. Used only with
+	 * `voice`.
 	 */
 	readonly writeSpeech?: SpeechWriter;
 	/** How long `writeSpeech` may take before the voice reads the notice instead; `SPEECH_MS` by default. */
@@ -471,7 +472,8 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
  * and the poll that then succeeds tells the chat when Telegram was unreachable. A message sent in parts is recorded in
  * `outbox`, and the next start sends what a stop or a crash left unsent before anything else. With `voice`, each
  * ringing notice is also sent as a voice message, on a queue of its own, speaking the script `writeSpeech` writes or
- * else the notice itself. Resolves when `signal` aborts.
+ * else the notice itself; a summary that is only its count line speaks of the notices it counts instead. Resolves when
+ * `signal` aborts.
  */
 export async function runTelegram(options: TelegramOptions): Promise<void> {
 	const { human, chatId, signal } = options;
@@ -765,8 +767,8 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	const { writeSpeech, speechMs = SPEECH_MS } = options;
 	const voiceFailed = (error: unknown) =>
 		new Error(`voice: ${error instanceof Error ? error.message : String(error)}`, { cause: error });
-	/** The script `writeSpeech` wrote for `content`, as `speechText` speaks it, or `read` when there is none. */
-	const script = async (content: string, read: string): Promise<string> => {
+	/** The script `writeSpeech` wrote from `spoken`, as `speechText` speaks it, or `read` when there is none. */
+	const script = async (spoken: Spoken, read: string): Promise<string> => {
 		if (writeSpeech === undefined) return read;
 		const timeout = AbortSignal.timeout(speechMs);
 		const bound = AbortSignal.any([signal, timeout]);
@@ -779,7 +781,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			),
 		);
 		try {
-			const written = speechText(await Promise.race([writeSpeech(content, bound), given]));
+			const written = speechText(await Promise.race([writeSpeech(spoken, bound), given]));
 			if (written === "") throw new Error("nothing to speak in what was written");
 			return written;
 		} catch (error) {
@@ -790,13 +792,13 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			return read;
 		}
 	};
-	const speak = (content: string) => {
-		const read = speechText(content);
+	const speak = (spoken: Spoken) => {
+		const read = speechText(spoken);
 		if (read === "") return;
 		voicing = voicing.then(async () => {
 			if (signal.aborted) return;
 			try {
-				const text = await script(content, read);
+				const text = await script(spoken, read);
 				if (signal.aborted) return;
 				const form = new FormData();
 				form.set("chat_id", String(chatId));
@@ -1019,7 +1021,8 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			} else {
 				const delivery = deliveryTo(event, ENTRY_KIND);
 				push(label(event.kind, event.content), delivery, event.choices);
-				if (options.voice === true && delivery === "ring") speak(event.content);
+				// A summary that is only its count line says nothing of what it counts: its voice speaks of those.
+				if (options.voice === true && delivery === "ring") speak(event.again ?? event.content);
 			}
 		} else if (event.type === "said") {
 			// Pressed or replied to here or elsewhere: every message here offering that question shows the choice, one

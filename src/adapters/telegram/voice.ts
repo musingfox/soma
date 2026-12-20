@@ -84,19 +84,26 @@ function cut(text: string, limit: number): string {
 }
 
 /**
+ * What a ringing notice's voice speaks from: the notice's content, or, for a summary that is only the line counting the
+ * notices its commit sends again, the contents of those notices.
+ */
+export type Spoken = string | readonly string[];
+
+/**
  * What a notice says aloud when no script is written for it, and the form a written script is spoken in: its markdown
  * as plain text, with every fenced code block left out (a blocked agent's screen capture is no use to the ear) and
- * the rest cut to `SPEECH_LIMIT` characters. Empty when nothing is left.
+ * the rest cut to `SPEECH_LIMIT` characters; of several contents, those of each in turn. Empty when nothing is left.
  */
-export function speechText(content: string): string {
-	const lines = withoutFences(content)
+export function speechText(spoken: Spoken): string {
+	const lines = (typeof spoken === "string" ? [spoken] : spoken)
+		.flatMap(withoutFences)
 		.map(plainLine)
 		.filter((line) => line !== "");
 	return cut(lines.join("\n"), SPEECH_LIMIT);
 }
 
-/** Writes what a ringing notice's voice says, from the notice's raw content; aborting `signal` gives up. */
-export type SpeechWriter = (content: string, signal: AbortSignal) => Promise<string>;
+/** Writes what a ringing notice's voice says, from the raw content `Spoken` names; aborting `signal` gives up. */
+export type SpeechWriter = (spoken: Spoken, signal: AbortSignal) => Promise<string>;
 
 /** A system prompt and one user message, answered with the reply's text. */
 export type SpeechComplete = (prompt: { system: string; user: string }, signal: AbortSignal) => Promise<string>;
@@ -106,15 +113,42 @@ export const SPEECH_TOKENS = 500;
 // The most of a notice the model reads: its head says who waits and on what, and a ringing notice is rarely longer.
 const NOTICE_LIMIT = 4_000;
 
+/** `text` within `limit` characters, marked `…` where it was cut. */
+const within = (text: string, limit: number) => {
+	const chars = [...text];
+	return chars.length > limit ? `${chars.slice(0, limit).join("")}…` : text;
+};
+
+/**
+ * How many characters of each of texts `lengths` long fit in `total`: each its equal share of what is left, the shorter
+ * first, so a short one leaves the rest of its share to the longer ones.
+ */
+function shares(lengths: readonly number[], total: number): number[] {
+	const given = lengths.map(() => 0);
+	let left = total;
+	const shortest = lengths.map((_, at) => at).sort((a, b) => (lengths[a] ?? 0) - (lengths[b] ?? 0));
+	shortest.forEach((at, done) => {
+		given[at] = Math.min(lengths[at] ?? 0, Math.floor(left / (shortest.length - done)));
+		left -= given[at] ?? 0;
+	});
+	return given;
+}
+
 /**
  * The request that has a model write the script a ringing notice's voice speaks (ARCHITECTURE.md, "A ringing notice
- * is also sent as a voice message").
+ * is also sent as a voice message"): the notice, up to `NOTICE_LIMIT` characters, or the notices a summary that is only
+ * its count line counts, each with its fenced blocks left out and cut to its share of that limit, so every one is read.
  */
-export function speechPrompt(content: string): { system: string; user: string } {
+export function speechPrompt(spoken: Spoken): { system: string; user: string } {
+	const one = typeof spoken === "string";
 	const system = [
-		"You are soma, an assistant that watches coding agents and jobs for a human. The notice in the user message was",
-		"just sent to that human, and you now tell it to them aloud, as a voice message they hear on the phone.",
-		"Write what you would say: one or two short sentences in Traditional Chinese (繁體中文), never in English except",
+		"You are soma, an assistant that watches coding agents and jobs for a human.",
+		one
+			? "The notice in the user message was just sent to that human, and you now tell it to them aloud, as a voice message they hear on the phone."
+			: "The notices in the user message were just sent to that human, each waiting on them, and you now tell them aloud, as one voice message they hear on the phone.",
+		one
+			? "Write what you would say: one or two short sentences in Traditional Chinese (繁體中文), never in English except"
+			: "Write what you would say: one short sentence for each notice, in Traditional Chinese (繁體中文), never in English except",
 		"for a name. Say who is waiting on the human (the agent or job, and where it works, by its project or tab name),",
 		"what they must decide or answer, and the recommendation the notice gives, when it gives one. For a report of",
 		"finished work, say who finished what and whether it needs the human.",
@@ -124,12 +158,15 @@ export function speechPrompt(content: string): { system: string; user: string } 
 		"Reply with the sentences only.",
 		"For example: cyris 分頁的 claude-code 想刪掉舊的建置目錄，在等你批准；我建議批准，那只是它這次任務產生的暫存檔。",
 	].join(" ");
-	const notice = [...content.trim()];
+	if (one) return { system, user: ["The notice:", "<<<", within(spoken.trim(), NOTICE_LIMIT), ">>>"].join("\n") };
+	const notices = spoken.map((content) => withoutFences(content).join("\n").trim()).filter((content) => content !== "");
+	const share = shares(
+		notices.map((content) => [...content].length),
+		NOTICE_LIMIT,
+	);
 	const user = [
-		"The notice:",
-		"<<<",
-		notice.length > NOTICE_LIMIT ? `${notice.slice(0, NOTICE_LIMIT).join("")}…` : notice.join(""),
-		">>>",
+		"The notices:",
+		...notices.flatMap((content, at) => ["<<<", within(content, share[at] ?? 0), ">>>"]),
 	].join("\n");
 	return { system, user };
 }

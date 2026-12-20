@@ -111,6 +111,7 @@ export type SpeechComplete = (prompt: { system: string; user: string }, signal: 
 /** Room for one or two spoken sentences in Chinese, a few times over. */
 export const SPEECH_TOKENS = 500;
 // The most of a notice the model reads: its head says who waits and on what, and a ringing notice is rarely longer.
+// The notices a count-line summary counts share it.
 const NOTICE_LIMIT = 4_000;
 
 /** `text` within `limit` characters, marked `…` where it was cut. */

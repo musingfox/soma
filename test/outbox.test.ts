@@ -102,6 +102,39 @@ test("a resend clears every receipt from its part on and marks that part and eac
 	]);
 });
 
+test("a replace puts new parts and extra in place of the record's, none sent, and keeps an uncertain mark on part 0", async () => {
+	const root = await rootOf();
+	const telegram = openOutbox(root, "chat.telegram", context);
+	await telegram.open({ id: "sure", parts: ["rich"], extra: { rich: true } });
+	await telegram.open({ id: "unsure", parts: ["rich"], extra: { rich: true } });
+	await telegram.resend("unsure", 0);
+	await telegram.replace("sure", ["a", "b"], { silent: true });
+	await telegram.replace("unsure", ["a", "b", "c"]);
+	await telegram.accepted("sure", 0, 1);
+
+	expect(await telegram.pending()).toEqual([
+		expect.objectContaining({
+			id: "sure",
+			parts: ["a", "b"],
+			count: 2,
+			extra: { silent: true },
+			receipts: [1, null],
+			uncertain: [],
+		}),
+		{
+			id: "unsure",
+			client: "chat.telegram",
+			state: "sending",
+			parts: ["a", "b", "c"],
+			count: 3,
+			receipts: [null, null, null],
+			uncertain: [0],
+		},
+	]);
+	await telegram.accepted("sure", 1, 2);
+	expect((await stored(root)).find(({ id }) => id === "sure")?.state).toBe("delivered");
+});
+
 test("SIGKILL right after Telegram accepted part 0 of a reply leaves the rest to the next process, in order, before what it queues", {
 	timeout: 60_000,
 }, async () => {

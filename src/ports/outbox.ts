@@ -42,6 +42,12 @@ export interface Outbox {
 	 * turns `delivered` only with a receipt for each part this delivery sends.
 	 */
 	resend(id: string, from: number): Promise<void>;
+	/**
+	 * The message goes as `parts` with `extra` instead, from its first part, none of them sent: the form a client falls
+	 * back to once the endpoint refused the one recorded. Every receipt is cleared; when a part of the form refused was
+	 * marked uncertain, an earlier try of it may have shown, and part 0 of the new form is marked uncertain instead.
+	 */
+	replace(id: string, parts: readonly string[], extra?: unknown): Promise<void>;
 	/** The rest of the message will not go: the record turns `failed`, its parts without a receipt left so. */
 	failed(id: string, reason: string): Promise<void>;
 }

@@ -90,6 +90,16 @@ export function openOutbox(root: Conversation, client: string, context: Context)
 				}
 				return undefined;
 			}),
+		replace: (id, parts, extra) =>
+			change(id, (record) => {
+				record.parts = [...parts];
+				record.count = parts.length;
+				if (extra === undefined) delete record.extra;
+				else record.extra = JSON.parse(JSON.stringify(extra)) as JsonValue;
+				record.receipts = parts.map(() => null);
+				record.uncertain = record.uncertain.length > 0 ? [0] : [];
+				return undefined;
+			}),
 		failed: (id, reason) => change(id, (record, records) => end(records, record, "failed", reason)),
 	};
 }

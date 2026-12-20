@@ -861,6 +861,8 @@ test("a stop while a message goes again leaves it and every message behind it to
 	human.emit({ type: "answer", requestId: "telegram:2", content: WIDE });
 	human.emit({ type: "notice", kind: "report", class: "outcome", content: "three" });
 	await vi.waitFor(() => expect(resent(first.onError)).toHaveLength(1));
+	// The first failure is reported before its part is marked uncertain.
+	await vi.waitFor(async () => expect((await first.records())[0]?.uncertain).toEqual([0]));
 	await first.stop();
 	expect(await first.records()).toEqual([
 		expect.objectContaining({ state: "sending", count: 1, receipts: [null], uncertain: [0] }),
@@ -925,10 +927,14 @@ test("a rich message Telegram refuses turns its record to HTML parts, which a re
 
 	human.emit({ type: "answer", requestId: "telegram:1", content: "**x**" });
 	await vi.waitFor(() => expect(resent(first.onError)).toHaveLength(1));
+	// The first failure is reported before its part is marked uncertain.
+	await vi.waitFor(async () => expect((await first.records())[0]?.uncertain).toEqual([0]));
 	await first.stop();
 	expect(await first.records()).toEqual([
 		expect.objectContaining({ state: "sending", parts: ["<b>x</b>"], extra: {}, receipts: [null], uncertain: [0] }),
 	]);
+	// A try the stop cut after its request was written still reaches the fake, and is dropped there too.
+	await pause();
 	api.failing.delete("sendRichMessage");
 	api.dropping.delete("sendMessage");
 

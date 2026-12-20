@@ -16,6 +16,13 @@ type Stored = {
 	reason?: string;
 };
 
+/**
+ * Changes stored as deltas before the next one is stored as a whole base, which drops the deltas before it. Every text
+ * message writes at least two, so without a base the doc grew by every message for ever and was replayed at each start;
+ * pi-durable's own codemode doc checkpoints the same way.
+ */
+const CHECKPOINT_DELTAS = 64;
+
 /** The delivery records of every client, oldest first: those still sending, and the newest terminal ones. */
 export const Outboxes = defineDoc<{ records: Stored[] }>({
 	kind: "soma.outbox",
@@ -24,7 +31,7 @@ export const Outboxes = defineDoc<{ records: Stored[] }>({
 	history: "latest",
 	fork: "initial",
 	initial: () => ({ records: [] }),
-	checkpointWhen: () => false,
+	checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= CHECKPOINT_DELTAS,
 });
 
 /** Terminal records kept, without their parts, so a check after a restart can still read how a message went. */
@@ -32,28 +39,34 @@ const TERMINAL_KEPT = 20;
 
 const copy = (record: Stored): DeliveryRecord => JSON.parse(JSON.stringify(record)) as DeliveryRecord;
 
-/** Turns `record` terminal, drops what only a resend needs, and keeps the newest terminal records only. */
+/**
+ * Turns `record` terminal, drops what only a resend needs, and keeps the newest terminal records only. `records` is
+ * changed in place, so the change stored is the records dropped, not the whole list with every message still sending.
+ */
 function end(records: Stored[], record: Stored, state: "delivered" | "failed", reason?: string) {
 	record.state = state;
 	if (reason !== undefined) record.reason = reason;
 	delete record.parts;
 	delete record.extra;
-	const terminal = records.filter((each) => each.state !== "sending");
-	const dropped = new Set(terminal.slice(0, Math.max(0, terminal.length - TERMINAL_KEPT)).map((each) => each.id));
-	if (dropped.size === 0) return records;
-	return records.filter((each) => !dropped.has(each.id));
+	let extra = records.filter((each) => each.state !== "sending").length - TERMINAL_KEPT;
+	for (let index = 0; index < records.length && extra > 0; ) {
+		if (records[index]?.state === "sending") index++;
+		else {
+			records.splice(index, 1);
+			extra--;
+		}
+	}
 }
 
 /** `client`'s delivery records, in the root conversation's `soma.outbox` doc. */
 export function openOutbox(root: Conversation, client: string, context: Context): Outbox {
-	/** Changes the record `id` of this client; one that is gone or terminal is left as it is. */
-	const change = (id: string, update: (record: Stored, records: Stored[]) => Stored[] | undefined) =>
+	/** Changes the record `id` of this client in place; one that is gone or terminal is left as it is. */
+	const change = (id: string, update: (record: Stored, records: Stored[]) => void) =>
 		root.commit(async (tx) => {
 			const doc = await tx.doc(Outboxes, root.id);
 			const record = doc.records.find((each) => each.id === id && each.client === client);
 			if (record === undefined || record.state !== "sending") return;
-			const records = update(record, doc.records);
-			if (records !== undefined && records !== doc.records) doc.records = records;
+			update(record, doc.records);
 		}, context);
 	return {
 		pending: () =>
@@ -79,7 +92,7 @@ export function openOutbox(root: Conversation, client: string, context: Context)
 		accepted: (id, index, receipt) =>
 			change(id, (record, records) => {
 				record.receipts[index] = receipt;
-				return record.receipts.every((each) => each !== null) ? end(records, record, "delivered") : undefined;
+				if (record.receipts.every((each) => each !== null)) end(records, record, "delivered");
 			}),
 		resend: (id, from) =>
 			change(id, (record) => {
@@ -88,7 +101,6 @@ export function openOutbox(root: Conversation, client: string, context: Context)
 						record.uncertain.push(index);
 					record.receipts[index] = null;
 				}
-				return undefined;
 			}),
 		replace: (id, parts, extra) =>
 			change(id, (record) => {
@@ -98,7 +110,6 @@ export function openOutbox(root: Conversation, client: string, context: Context)
 				else record.extra = JSON.parse(JSON.stringify(extra)) as JsonValue;
 				record.receipts = parts.map(() => null);
 				record.uncertain = record.uncertain.length > 0 ? [0] : [];
-				return undefined;
 			}),
 		failed: (id, reason) => change(id, (record, records) => end(records, record, "failed", reason)),
 	};

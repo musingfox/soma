@@ -1,3 +1,7 @@
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { type Conversation, MemoryStorage } from "@earendil-works/pi-durable";
 import { afterEach, expect, test } from "vitest";
@@ -133,6 +137,31 @@ test("a replace puts new parts and extra in place of the record's, none sent, an
 	]);
 	await telegram.accepted("sure", 1, 2);
 	expect((await stored(root)).find(({ id }) => id === "sure")?.state).toBe("delivered");
+});
+
+test("200 messages of 2 KB queued at once, then delivered, leave the stored doc under 65 revisions and 64 KB", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "soma-outbox-"));
+	cleanup.push(() => rm(directory, { recursive: true, force: true }));
+	const db = join(directory, "soma.sqlite");
+	const harness = await openHarness(db, [], context);
+	const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
+	const telegram = openOutbox(root, "chat.telegram", context);
+	for (let at = 0; at < 200; at++)
+		await telegram.open({ id: `m${at}`, parts: ["x".repeat(2000)], extra: { rich: true } });
+	for (let at = 0; at < 200; at++) await telegram.accepted(`m${at}`, 0, at + 1);
+	await harness.close(context);
+
+	// What pi-durable keeps of the doc: the newest base and the deltas after it. Without a base every change stayed, 400
+	// revisions and 35 MB here, and with the list reassigned at each delivery each delta held every record still queued.
+	const sqlite = new DatabaseSync(db, { readOnly: true });
+	const kept = sqlite
+		.prepare(
+			"select count(*) as revisions, sum(length(r.content)) as bytes from document_revisions r join documents d on d.id = r.document_id where d.kind = ?",
+		)
+		.get("soma.outbox") as { revisions: number; bytes: number };
+	sqlite.close();
+	expect(kept.revisions).toBeLessThanOrEqual(65);
+	expect(kept.bytes).toBeLessThan(64_000);
 });
 
 test("SIGKILL right after Telegram accepted part 0 of a reply leaves the rest to the next process, in order, before what it queues", {

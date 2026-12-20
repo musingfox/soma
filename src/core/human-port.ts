@@ -202,6 +202,7 @@ type NoticeData = {
 	delivery?: Record<string, Delivery>;
 	replyTo?: string[];
 	detail?: string;
+	again?: string[];
 };
 
 /** What a notice entry pushes, when the policies decide on it: an escalation and a summary carry their own delivery. */
@@ -548,7 +549,7 @@ export async function openHumanPort(
 			if (forwarded) for (const requestId of placed.values()) emit({ type: "notice", kind: "forwarded", requestId });
 			if (entry.kind !== NOTICE) continue;
 			shown.entry = Math.max(shown.entry ?? 0, entry.id);
-			const { kind, content, choices, foreign, target, delivery, replyTo = [] } = entry.data as NoticeData;
+			const { kind, content, choices, foreign, target, delivery, replyTo = [], again } = entry.data as NoticeData;
 			const messageClass = classOf(entry.data as { class?: unknown });
 			// The interfaces an earlier notice of this round replied to; the round starts at its run's first entry, and past a
 			// stopped round before it.
@@ -587,6 +588,7 @@ export async function openHumanPort(
 				class: messageClass,
 				content,
 				...(choices && { choices }),
+				...(again && { again }),
 				...pushed,
 			};
 			const item = itemOf(choices, foreign);

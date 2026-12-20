@@ -537,6 +537,8 @@ describe("summary", () => {
 				kind: "report",
 				class: "action",
 				content: "另有 1 項等你處理，接著逐項送出。",
+				// What it counts, for a client to speak: the question sent again after it.
+				again: [asked],
 				delivery: { [TELEGRAM]: "ring", [TERMINAL]: "log" },
 			},
 			{

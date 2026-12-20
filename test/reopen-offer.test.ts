@@ -363,7 +363,11 @@ test("under the summary policy the report is held, then comes again with its off
 	await vi.waitFor(() => expect(core.notices()).toHaveLength(3));
 	const [, summarized, again] = core.notices();
 	// The report comes again with its offer, so no model restates it: the summary is the line counting it alone.
-	expect(summarized).toMatchObject({ kind: "report", content: "另有 1 項等你處理，接著逐項送出。" });
+	expect(summarized).toMatchObject({
+		kind: "report",
+		content: "另有 1 項等你處理，接著逐項送出。",
+		again: [`agent ${NAME}（卡片 ${NAME}）這一輪結束了：\n${DONE}`],
+	});
 	expect(core.faux.state.callCount).toBe(0);
 	expect(again).toMatchObject({
 		kind: "report",

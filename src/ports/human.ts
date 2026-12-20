@@ -185,6 +185,9 @@ export type NoticeEvent = {
 	readonly kind: NoticeKind;
 	readonly content: string;
 	readonly choices?: Choices;
+	// On a summary that is only the line counting the notices its commit sends again: their contents, in the order they
+	// follow, so a client can tell what the line counts without reading its words.
+	readonly again?: string[];
 } & Pushed;
 
 export type SomaEvent =

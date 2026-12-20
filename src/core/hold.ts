@@ -317,8 +317,9 @@ const keptOf = (pushes: readonly HeldPush[], prompts: Prompts) =>
  * other covered push's full material (`summaryInput`); with none, no call is made. Nothing is admitted to the root, so
  * nothing the summary's model writes can act on an agent. A restart during the call pins nothing new and calls again.
  * When it answers, one commit writes the summary, with each `卡片：` line of what the model was given that it left out
- * (`withCardLines`) and a last line counting what the commit sends again (`withAgainLine`), ringing on the interfaces
- * holding what it covers unless one rang since the human last typed; it sends each kept question still waiting there
+ * (`withCardLines`) and a last line counting what the commit sends again (`withAgainLine`); a summary that is that line
+ * alone carries the contents of what it counts (`again`), which a voice speaks from. It rings on the interfaces
+ * holding what it covers unless one rang since the human last typed; the commit sends each kept question still waiting there
  * again with its buttons and no sound, and so each kept report, with its offer while that still stands and without it
  * once it does not; and it stops holding what it covered. A question whose prompt went during the call is neither
  * summarized nor sent again, and with nothing to summarize nor send again no summary is sent. A call that fails or
@@ -413,21 +414,20 @@ export function summaries({
 			if (told.length > 0 || again.length > 0) {
 				const messageClass = MESSAGE_CLASSES.find((each) => covered.some((push) => push.class === each)) ?? "ambient";
 				// A ticket's card name reaches the human by code, not by the model copying it; a push sent again carries its own.
-				const content = withAgainLine(
-					withCardLines(
-						summary,
-						told.map((push) => push.content),
-					),
-					again.length,
+				const written = withCardLines(
+					summary,
+					told.map((push) => push.content),
 				);
+				const content = withAgainLine(written, again.length);
 				const said = { requestId: round.requestId, text: content };
 				// Admitted before the commit's table writes, as an admission must be.
 				if (await between(tx, root)) await root.admit(tx, { type: "write", entry: saidEntry(summarizer, said, now()) });
 				else doc.said = [...copy(doc.said ?? []), said];
-				await tx.appendEntry(
-					root.id,
-					delivered(noticeEntry("report", messageClass, content), only(to, rings ? "ring" : "quiet")),
-				);
+				const notice = noticeEntry("report", messageClass, content);
+				// A summary that is only the line counting what follows says nothing of it: it carries what it counts.
+				const counted = written.trim() === "" && again.length > 0;
+				const data = { ...notice.data, ...(counted && { again: again.map((push) => push.content) }) };
+				await tx.appendEntry(root.id, delivered({ kind: notice.kind, data }, only(to, rings ? "ring" : "quiet")));
 				if (rings) doc.rang = now();
 			}
 			for (const push of again) {

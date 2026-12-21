@@ -37,8 +37,9 @@ export interface TelegramConfig {
 	/** Each ringing notice is also sent as a voice message; in the config file only, off unless `true`. */
 	readonly voice?: boolean;
 	/**
-	 * Each job's notices go to a topic of the job's own, made at its first; in the config file only, off unless `true`.
-	 * soma never changes the bot's settings: while getMe says the bot has no topics, everything goes to the main chat.
+	 * Each job's notices go to a topic of the job's own, made at its first, and a message the human types in a job's topic
+	 * is about that job, answered there; in the config file only, off unless `true`. soma never changes the bot's
+	 * settings: while getMe says the bot has no topics, everything goes to the main chat.
 	 */
 	readonly topics?: boolean;
 }

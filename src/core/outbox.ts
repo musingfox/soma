@@ -185,7 +185,11 @@ export function openItemMessages(root: Conversation, client: string, context: Co
 /** The topic of each job, by client: the job's key and the thread of its topic there. */
 type StoredTopic = { client: string; job: string; thread: number };
 
-/** The topics of every client's jobs, oldest recorded first, the newest `TOPICS_KEPT` of them. */
+/**
+ * The topics of every client's jobs, oldest recorded first, the newest `TOPICS_KEPT` of them. Every job's first topic
+ * writes a change, so a base is stored every `CHECKPOINT_DELTAS` changes, as for `Outboxes`, and the list is changed in
+ * place, so a change stores the topic it adds or drops and not the whole list.
+ */
 export const JobTopicsDoc = defineDoc<{ topics: StoredTopic[] }>({
 	kind: "soma.topics",
 	version: 1,
@@ -193,7 +197,7 @@ export const JobTopicsDoc = defineDoc<{ topics: StoredTopic[] }>({
 	history: "latest",
 	fork: "initial",
 	initial: () => ({ topics: [] }),
-	checkpointWhen: () => false,
+	checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= CHECKPOINT_DELTAS,
 });
 
 /**
@@ -204,8 +208,7 @@ export const TOPICS_KEPT = 200;
 
 /** `client`'s job topics, in the root conversation's `soma.topics` doc. */
 export function openJobTopics(root: Conversation, client: string, context: Context): JobTopics {
-	const others = (topics: StoredTopic[], job: string) =>
-		topics.filter((each) => each.client !== client || each.job !== job);
+	const mine = (job: string) => (each: StoredTopic) => each.client === client && each.job === job;
 	return {
 		find: (job) =>
 			root.commit(async (tx) => {
@@ -214,15 +217,17 @@ export function openJobTopics(root: Conversation, client: string, context: Conte
 			}, context),
 		record: (job, thread) =>
 			root.commit(async (tx) => {
-				const doc = await tx.doc(JobTopicsDoc, root.id);
-				const kept = others(JSON.parse(JSON.stringify(doc.topics)) as StoredTopic[], job);
-				doc.topics = [...kept.slice(-(TOPICS_KEPT - 1)), { client, job, thread }];
+				const { topics } = await tx.doc(JobTopicsDoc, root.id);
+				const before = topics.findIndex(mine(job));
+				if (before !== -1) topics.splice(before, 1);
+				topics.push({ client, job, thread });
+				if (topics.length > TOPICS_KEPT) topics.splice(0, topics.length - TOPICS_KEPT);
 			}, context),
 		forget: (job, thread) =>
 			root.commit(async (tx) => {
-				const doc = await tx.doc(JobTopicsDoc, root.id);
-				if (!doc.topics.some((each) => each.client === client && each.job === job && each.thread === thread)) return;
-				doc.topics = others(JSON.parse(JSON.stringify(doc.topics)) as StoredTopic[], job);
+				const { topics } = await tx.doc(JobTopicsDoc, root.id);
+				const index = topics.findIndex(mine(job));
+				if (index !== -1 && topics[index]?.thread === thread) topics.splice(index, 1);
 			}, context),
 	};
 }

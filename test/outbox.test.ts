@@ -167,6 +167,37 @@ test("a job's topic is its client's own, a later one takes its place, a forget n
 	expect(await telegram.find(`card:${TOPICS_KEPT - 1}`)).toBe(TOPICS_KEPT - 1);
 });
 
+test("1000 jobs' topics, some recorded again and some forgotten, leave the stored doc under 65 revisions and 64 KB", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "soma-topics-"));
+	cleanup.push(() => rm(directory, { recursive: true, force: true }));
+	const db = join(directory, "soma.sqlite");
+	const harness = await openHarness(db, [], context);
+	const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
+	const telegram = openJobTopics(root, "chat.telegram", context);
+	for (let at = 0; at < 1000; at++) {
+		await telegram.record(`card:some-card-name-${at}`, 100_000 + at);
+		// A topic the human deleted, made again, and one forgotten, from the middle of the list.
+		if (at % 10 === 9) await telegram.record(`card:some-card-name-${at - 5}`, 200_000 + at);
+		if (at % 10 === 0 && at > 0) await telegram.forget(`card:some-card-name-${at - 3}`, 100_000 + at - 3);
+	}
+	expect(await telegram.find("card:some-card-name-994")).toBe(200_999);
+	expect(await telegram.find("card:some-card-name-987")).toBeUndefined();
+	expect(await telegram.find("card:some-card-name-999")).toBe(100_999);
+	await harness.close(context);
+
+	// What pi-durable keeps of the doc: the newest base and the deltas after it. Without a base every change stayed, one
+	// revision a change, and with the list reassigned at each change each delta held every topic kept.
+	const sqlite = new DatabaseSync(db, { readOnly: true });
+	const kept = sqlite
+		.prepare(
+			"select count(*) as revisions, sum(length(r.content)) as bytes from document_revisions r join documents d on d.id = r.document_id where d.kind = ?",
+		)
+		.get("soma.topics") as { revisions: number; bytes: number };
+	sqlite.close();
+	expect(kept.revisions).toBeLessThanOrEqual(65);
+	expect(kept.bytes).toBeLessThan(64_000);
+});
+
 test("200 messages of 2 KB queued at once, then delivered, leave the stored doc under 65 revisions and 64 KB", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "soma-outbox-"));
 	cleanup.push(() => rm(directory, { recursive: true, force: true }));

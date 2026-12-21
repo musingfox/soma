@@ -11,8 +11,18 @@ export interface MessageUpdate {
 		readonly message_id: number;
 		readonly chat: { readonly id: number };
 		readonly text: string;
-		/** The message it replies to, by id only: the real API sends the whole Message. */
-		readonly reply_to_message?: { readonly message_id: number; readonly chat: { readonly id: number } };
+		/**
+		 * The message it replies to, by id only, the real API sending the whole Message; for a message written in a topic
+		 * that replies to nothing, the topic's opening message, a forum_topic_created service message whose id is the
+		 * thread's, as Telegram sends it in a forum.
+		 */
+		readonly reply_to_message?: {
+			readonly message_id: number;
+			readonly chat: { readonly id: number };
+			readonly message_thread_id?: number;
+			readonly is_topic_message?: true;
+			readonly forum_topic_created?: { readonly name: string; readonly icon_color: number };
+		};
 		/** Present only on a message written in a topic: https://core.telegram.org/bots/api#message */
 		readonly message_thread_id?: number;
 		readonly is_topic_message?: true;
@@ -210,7 +220,9 @@ const badButtonData = (markup: InlineKeyboard | undefined) =>
  * `hasTopics`, as getMe then says, createForumTopic makes a topic in the private chat, and a message or voice sent with
  * its `message_thread_id` goes there, its answer saying so; one sent into a topic deleted (`deleteTopic`, or
  * deleteForumTopic) or never made is refused as "message thread not found", and one with no thread id that replies to a
- * message in a topic lands in that topic, as the real bot did. A message from the human, and a press, may be in a topic.
+ * message in a topic lands in that topic, as the real bot did; a draft names its topic as a send does. A message from the
+ * human, and a press, may be in a topic, and a message in one that replies to nothing replies to the topic's opening
+ * message, as Telegram's forums send it.
  */
 export class FakeBotApi {
 	readonly sent: SentMessage[] = [];
@@ -234,6 +246,8 @@ export class FakeBotApi {
 		readonly rich?: true;
 		readonly can_stop?: true;
 		readonly keep_on_stop?: true;
+		/** Present only when the draft named a topic: its `message_thread_id`. */
+		readonly thread?: number;
 	}[] = [];
 	/** Each sendVoice it accepted, in the order they came. */
 	readonly voices: SentVoice[] = [];
@@ -492,6 +506,8 @@ export class FakeBotApi {
 					return reply(400, { ok: false, error_code: 400, description: "Bad Request: the chat is not a forum" });
 				const topic = { chat_id: params.chat_id as number, message_thread_id: this.#nextMessage++, name };
 				this.topics.push(topic);
+				// The opening message is in its topic.
+				this.#threads.set(topic.message_thread_id, topic.message_thread_id);
 				return reply(200, { ok: true, result: { message_thread_id: topic.message_thread_id, name, icon_color: 0 } });
 			}
 			if (method === "deleteForumTopic") {
@@ -518,11 +534,14 @@ export class FakeBotApi {
 					return reply(400, { ok: false, error_code: 400, description: "Bad Request: invalid draft_id" });
 				if (text !== undefined && (typeof text !== "string" || text.length > 4096))
 					return reply(400, { ok: false, error_code: 400, description: "Bad Request: message text is invalid" });
+				const thread = this.#threadOf(chat_id as number, params);
+				if (thread === false) return reply(400, THREAD_NOT_FOUND);
 				this.drafts.push({
 					chat_id: chat_id as number,
 					draft_id: draft_id as number,
 					text: text as string | undefined,
 					...stopping(params),
+					...(thread !== undefined && { thread }),
 				});
 				return reply(200, { ok: true, result: true });
 			}
@@ -539,12 +558,15 @@ export class FakeBotApi {
 				const markdown = rich.markdown;
 				if (forms.length !== 1 || typeof markdown !== "string" || markdown === "" || [...markdown].length > RICH_LIMIT)
 					return reply(400, { ok: false, error_code: 400, description: "Bad Request: rich message is invalid" });
+				const thread = this.#threadOf(chat_id as number, params);
+				if (thread === false) return reply(400, THREAD_NOT_FOUND);
 				this.drafts.push({
 					chat_id: chat_id as number,
 					draft_id: draft_id as number,
 					text: markdown,
 					rich: true,
 					...stopping(params),
+					...(thread !== undefined && { thread }),
 				});
 				return reply(200, { ok: true, result: true });
 			}
@@ -576,19 +598,33 @@ export class FakeBotApi {
 
 	/**
 	 * Queue a text message from `chatId` as a new update; with `replyTo`, a reply to that message. One written in topic
-	 * `thread`, or replying to a message in one, is in that topic.
+	 * `thread`, or replying to a message in one, is in that topic; one written in a topic that replies to nothing replies
+	 * to the topic's opening message all the same, as Telegram's forums send it.
 	 */
 	deliver(text: string, chatId: number, replyTo?: number, thread?: number): MessageUpdate {
 		const messageId = this.#nextMessage++;
 		const topic = thread ?? (replyTo === undefined ? undefined : this.#threads.get(replyTo));
 		if (topic !== undefined) this.#threads.set(messageId, topic);
+		const name = this.topics.find((each) => each.message_thread_id === topic)?.name;
+		const repliedTo =
+			replyTo !== undefined
+				? { message_id: replyTo, chat: { id: chatId } }
+				: topic !== undefined
+					? {
+							message_id: topic,
+							chat: { id: chatId },
+							message_thread_id: topic,
+							is_topic_message: true as const,
+							forum_topic_created: { name: name ?? "", icon_color: 0 },
+						}
+					: undefined;
 		const update = {
 			update_id: this.#nextUpdate++,
 			message: {
 				message_id: messageId,
 				chat: { id: chatId },
 				text,
-				...(replyTo !== undefined && { reply_to_message: { message_id: replyTo, chat: { id: chatId } } }),
+				...(repliedTo !== undefined && { reply_to_message: repliedTo }),
 				...(topic !== undefined && { message_thread_id: topic, is_topic_message: true as const }),
 			},
 		};

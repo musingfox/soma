@@ -21,7 +21,7 @@ import { HUMAN_CHOSEN } from "../../../src/core/domain/dispatch.ts";
 import { PRESETS, type Preset } from "../../../src/core/domain/push.ts";
 import { askExtension } from "../../../src/core/extensions/ask/index.ts";
 import { eventBridge } from "../../../src/core/extensions/dispatch/bridge.ts";
-import { turnContent } from "../../../src/core/extensions/dispatch/foreign.ts";
+import { itemContent, itemDetail, turnContent } from "../../../src/core/extensions/dispatch/foreign.ts";
 import { Dispatches, dispatchExtension } from "../../../src/core/extensions/dispatch/index.ts";
 import { Holds } from "../../../src/core/hold.ts";
 import { openHumanPort } from "../../../src/core/human-port.ts";
@@ -2316,6 +2316,66 @@ test("with topics, the entries of 2026-12-21 rebuilt: 說明PR內容 typed in a 
 	expect(input).toContain(`<<<\n${detail}\n>>>\n\n說明PR內容`);
 	expect(api.sent[1]).toMatchObject({ text: "PR #346 改了四十項。", thread });
 	expect(onError).not.toHaveBeenCalled();
+});
+
+// Marked `fails` while the bug stands, so the suite passes: the update loop takes a message from the chat only by its
+// `text`, and drops one without it in silence. The fix drops `.fails`.
+test.fails("with topics, the drop of 2026-12-21 rebuilt: message 1020 in a foreign agent's topic, with no text, is taken as an input or reported", async () => {
+	const storage = new MemoryStorage();
+	const registry = createRegistry();
+	registry.install(askExtension({ storage, interfaces: [TELEGRAM] }));
+	const { faux, root, human } = await core(registry, storage);
+	const { api, apiBase } = await bot();
+	api.hasTopics = true;
+	const jobTopics = openJobTopics(root, TELEGRAM, context);
+	const { onError } = start(human, apiBase, vi.fn(), {
+		topics: true,
+		jobTopics,
+		items: openItemMessages(root, TELEGRAM, context),
+	});
+	// soma.topics as prod held it at 09:17:37Z: thread 682111 is a foreign agent's topic, whose newest notice kept is over
+	// 1000 characters, here a permission prompt's detail with its screen fenced. The words are made up; the thread, the
+	// key, the name and the shape are prod's.
+	const pane = {
+		key: "foreign:block:01a297de-6a98-74f5-923d-73aeb6bbed19",
+		name: "外部 agent Window 7a9556b4（session main）",
+	};
+	const thread = 682111;
+	const status = {
+		state: "blocked" as const,
+		kind: "permission" as const,
+		fingerprint: "f1",
+		msg: "Bash command\n  npm test\nDo you want to proceed?\n❯ 1. Yes\n  2. No",
+		options: [
+			{ id: "1", label: "Yes" },
+			{ id: "2", label: "No" },
+		],
+	};
+	const detail = itemDetail(itemContent(pane.name, status, undefined), status, "我要先跑測試。".repeat(150));
+	expect(detail.length).toBeGreaterThan(1000);
+	await jobTopics.record(pane.key, thread);
+	await jobTopics.noticed(pane, thread, detail);
+
+	faux.setResponses([fauxAssistantMessage("好。")]);
+	// Message 1020 as prod's log line saw it: in that topic and replying to nothing, but carrying no text.
+	api.deliverRaw({
+		message: {
+			message_id: 1020,
+			from: { id: CHAT, is_bot: false, first_name: "human" },
+			chat: { id: CHAT, type: "private" },
+			date: Date.parse("2026-12-21T09:17:37Z") / 1000,
+			message_thread_id: thread,
+			is_topic_message: true,
+		},
+	});
+	// One typed in the main chat after it, as 1035 was, is answered; updates are handled in order, so 1020 was by then.
+	api.deliver("主聊天室的訊息", CHAT);
+	await vi.waitFor(() => expect(api.sent.map(({ text }) => text)).toEqual(["好。"]));
+
+	const { items: submissions } = await storage.scanSubmissions({ conversationId: root.id }, 50, undefined, context);
+	const taken = submissions.some((each) => each.requestId?.startsWith("telegram:1020"));
+	const reported = onError.mock.calls.some(([error]) => (error instanceof Error ? error.message : "").includes("1020"));
+	expect(taken || reported, "message 1020 is neither an input nor reported").toBe(true);
 });
 
 test("with voice on, a summary that is only the line counting a job's question rings one voice, written from the question", async () => {

@@ -141,12 +141,27 @@ function inputOf(requestId: string): { messageId: number; thread?: number } | un
 }
 
 /**
+ * How soma's tools take the job `key` names (`NoticeJob.key`): a dispatched job by its card, a foreign agent by its id.
+ * None for a key of another shape.
+ */
+function toolsName(key: string): string | undefined {
+	const [, shape, id] = /^(card|foreign):(.+)$/s.exec(key) ?? [];
+	if (shape === "card") return `在 soma 的工具裡，這個 job 是 card「${id}」：jobs、screen 用 card 指它。`;
+	if (shape === "foreign")
+		return `在 soma 的工具裡，這個 job 是外部 agent，id「${id}」：foreign_agents、foreign_result、foreign_prompt 用 id，screen 用 foreign 指它。`;
+	return undefined;
+}
+
+/**
  * What the model is given of a message the human wrote in a job's topic, which it sees only as content: the job whose
- * topic it is, by its name as its notices name it, or its key for a topic whose notice is not recorded, the newest notice
- * sent there, and then the human's words.
+ * topic it is, by its name as its notices name it, or its key for a topic whose notice is not recorded, and as soma's
+ * tools take it, the newest notice sent there, and then the human's words.
  */
 export function topicContent(text: string, { job, name, notice }: JobTopic): string {
-	const head = `[Telegram 討論串「${name ?? job}」] 人在這個 job 的討論串裡寫了這則訊息，說的是這個 job。`;
+	const named = toolsName(job);
+	const head = [`[Telegram 討論串「${name ?? job}」] 人在這個 job 的討論串裡寫了這則訊息，說的是這個 job。`, named]
+		.filter((line) => line !== undefined)
+		.join("\n");
 	const newest =
 		notice === undefined
 			? "soma 沒有記下送到這個討論串的通知。"

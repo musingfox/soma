@@ -6,7 +6,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { FakeHumanPort } from "../../../src/adapters/fake-human/index.ts";
 import { FakeBotApi } from "../../../src/adapters/fake-telegram/index.ts";
 import { runTelegram, type TelegramOptions } from "../../../src/adapters/telegram/index.ts";
-import { NOTICE_KEPT, openItemMessages, openJobTopics, openOutbox } from "../../../src/core/outbox.ts";
+import { JobTopicsDoc, NOTICE_KEPT, openItemMessages, openJobTopics, openOutbox } from "../../../src/core/outbox.ts";
 import type { Choices, NoticeEvent, NoticeJob } from "../../../src/ports/human.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -42,6 +42,7 @@ async function db() {
 	cleanup.push(() => harness.close(context));
 	const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
 	return {
+		root,
 		outbox: () => openOutbox(root, TELEGRAM, context),
 		items: () => openItemMessages(root, TELEGRAM, context),
 		jobTopics: () => openJobTopics(root, TELEGRAM, context),
@@ -451,10 +452,20 @@ test("a job whose name is longer than a topic's gets a topic named by its first 
 	expect(api.sent[0]?.thread).toBe(api.topics[0]?.message_thread_id);
 });
 
-/** What the model is given of `text` written in the topic of job `name`, whose newest notice there is `notice`. */
-const aboutJob = (name: string, notice: string | undefined, text: string) =>
+/** How soma's tools take `job`, as the model is told it. */
+const TOOLS_NAME: Record<string, string> = {
+	[PICK.key]: "在 soma 的工具裡，這個 job 是 card「pick」：jobs、screen 用 card 指它。",
+	[PANE.key]:
+		"在 soma 的工具裡，這個 job 是外部 agent，id「pane-1」：foreign_agents、foreign_result、foreign_prompt 用 id，screen 用 foreign 指它。",
+};
+
+/**
+ * What the model is given of `text` written in the topic of `job`, whose newest notice there is `notice`, named `name`,
+ * the job's name unless a record holds none.
+ */
+const aboutJob = (job: NoticeJob, notice: string | undefined, text: string, name = job.name) =>
 	[
-		`[Telegram 討論串「${name}」] 人在這個 job 的討論串裡寫了這則訊息，說的是這個 job。`,
+		`[Telegram 討論串「${name}」] 人在這個 job 的討論串裡寫了這則訊息，說的是這個 job。\n${TOOLS_NAME[job.key]}`,
 		notice === undefined
 			? "soma 沒有記下送到這個討論串的通知。"
 			: `soma 送到這個討論串的最新通知：\n<<<\n${notice}\n>>>`,
@@ -478,7 +489,7 @@ test("a message typed in a job's topic is an input about the job carrying its ne
 	const requestId = `telegram:${typed.message.message_id}@${thread}`;
 	expect(human.inputs).toEqual([
 		{
-			content: aboutJob("pick", "[通知] 外部 agent 在問 PR #345", "這個 PR 的內容是什麼"),
+			content: aboutJob(PICK, "[通知] 外部 agent 在問 PR #345", "這個 PR 的內容是什麼"),
 			entry: { kind: TELEGRAM, data: { messageId: typed.message.message_id, thread, job: PICK.key } },
 			requestId,
 		},
@@ -532,7 +543,7 @@ test("the newest notice a topic's message carries is its job's own, not soma's a
 	const second = start(apiBase, { jobTopics: store.jobTopics() });
 	api.deliver("那下一步呢", CHAT, undefined, thread);
 	await vi.waitFor(() => expect(second.human.inputs).toHaveLength(1));
-	expect(second.human.inputs[0]?.content).toBe(aboutJob("pick", "[通知] pick 完成", "那下一步呢"));
+	expect(second.human.inputs[0]?.content).toBe(aboutJob(PICK, "[通知] pick 完成", "那下一步呢"));
 });
 
 test("in a job's topic, a reply to a report or to the topic's opening message is about the job, and a reply to an item still goes to its agent", async () => {
@@ -553,8 +564,8 @@ test("in a job's topic, a reply to a report or to the topic's opening message is
 
 	expect(human.replies.map(({ target, text }) => [target, text])).toEqual([[PROMPT, "1"]]);
 	expect(human.inputs.map(({ content, requestId }) => [content, requestId])).toEqual([
-		[aboutJob("pick", "[通知] pick 的報告", "報告說什麼"), `telegram:${toReport.message.message_id}@${thread}`],
-		[aboutJob("pick", "[通知] pick 的報告", "從頭說"), `telegram:${toOpener.message.message_id}@${thread}`],
+		[aboutJob(PICK, "[通知] pick 的報告", "報告說什麼"), `telegram:${toReport.message.message_id}@${thread}`],
+		[aboutJob(PICK, "[通知] pick 的報告", "從頭說"), `telegram:${toOpener.message.message_id}@${thread}`],
 	]);
 });
 
@@ -692,8 +703,8 @@ test("a notice that went to its topic as HTML parts, refused as a rich message o
 
 	expect(api.sent.every((sent) => sent.thread === thread && sent.rich === undefined)).toBe(true);
 	expect(human.inputs.map(({ content }) => content)).toEqual([
-		aboutJob("pick", "[通知] pick **完成**", "第一問"),
-		aboutJob("pick", `${`[通知] ${long}`.slice(0, NOTICE_KEPT - 1)}…`, "第二問"),
+		aboutJob(PICK, "[通知] pick **完成**", "第一問"),
+		aboutJob(PICK, `${`[通知] ${long}`.slice(0, NOTICE_KEPT - 1)}…`, "第二問"),
 	]);
 });
 
@@ -715,24 +726,52 @@ test("a notice with a detail is kept in its topic as its detail, cut to what is 
 
 	human.emit(withDetail("pane 問要不要合併", "pane 問要不要合併\n\n它這一輪的回覆：\nPR #346 加了 X"));
 	await sent(1);
-	expect(await asked("一")).toBe(aboutJob(PANE.name, "pane 問要不要合併\n\n它這一輪的回覆：\nPR #346 加了 X", "一"));
+	expect(await asked("一")).toBe(aboutJob(PANE, "pane 問要不要合併\n\n它這一輪的回覆：\nPR #346 加了 X", "一"));
 
 	api.refusing.set("sendRichMessage", 1);
 	human.emit(withDetail("pane **又問**", "pane 又問，全文"));
 	await sent(2);
-	expect(await asked("二")).toBe(aboutJob(PANE.name, "pane 又問，全文", "二"));
+	expect(await asked("二")).toBe(aboutJob(PANE, "pane 又問，全文", "二"));
 
 	// Over 32 KB in UTF-8, so HTML parts from the start; its detail longer than what is kept.
 	const detail = `pane 的長回覆 ${"字".repeat(NOTICE_KEPT)}`;
 	human.emit(withDetail(`pane 的長報告 ${"字".repeat(11_000)}`, detail));
 	await sent(5);
-	expect(await asked("三")).toBe(aboutJob(PANE.name, `${detail.slice(0, NOTICE_KEPT - 1)}…`, "三"));
+	expect(await asked("三")).toBe(aboutJob(PANE, `${detail.slice(0, NOTICE_KEPT - 1)}…`, "三"));
 
 	// The newest with no detail is kept as it went.
 	human.emit(notice("pane 結束", PANE));
 	await vi.waitFor(() => expect(api.sent.at(-1)?.text).toBe("[通知] pane 結束"));
 	await pause();
-	expect(await asked("四")).toBe(aboutJob(PANE.name, "[通知] pane 結束", "四"));
+	expect(await asked("四")).toBe(aboutJob(PANE, "[通知] pane 結束", "四"));
 	expect(api.sent.every((each) => each.thread === api.topics[0]?.message_thread_id)).toBe(true);
 	expect(errorsOf(onError).filter((error) => !error.includes("sendRichMessage"))).toEqual([]);
+});
+
+test("a topic recorded before the detail or the notice was kept still gives its job, named as soma's tools take it", async () => {
+	const { api, apiBase } = await bot();
+	const store = await db();
+	const { human, onError } = start(apiBase, { jobTopics: store.jobTopics() });
+	human.emit({ ...notice("pane 問要不要合併", PANE), detail: "pane 問要不要合併，全文" });
+	human.emit(notice("pick 開始", PICK));
+	await vi.waitFor(() => expect(api.topics).toHaveLength(2));
+	await pause();
+	const [pane, pick] = api.topics.map((topic) => topic.message_thread_id);
+	// As 5e10f5d recorded a foreign agent's topic, its newest notice the text sent, and as milestone 2 recorded a job's.
+	await store.root.commit(async (tx) => {
+		(await tx.doc(JobTopicsDoc, store.root.id)).topics = [
+			{ client: TELEGRAM, job: PANE.key, thread: pane ?? 0, name: PANE.name, notice: "[問題] pane 問要不要合併" },
+			{ client: TELEGRAM, job: PICK.key, thread: pick ?? 0 },
+		];
+	}, context);
+	api.deliver("說明", CHAT, undefined, pane);
+	await vi.waitFor(() => expect(human.inputs).toHaveLength(1));
+	api.deliver("進度呢", CHAT, undefined, pick);
+	await vi.waitFor(() => expect(human.inputs).toHaveLength(2));
+
+	expect(human.inputs.map(({ content }) => content)).toEqual([
+		aboutJob(PANE, "[問題] pane 問要不要合併", "說明"),
+		aboutJob(PICK, undefined, "進度呢", PICK.key),
+	]);
+	expect(onError).not.toHaveBeenCalled();
 });

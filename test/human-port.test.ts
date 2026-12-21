@@ -475,6 +475,30 @@ describe("push target and escalation", () => {
 		]);
 	});
 
+	test("an unheeded question with a detail is pushed again with it, so its job's topic keeps the detail", async () => {
+		const { root, open, notices, advance } = await pushing();
+		const { human, seen } = await open();
+		await human.submit({ content: "嗨", entry: { kind: TERMINAL }, requestId: "terminal:1" });
+		await root.waitForIdle(context);
+		const job = cardJob("card-a");
+		const detail = "card-a waits\n\n它這一輪的回覆：\nPR #346 https://github.com/musingfox/soma/pull/346";
+		await root.submit(
+			{
+				type: "write",
+				entry: aboutJob(withDetail(noticeEntry("question", "action", "card-a waits"), detail), job),
+			},
+			context,
+		);
+		await vi.waitFor(() => expect(notices(seen)).toHaveLength(1));
+
+		advance(16 * MIN);
+		await vi.waitFor(() => expect(notices(seen)).toHaveLength(2));
+		expect(notices(seen).map((notice) => [notice.content, ringing(notice), notice.job, notice.detail])).toEqual([
+			["card-a waits", TERMINAL, job, detail],
+			["card-a waits", TELEGRAM, job, detail],
+		]);
+	});
+
 	test("a question the human typed after is not pushed again", async () => {
 		const { root, open, notices, settle, advance } = await pushing();
 		const { human, seen } = await open();

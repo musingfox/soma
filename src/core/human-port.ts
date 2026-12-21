@@ -69,7 +69,7 @@ import {
 	summaries,
 	textOf,
 } from "./hold.ts";
-import { aboutJob, failureContent, failureReason, isForwarded, NOTICE, noticeEntry } from "./notice.ts";
+import { aboutJob, failureContent, failureReason, isForwarded, NOTICE, noticeEntry, withDetail } from "./notice.ts";
 import { reopener } from "./reopen.ts";
 import { replies } from "./reply.ts";
 
@@ -589,7 +589,14 @@ export async function openHumanPort(
 									`notice:${entry.id}`,
 									messageClass,
 									kind === "question"
-										? { kind, content, ...(choices && { choices }), ...(foreign && { foreign }), ...(job && { job }) }
+										? {
+												kind,
+												content,
+												...(choices && { choices }),
+												...(foreign && { foreign }),
+												...(job && { job }),
+												...(detail !== undefined && { detail }),
+											}
 										: undefined,
 								),
 								replyTo,
@@ -883,8 +890,9 @@ export async function openHumanPort(
 					const verdict = escalation(pending, stored.presence, jobsNow, told, now(), escalateMs, said);
 					if (verdict === "wait") kept.push(pending);
 					if (verdict !== "due") continue;
-					const { kind, content, choices, job } = pending;
-					const escalated = noticeEntry(kind, messageClass, content, choices);
+					const { kind, content, choices, job, detail } = pending;
+					const asked = noticeEntry(kind, messageClass, content, choices);
+					const escalated = detail === undefined ? asked : withDetail(asked, detail);
 					const { data } = job === undefined ? escalated : aboutJob(escalated, job);
 					await tx.appendEntry(root.id, { kind: NOTICE, data: { ...data, target: defaultTarget } });
 				}

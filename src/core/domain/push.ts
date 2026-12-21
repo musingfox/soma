@@ -94,6 +94,11 @@ export type PendingPush = {
 	readonly foreign?: { readonly id: string; readonly told: Told[string] };
 	/** The job its notice is about, which the notice pushing it again is about too. */
 	readonly job?: NoticeJob;
+	/**
+	 * Its notice's detail, which the notice pushing it again carries too, so a client keeping it, as a job's topic keeps
+	 * its newest notice, does not trade it for the content; none on one kept before it was.
+	 */
+	readonly detail?: string;
 };
 
 /** The interface the human typed on last within `windowMs`, else `fallback` (ARCHITECTURE.md "Whom to push to"). */

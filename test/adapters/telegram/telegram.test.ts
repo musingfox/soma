@@ -24,7 +24,8 @@ import { eventBridge } from "../../../src/core/extensions/dispatch/bridge.ts";
 import { Dispatches, dispatchExtension } from "../../../src/core/extensions/dispatch/index.ts";
 import { Holds } from "../../../src/core/hold.ts";
 import { openHumanPort } from "../../../src/core/human-port.ts";
-import { Outboxes, openOutbox } from "../../../src/core/outbox.ts";
+import { aboutJob, cardJob, noticeEntry } from "../../../src/core/notice.ts";
+import { Outboxes, openItemMessages, openJobTopics, openOutbox } from "../../../src/core/outbox.ts";
 import type { HumanPort, SomaEvent } from "../../../src/ports/human.ts";
 import type { DeliveryRecord, Outbox } from "../../../src/ports/outbox.ts";
 import { fauxSummarizer } from "../../faux-summarizer.ts";
@@ -2197,6 +2198,59 @@ test("with topics, at summary, the line counting a job's question stays in the m
 	await vi.waitFor(() => expect(api.calls.at(-1)?.params.reply_markup).toEqual(chosen("已選：A")));
 	expect(agents.prompts).toEqual([{ agent: "pick", text: "A" }]);
 	expect(faux.state.callCount).toBe(0);
+	expect(onError).not.toHaveBeenCalled();
+});
+
+test("with topics, a message typed in a job's topic reaches the root model as about the job, with its newest notice, and the question it asks and its answer go to that topic", async () => {
+	const storage = new MemoryStorage();
+	const registry = createRegistry();
+	registry.install(askExtension({ storage, interfaces: [TELEGRAM] }));
+	const { faux, root, human } = await core(registry, storage);
+	const { api, apiBase } = await bot();
+	api.hasTopics = true;
+	const { onError } = start(human, apiBase, vi.fn(), {
+		topics: true,
+		jobTopics: openJobTopics(root, TELEGRAM, context),
+		items: openItemMessages(root, TELEGRAM, context),
+	});
+	await root.submit(
+		{ type: "write", entry: aboutJob(noticeEntry("report", "outcome", "pick 開了 PR #345"), cardJob("pick")) },
+		context,
+	);
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	const thread = api.topics[0]?.message_thread_id ?? 0;
+
+	const seenByModel: string[] = [];
+	faux.setResponses([
+		(request: { messages: { role: string; content: unknown }[] }) => {
+			seenByModel.push(JSON.stringify(request.messages.at(-1)?.content));
+			return fauxAssistantMessage([fauxToolCall("ask", { question: "要我看 diff 嗎？", options: ["要", "不用"] })], {
+				stopReason: "toolUse",
+			});
+		},
+		fauxAssistantMessage("我先等你決定。"),
+	]);
+	const typed = api.deliver("這個 PR 的內容是什麼", CHAT, undefined, thread);
+	await vi.waitFor(() => expect(api.sent).toHaveLength(3));
+	await pause();
+
+	expect(seenByModel).toHaveLength(1);
+	expect(seenByModel[0]).toContain(JSON.stringify("[Telegram 討論串「pick」]").slice(1, -1));
+	expect(seenByModel[0]).toContain(
+		JSON.stringify("<<<\n[通知] pick 開了 PR #345\n>>>\n\n這個 PR 的內容是什麼").slice(1, -1),
+	);
+	expect(
+		api.sent.slice(1).map(({ text, thread, disable_notification }) => [text, thread, disable_notification]),
+	).toEqual([
+		["[問題] 要我看 diff 嗎？", thread, undefined],
+		["我先等你決定。", thread, true],
+	]);
+	expect(api.sent[1]?.reply_markup?.inline_keyboard.flat().map((button) => button.text)).toEqual(["要", "不用"]);
+	expect(api.drafts.length).toBeGreaterThan(0);
+	expect(api.drafts.every((draft) => draft.thread === thread && draft.draft_id === typed.message.message_id)).toBe(
+		true,
+	);
+	expect(api.reactions.map(({ emoji }) => emoji)).toEqual(["👀", "👍"]);
 	expect(onError).not.toHaveBeenCalled();
 });
 

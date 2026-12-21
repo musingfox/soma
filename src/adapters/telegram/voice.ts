@@ -150,18 +150,26 @@ export function speechPrompt(spoken: Spoken): { system: string; user: string } {
 		one
 			? "Write what you would say: one or two short sentences in Traditional Chinese (繁體中文), never in English except"
 			: "Write what you would say: one short sentence for each notice, in Traditional Chinese (繁體中文), never in English except",
-		"for a name. Say only what the notice says: who (the agent or job, and where it works, by its project or tab name",
-		"as the notice names it) and what happened or what it asks. When it asks the human to decide or answer, say what;",
-		"when it gives a recommendation, say it too, as yours (我建議) unless the notice says whose it is. When it asks",
+		"for a name. Say only what the notice says: who (the agent or job, and where it works when the notice says, by its",
+		"project or tab name) and what happened or what it asks. When it asks the human to decide, answer, approve, handle",
+		"or note something (such as 要你決定, 要你回答, 在等你核准, 要你處理 or 要你注意), say so and what; when it gives a",
+		"recommendation, say it too, as yours (我建議) unless the notice says whose it is. When it asks",
 		"nothing, tell it as news.",
 		"Add nothing of your own: no wait, decision, request, recommendation, reason or fact the notice does not state,",
-		"and do not say whether the human needs to act unless the notice says so.",
+		"and do not say whether the human needs to act unless the notice says so. Give a reason only in the notice's words.",
+		"An agent name that ends in a random suffix of letters and digits, such as w-site-search-a41c, is an id: call that",
+		"agent by the words before the suffix, without the w- in front (site-search 那個 agent).",
 		"Never say an id, a hash, a session, branch or card name, a file path, code, a command, a URL, or the list of",
 		"options or buttons. Do not read the screen out. Write for the ear: plain sentences, no markdown, no lists, no",
 		"quotes.",
 		"Reply with the sentences only.",
-		"For example, for a question: cyris 的 claude-code 想刪掉舊的建置目錄，在等你批准；我建議批准，那是它這次任務自己建出來的。",
-		"For news: soma-web 的建置跑完了，沒有錯誤。",
+		"Three examples, each a notice and what you would say of it:",
+		"(1) 要你決定：外部 agent hermes（session docs）在等你核准權限：「npm install marked」。建議選「Yes」，理由：它要用這個套件把文件轉成網頁。",
+		"→ hermes 在等你核准安裝一個套件；我建議核准，理由是它要用這個套件把文件轉成網頁。",
+		"(2) agent w-site-search-a41c（卡片 site-search）這一輪結束了：結果：完成。搜尋框加上了自動完成，測試都通過。",
+		"→ site-search 那個 agent 這一輪做完了，搜尋框加上了自動完成，測試都通過。",
+		"(3) 要你注意：atlas 的部署連續逾時三次。僅供參考：atlas 把日誌格式改完了。",
+		"→ atlas 的部署連續逾時三次，要你注意；另外它把日誌格式改完了。",
 	].join(" ");
 	if (one) return { system, user: ["The notice:", "<<<", within(spoken.trim(), NOTICE_LIMIT), ">>>"].join("\n") };
 	const notices = spoken.map((content) => withoutFences(content).join("\n").trim()).filter((content) => content !== "");

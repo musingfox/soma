@@ -309,7 +309,9 @@ describe("the script a model writes for a voice", () => {
 		expect(system).toMatch(/Say only what the notice says/);
 		expect(system).toMatch(/Add nothing of your own: no wait, decision, request, recommendation, reason or fact/);
 		expect(system).toMatch(/When it asks\s+nothing, tell it as news/);
-		expect(system).toMatch(/when it gives a recommendation, say it too/);
+		expect(system).toMatch(/when it gives a\s+recommendation, say it too/);
+		expect(system).toMatch(/要你決定, 要你回答, 在等你核准, 要你處理 or 要你注意\), say so and what/);
+		expect(system).toMatch(/ends in a random suffix of letters and digits, .* is an id/);
 		expect(system).not.toMatch(/waiting on/);
 		expect(system).toMatch(
 			/Never say an id, a hash, .*branch.*a file path, code, .*a URL, or the list of options or buttons/s,

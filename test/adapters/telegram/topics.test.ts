@@ -450,3 +450,249 @@ test("a job whose name is longer than a topic's gets a topic named by its first 
 	expect(api.topics.map((topic) => topic.name)).toEqual([name.slice(0, 128)]);
 	expect(api.sent[0]?.thread).toBe(api.topics[0]?.message_thread_id);
 });
+
+/** What the model is given of `text` written in the topic of job `name`, whose newest notice there is `notice`. */
+const aboutJob = (name: string, notice: string | undefined, text: string) =>
+	[
+		`[Telegram 討論串「${name}」] 人在這個 job 的討論串裡寫了這則訊息，說的是這個 job。`,
+		notice === undefined
+			? "soma 沒有記下送到這個討論串的通知。"
+			: `soma 送到這個討論串的最新通知：\n<<<\n${notice}\n>>>`,
+		text,
+	].join("\n\n");
+
+test("a message typed in a job's topic is an input about the job carrying its newest notice there; the round's draft, answer and failure go to that topic", async () => {
+	const { api, apiBase } = await bot();
+	const store = await db();
+	const { human, onError } = start(apiBase, { jobTopics: store.jobTopics(), items: store.items(), draftIntervalMs: 0 });
+	human.emit(notice("pick 第一輪", PICK));
+	human.emit(notice("外部 agent 在問 PR #345", PICK));
+	human.emit(notice("pane 在問", PANE));
+	await vi.waitFor(() => expect(api.sent).toHaveLength(3));
+	const thread = api.topics[0]?.message_thread_id ?? 0;
+
+	// Written in the topic, replying to nothing: Telegram's forums make it a reply to the topic's opening message.
+	const typed = api.deliver("這個 PR 的內容是什麼", CHAT, undefined, thread);
+	expect(typed.message.reply_to_message).toMatchObject({ message_id: thread, forum_topic_created: { name: "pick" } });
+	await vi.waitFor(() => expect(human.inputs).toHaveLength(1));
+	const requestId = `telegram:${typed.message.message_id}@${thread}`;
+	expect(human.inputs).toEqual([
+		{
+			content: aboutJob("pick", "[通知] 外部 agent 在問 PR #345", "這個 PR 的內容是什麼"),
+			entry: { kind: TELEGRAM, data: { messageId: typed.message.message_id, thread, job: PICK.key } },
+			requestId,
+		},
+	]);
+	expect(human.replies).toEqual([]);
+	await vi.waitFor(() => expect(api.reactions).toEqual([{ message_id: typed.message.message_id, emoji: "👀" }]));
+
+	// The draft is shown in the topic, its stop button stops this round.
+	await vi.waitFor(() => expect(api.drafts.length).toBeGreaterThan(0));
+	human.emit({ type: "partial", requestIds: [requestId], content: "我去看一下" });
+	await vi.waitFor(() => expect(api.drafts.at(-1)?.text).toBe("我去看一下"));
+	expect(api.drafts.map((draft) => [draft.draft_id, draft.thread])).toEqual(
+		api.drafts.map(() => [typed.message.message_id, thread]),
+	);
+	api.stopGeneration(typed.message.message_id, CHAT);
+	await vi.waitFor(() => expect(human.stops).toEqual([requestId]));
+
+	human.emit({ type: "answer", requestId, content: "PR #345 改了登入流程" });
+	const failing = api.deliver("再說一次", CHAT, undefined, thread);
+	await vi.waitFor(() => expect(human.inputs).toHaveLength(2));
+	human.emit({ type: "failure", requestId: `telegram:${failing.message.message_id}@${thread}`, reason: "模型出錯" });
+	await vi.waitFor(() => expect(api.sent).toHaveLength(5));
+	await pause();
+
+	expect(api.sent.slice(3)).toEqual([
+		{ chat_id: CHAT, text: "PR #345 改了登入流程", rich: true, thread, message_thread_id: thread },
+		{ chat_id: CHAT, text: "[失敗] 模型出錯", rich: true, thread, message_thread_id: thread },
+	]);
+	expect(onError).not.toHaveBeenCalled();
+});
+
+test("the newest notice a topic's message carries is its job's own, not soma's answer there, and is read back after a restart", async () => {
+	const { api, apiBase } = await bot();
+	const store = await db();
+	const first = start(apiBase, { jobTopics: store.jobTopics() });
+	first.human.emit(notice("pick 完成", PICK));
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	const thread = api.topics[0]?.message_thread_id ?? 0;
+	const asked = api.deliver("結果呢", CHAT, undefined, thread);
+	await vi.waitFor(() => expect(first.human.inputs).toHaveLength(1));
+	first.human.emit({
+		type: "answer",
+		requestId: `telegram:${asked.message.message_id}@${thread}`,
+		content: "它改好了",
+	});
+	first.human.emit(notice("pane 在問", PANE));
+	await vi.waitFor(() => expect(api.sent).toHaveLength(3));
+	expect(api.sent[1]?.thread).toBe(thread);
+	await first.stop();
+
+	const second = start(apiBase, { jobTopics: store.jobTopics() });
+	api.deliver("那下一步呢", CHAT, undefined, thread);
+	await vi.waitFor(() => expect(second.human.inputs).toHaveLength(1));
+	expect(second.human.inputs[0]?.content).toBe(aboutJob("pick", "[通知] pick 完成", "那下一步呢"));
+});
+
+test("in a job's topic, a reply to a report or to the topic's opening message is about the job, and a reply to an item still goes to its agent", async () => {
+	const { api, apiBase } = await bot();
+	const store = await db();
+	const { human } = start(apiBase, { jobTopics: store.jobTopics(), items: store.items() });
+	human.emit(notice("pick 卡在提示上", PICK, PROMPT));
+	human.emit(notice("pick 的報告", PICK));
+	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
+	const thread = api.topics[0]?.message_thread_id ?? 0;
+	const [item, report] = api.receipts.map((receipt) => receipt.message_id);
+
+	api.deliver("1", CHAT, item);
+	await vi.waitFor(() => expect(human.replies).toHaveLength(1));
+	const toReport = api.deliver("報告說什麼", CHAT, report);
+	const toOpener = api.deliver("從頭說", CHAT, thread);
+	await vi.waitFor(() => expect(human.inputs).toHaveLength(2));
+
+	expect(human.replies.map(({ target, text }) => [target, text])).toEqual([[PROMPT, "1"]]);
+	expect(human.inputs.map(({ content, requestId }) => [content, requestId])).toEqual([
+		[aboutJob("pick", "[通知] pick 的報告", "報告說什麼"), `telegram:${toReport.message.message_id}@${thread}`],
+		[aboutJob("pick", "[通知] pick 的報告", "從頭說"), `telegram:${toOpener.message.message_id}@${thread}`],
+	]);
+});
+
+test("a message in a topic no job has, in the main chat, or in a job's topic with topics off, is an input as before, answered in the main chat", async () => {
+	const { api, apiBase } = await bot();
+	const store = await db();
+	const first = start(apiBase, { jobTopics: store.jobTopics() });
+	first.human.emit(notice("pick 完成", PICK));
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	const thread = api.topics[0]?.message_thread_id ?? 0;
+	// A topic the human made, which no job has.
+	const made = await fetch(`${apiBase}/bot${TOKEN}/createForumTopic`, {
+		method: "POST",
+		headers: { "content-type": "application/json" },
+		body: JSON.stringify({ chat_id: CHAT, name: "mine" }),
+	});
+	const mine = ((await made.json()) as { result: { message_thread_id: number } }).result.message_thread_id;
+
+	const inMine = api.deliver("我自己的討論串", CHAT, undefined, mine);
+	const inMain = api.deliver("主聊天室", CHAT);
+	await vi.waitFor(() => expect(first.human.inputs).toHaveLength(2));
+	for (const { message } of [inMine, inMain])
+		first.human.emit({ type: "answer", requestId: `telegram:${message.message_id}`, content: `回 ${message.text}` });
+	await vi.waitFor(() => expect(api.sent).toHaveLength(3));
+	await first.stop();
+
+	const off = start(apiBase, { jobTopics: store.jobTopics(), topics: false });
+	const inJob = api.deliver("關掉時", CHAT, undefined, thread);
+	await vi.waitFor(() => expect(off.human.inputs).toHaveLength(1));
+
+	expect([...first.human.inputs, ...off.human.inputs]).toEqual(
+		[inMine, inMain, inJob].map(({ message }) => ({
+			content: message.text,
+			entry: { kind: TELEGRAM, data: { messageId: message.message_id } },
+			requestId: `telegram:${message.message_id}`,
+		})),
+	);
+	expect(where(api).slice(1)).toEqual([
+		["回 我自己的討論串", undefined],
+		["回 主聊天室", undefined],
+	]);
+});
+
+test("the answer to an input written in a job's topic goes there after a restart too, and to the main chat once the topic is gone", async () => {
+	const { api, apiBase } = await bot();
+	const store = await db();
+	const first = start(apiBase, { jobTopics: store.jobTopics() });
+	first.human.emit(notice("pick 完成", PICK));
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	const thread = api.topics[0]?.message_thread_id ?? 0;
+	const before = api.deliver("重啟前問的", CHAT, undefined, thread);
+	const gone = api.deliver("刪掉前問的", CHAT, undefined, thread);
+	await vi.waitFor(() => expect(first.human.inputs).toHaveLength(2));
+	await first.stop();
+
+	// The requestId is what the core keeps of the input, and gives back with its round's answer.
+	const second = start(apiBase, { jobTopics: store.jobTopics() });
+	second.human.emit({
+		type: "answer",
+		requestId: `telegram:${before.message.message_id}@${thread}`,
+		content: "重啟後答",
+	});
+	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
+	api.deleteTopic(thread);
+	second.human.emit({
+		type: "answer",
+		requestId: `telegram:${gone.message.message_id}@${thread}`,
+		content: "刪掉後答",
+	});
+	await vi.waitFor(() => expect(api.sent).toHaveLength(3));
+
+	expect(where(api).slice(1)).toEqual([
+		["重啟後答", thread],
+		["刪掉後答", undefined],
+	]);
+	expect(errorsOf(second.onError)).toEqual([
+		`topics: topic ${thread} is gone (sendRichMessage: Bad Request: message thread not found); the message goes to the main chat`,
+	]);
+});
+
+test("a question soma's model asks in a round started in a job's topic goes to that topic with its buttons and voice; one from the main chat stays there", async () => {
+	const { api, apiBase } = await bot();
+	const store = await db();
+	const render = vi.fn(async () => new Uint8Array(7).fill(1));
+	const { human } = start(apiBase, { jobTopics: store.jobTopics(), voice: true, renderVoice: render });
+	human.emit(notice("pick 完成", PICK));
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	const thread = api.topics[0]?.message_thread_id ?? 0;
+	const typed = api.deliver("要看 diff 嗎", CHAT, undefined, thread);
+	await vi.waitFor(() => expect(human.inputs).toHaveLength(1));
+	await vi.waitFor(() => expect(api.voices).toHaveLength(1));
+
+	const question = (id: string, requestIds: string[]): NoticeEvent => ({
+		type: "notice",
+		kind: "question",
+		class: "action",
+		content: "要我看 diff 嗎？",
+		choices: { question: id, options: OPTIONS },
+		requestIds,
+	});
+	human.emit(question("q1", [`telegram:${typed.message.message_id}@${thread}`, "web:1"]));
+	human.emit(question("q2", ["web:2", "telegram:77"]));
+	await vi.waitFor(() => expect(api.sent).toHaveLength(3));
+	await vi.waitFor(() => expect(api.voices).toHaveLength(3));
+
+	expect(where(api).slice(1)).toEqual([
+		["[問題] 要我看 diff 嗎？", thread],
+		["[問題] 要我看 diff 嗎？", undefined],
+	]);
+	expect(api.sent[1]?.reply_markup?.inline_keyboard.flat().map((button) => button.callback_data)).toEqual([
+		"ask/q1/1",
+		"ask/q1/2",
+	]);
+	expect(api.voices.map((voice) => voice.thread)).toEqual([thread, thread, undefined]);
+});
+
+test("a notice that went to its topic as HTML parts, refused as a rich message or too long for one, is the newest there too", async () => {
+	const { api, apiBase } = await bot();
+	const store = await db();
+	const { human } = start(apiBase, { jobTopics: store.jobTopics() });
+	api.refusing.set("sendRichMessage", 1);
+	human.emit(notice("pick **完成**", PICK));
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	const thread = api.topics[0]?.message_thread_id ?? 0;
+	api.deliver("第一問", CHAT, undefined, thread);
+	await vi.waitFor(() => expect(human.inputs).toHaveLength(1));
+
+	// Over 32 KB in UTF-8: HTML parts from the start, shown as text, kept to its first 1000 characters.
+	const long = `pick 的長報告 <b>${"字".repeat(11_000)}`;
+	human.emit(notice(long, PICK));
+	await vi.waitFor(() => expect(api.sent.length).toBeGreaterThan(2));
+	await pause();
+	api.deliver("第二問", CHAT, undefined, thread);
+	await vi.waitFor(() => expect(human.inputs).toHaveLength(2));
+
+	expect(api.sent.every((sent) => sent.thread === thread && sent.rich === undefined)).toBe(true);
+	expect(human.inputs.map(({ content }) => content)).toEqual([
+		aboutJob("pick", "[通知] pick **完成**", "第一問"),
+		aboutJob("pick", `${`[通知] ${long}`.slice(0, 999)}…`, "第二問"),
+	]);
+});

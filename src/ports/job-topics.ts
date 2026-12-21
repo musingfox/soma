@@ -21,8 +21,8 @@ export interface JobTopics {
 	/** Forgets `job`'s topic while it is still `thread`: the chat says that topic is gone. */
 	forget(job: string, thread: number): Promise<void>;
 	/**
-	 * Records `notice`, the text of a notice about `job` sent to its topic `thread`, as the newest there, cut to what is
-	 * kept, with the job's name; a topic not recorded, or since replaced, is left.
+	 * Records `notice`, the detail of a notice about `job` sent to its topic `thread`, or its text when it has none, as the
+	 * newest there, cut to what is kept, with the job's name; a topic not recorded, or since replaced, is left.
 	 */
 	noticed(job: NoticeJob, thread: number, notice: string): Promise<void>;
 	/** The job whose topic is `thread`, if one is recorded. */

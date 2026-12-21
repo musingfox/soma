@@ -11,7 +11,7 @@ import { Questions } from "../src/core/extensions/ask/index.ts";
 import { Dispatches, dispatchExtension } from "../src/core/extensions/dispatch/index.ts";
 import { Holds, SUMMARY_SAID, type Summarizer } from "../src/core/hold.ts";
 import { openHumanPort, Pushes, type PushOptions } from "../src/core/human-port.ts";
-import { noticeEntry, withDetail } from "../src/core/notice.ts";
+import { aboutJob, cardJob, noticeEntry, withDetail } from "../src/core/notice.ts";
 import type { AgentState } from "../src/ports/agent.ts";
 import type { SomaEvent } from "../src/ports/human.ts";
 
@@ -552,6 +552,37 @@ describe("summary", () => {
 		]);
 		expect(prompts.filter((each) => each.startsWith("[summary]"))).toEqual([]);
 		expect(await held()).toEqual([]);
+	});
+
+	test("a question sent again after the summary keeps its job and its detail, which a client keeps as the job's newest notice", async () => {
+		const { root, open, advance, job, held, notices, settle } = await holdingPort();
+		await job(blocked);
+		const { seen } = await open();
+		const asked = "要讓 a 執行嗎？";
+		const detail = `${asked}\n\n畫面全文：\napprove Bash: touch probe.txt`;
+		await root.submit(
+			{
+				type: "write",
+				entry: aboutJob(withDetail(noticeEntry("question", "action", asked, choices), detail), cardJob("a")),
+			},
+			context,
+		);
+		await vi.waitFor(async () => expect(await held()).toHaveLength(1));
+		const before = notices(seen).length;
+
+		advance(30 * MIN);
+		await vi.waitFor(() => expect(notices(seen)).toHaveLength(before + 2));
+		await settle();
+		expect(notices(seen).at(-1)).toEqual({
+			type: "notice",
+			kind: "question",
+			class: "action",
+			content: asked,
+			choices,
+			job: cardJob("a"),
+			detail,
+			delivery: { [TELEGRAM]: "quiet", [TERMINAL]: "log" },
+		});
 	});
 
 	test("a pinned summary with nothing to tell nor send again sends no notice, and still ends its attempt", async () => {

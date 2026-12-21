@@ -552,7 +552,18 @@ export async function openHumanPort(
 			if (forwarded) for (const requestId of placed.values()) emit({ type: "notice", kind: "forwarded", requestId });
 			if (entry.kind !== NOTICE) continue;
 			shown.entry = Math.max(shown.entry ?? 0, entry.id);
-			const { kind, content, choices, foreign, target, delivery, replyTo = [], again, job } = entry.data as NoticeData;
+			const {
+				kind,
+				content,
+				choices,
+				foreign,
+				target,
+				delivery,
+				replyTo = [],
+				again,
+				job,
+				detail,
+			} = entry.data as NoticeData;
 			const messageClass = classOf(entry.data as { class?: unknown });
 			// The interfaces an earlier notice of this round replied to; the round starts at its run's first entry, and past a
 			// stopped round before it.
@@ -601,7 +612,8 @@ export async function openHumanPort(
 			const item = itemOf(choices, foreign);
 			remember(item, notice);
 			if (unheard !== undefined && item !== undefined) unheardItems.add(itemKey(item));
-			emit(notice);
+			// Its detail goes with it as told, never into the notices kept for a later subscriber, which are stored whole.
+			emit(detail === undefined ? notice : { ...notice, detail });
 		}
 		storeShown();
 		// By answer, the earliest entry of the inputs it settles here, where its round starts: a round's inputs all settle

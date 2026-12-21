@@ -952,12 +952,12 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		}
 	};
 	/**
-	 * A notice sent to its job's topic, `text` as it went, is recorded there as the newest, which a message the human
-	 * writes in that topic carries to the model. One that cannot be recorded is reported.
+	 * A notice sent to its job's topic is recorded there as the newest, which a message the human writes in that topic
+	 * carries to the model: its `detail` when it has one, else `text` as it went. One that cannot be recorded is reported.
 	 */
-	const noted = async (place: Place, text: () => string) => {
+	const noted = async (place: Place, text: () => string, detail: string | undefined) => {
 		if (place.job === undefined || place.thread === undefined || jobTopics === undefined || signal.aborted) return;
-		await jobTopics.noticed(place.job, place.thread, text()).catch((error: unknown) => {
+		await jobTopics.noticed(place.job, place.thread, detail ?? text()).catch((error: unknown) => {
 			if (!signal.aborted) onError(error);
 		});
 	};
@@ -966,7 +966,8 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	 * which goes as HTML parts once Telegram refuses it, its record turned to those parts first; parts from part `from`.
 	 * A record that cannot be turned is left sending, so the next start tries the rich message again. A message about a
 	 * job goes to the job's topic, looked up, or made, before its first part, here on the queue, so the order holds, and
-	 * is recorded as the newest notice there once it went, or was refused.
+	 * is recorded as the newest notice there once it went, or was refused, as its `detail` when it has one; a message a
+	 * restart sends again has none, which lives in memory only, and is recorded as it went.
 	 */
 	const deliver = async (
 		parts: readonly string[],
@@ -974,12 +975,13 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		id?: string,
 		from = 0,
 		earlier: readonly number[] = [],
+		detail?: string,
 	) => {
 		const place = await placeOf(extra);
 		const { rich, ...plain } = extra;
 		if (rich !== true) {
 			await sendParts(parts, from, extra, place, id, earlier);
-			return noted(place, () => parts.map(htmlToPlain).join("\n"));
+			return noted(place, () => parts.map(htmlToPlain).join("\n"), detail);
 		}
 		const { markup, silent = false, prompt, target, replyTo } = extra;
 		const markdown = parts[0] ?? EMPTY_ANSWER;
@@ -1002,7 +1004,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			const messageId = messageIdOf(sent);
 			if (messageId !== undefined) await remember(target, [messageId], markup && messageId);
 			if (outbox !== undefined && id !== undefined) await recorded(outbox.accepted(id, 0, messageId ?? 0));
-			return noted(place, () => markdown);
+			return noted(place, () => markdown, detail);
 		} catch (error) {
 			if (signal.aborted) return;
 			onError(error);
@@ -1011,7 +1013,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		const html = messageParts(markdown);
 		if (outbox !== undefined && id !== undefined && !(await recorded(outbox.replace(id, html, plain)))) return;
 		await sendParts(html, 0, plain, place, id);
-		await noted(place, () => markdown);
+		await noted(place, () => markdown, detail);
 	};
 	// One at a time, so a long answer's parts and the messages after it arrive in order, a wait for flood control or for
 	// Telegram to answer included. First what a stop or a crash left unsent, before anything this process sends; its
@@ -1064,7 +1066,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		return opened;
 	};
 	// With `topics`, a message about a job goes to its topic, and a reply to a message in a topic, or an answer to an input
-	// written in a job's topic, to that topic.
+	// written in a job's topic, to that topic. `detail`, a notice's full material, is what its job's topic keeps of it.
 	const send = (
 		text: string,
 		markup?: object,
@@ -1075,6 +1077,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			replyTo,
 			job,
 			thread,
+			detail,
 		}: {
 			silent?: boolean;
 			prompt?: Choices;
@@ -1082,6 +1085,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			replyTo?: number;
 			job?: NoticeJob | undefined;
 			thread?: number | undefined;
+			detail?: string | undefined;
 		} = {},
 	) => {
 		const extra: PartsExtra = {
@@ -1099,7 +1103,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		const [parts, shape]: [readonly string[], PartsExtra] =
 			Buffer.byteLength(markdown) <= RICH_LIMIT ? [[markdown], { rich: true, ...extra }] : [messageParts(text), extra];
 		const id = record(parts, shape);
-		sending = sending.then(async () => deliver(parts, shape, await id)).catch(reported);
+		sending = sending.then(async () => deliver(parts, shape, await id, 0, [], detail)).catch(reported);
 	};
 	// The voice messages of ringing notices, one at a time and in order, on a queue of their own: writing the script,
 	// rendering and a wait for flood control never hold a text back, and a voice may arrive after later texts. A script
@@ -1357,9 +1361,16 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 
 	// A push the core starts: it says whether this chat rings, shows it without a sound, or leaves it to the history.
 	// One that carries an item, a decision item or a job's or a foreign agent's question, is recorded with it, buttons or
-	// not. One about a job goes to its topic, and one about none that replies to an input written in a job's topic, a
-	// question soma's model asked, to that topic.
-	const push = (text: string, delivery: Delivery, choices?: Choices, job?: NoticeJob, thread?: number) => {
+	// not. One about a job goes to its topic, which keeps its detail as the newest notice there, and one about none that
+	// replies to an input written in a job's topic, a question soma's model asked, to that topic.
+	const push = (
+		text: string,
+		delivery: Delivery,
+		choices?: Choices,
+		job?: NoticeJob,
+		thread?: number,
+		detail?: string,
+	) => {
 		if (delivery === "log") return;
 		const markup = choices && keyboard(choices);
 		const target = replyTarget(choices);
@@ -1369,6 +1380,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			...(target && { target }),
 			job,
 			thread,
+			detail,
 		});
 	};
 	/** The topic of the first input from this chat among `requestIds`, when it was written in a job's topic. */
@@ -1385,7 +1397,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			} else {
 				const delivery = deliveryTo(event, ENTRY_KIND);
 				const thread = topicOfRound(event.requestIds);
-				push(label(event.kind, event.content), delivery, event.choices, event.job, thread);
+				push(label(event.kind, event.content), delivery, event.choices, event.job, thread, event.detail);
 				// A summary that is only its count line says nothing of what it counts: its voice speaks of those.
 				if (options.voice === true && delivery === "ring") speak(event.again ?? event.content, event.job, thread);
 			}

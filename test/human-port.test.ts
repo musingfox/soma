@@ -16,7 +16,7 @@ import { Dispatches, dispatchExtension } from "../src/core/extensions/dispatch/i
 import { schedule } from "../src/core/extensions/schedule/index.ts";
 import { openHarness } from "../src/core/harness.ts";
 import { ItemNotices, openHumanPort, Pushes, type PushOptions } from "../src/core/human-port.ts";
-import { aboutJob, cardJob, NOTICE, noticeEntry } from "../src/core/notice.ts";
+import { aboutJob, cardJob, NOTICE, noticeEntry, withDetail } from "../src/core/notice.ts";
 import type { SomaEvent } from "../src/ports/human.ts";
 import { ringing } from "./ringing.ts";
 
@@ -818,6 +818,34 @@ test("a foreign agent's prompt told with no buttons is an item told to a later s
 	human.subscribe((event) => first.push(event));
 	expect(first.filter((event) => event.type === "notice")).toHaveLength(1);
 	expect(first.some((event) => event.type === "waiting")).toBe(false);
+	const second: SomaEvent[] = [];
+	human.subscribe((event) => second.push(event));
+	expect(second.find((event) => event.type === "waiting")).toEqual({
+		type: "waiting",
+		notices: [{ type: "notice", kind: "question", class: "action", content: "外部 agent 卡住了" }],
+	});
+});
+
+test("a notice's detail goes with it as told, and not with the notice a later subscriber is told of its item", async () => {
+	const { harness, root } = await setup();
+	const human = await openHumanPort(harness, root, new FakeAgentPort(), context);
+	cleanup.push(() => human.close());
+	const told = { fingerprint: "f1", msg: "Do you want to proceed?" };
+	const detail = "外部 agent 卡住了\n\n它這一輪的回覆：\nPR #346 https://github.com/musingfox/soma/pull/346";
+	const first: SomaEvent[] = [];
+	human.subscribe((event) => first.push(event));
+	await root.commit(async (tx) => {
+		(await tx.doc(ForeignPrompts, root.id)).told = { "block:1": told };
+		await tx.appendEntry(
+			root.id,
+			withDetail(noticeEntry("question", "action", "外部 agent 卡住了", undefined, { id: "block:1", told }), detail),
+		);
+	}, context);
+	await vi.waitFor(() =>
+		expect(first.filter((event) => event.type === "notice")).toEqual([
+			{ type: "notice", kind: "question", class: "action", content: "外部 agent 卡住了", detail },
+		]),
+	);
 	const second: SomaEvent[] = [];
 	human.subscribe((event) => second.push(event));
 	expect(second.find((event) => event.type === "waiting")).toEqual({

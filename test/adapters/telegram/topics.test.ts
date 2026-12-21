@@ -6,7 +6,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { FakeHumanPort } from "../../../src/adapters/fake-human/index.ts";
 import { FakeBotApi } from "../../../src/adapters/fake-telegram/index.ts";
 import { runTelegram, type TelegramOptions } from "../../../src/adapters/telegram/index.ts";
-import { openItemMessages, openJobTopics, openOutbox } from "../../../src/core/outbox.ts";
+import { NOTICE_KEPT, openItemMessages, openJobTopics, openOutbox } from "../../../src/core/outbox.ts";
 import type { Choices, NoticeEvent, NoticeJob } from "../../../src/ports/human.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -682,7 +682,7 @@ test("a notice that went to its topic as HTML parts, refused as a rich message o
 	api.deliver("第一問", CHAT, undefined, thread);
 	await vi.waitFor(() => expect(human.inputs).toHaveLength(1));
 
-	// Over 32 KB in UTF-8: HTML parts from the start, shown as text, kept to its first 1000 characters.
+	// Over 32 KB in UTF-8: HTML parts from the start, shown as text, kept to its first NOTICE_KEPT characters.
 	const long = `pick 的長報告 <b>${"字".repeat(11_000)}`;
 	human.emit(notice(long, PICK));
 	await vi.waitFor(() => expect(api.sent.length).toBeGreaterThan(2));
@@ -693,6 +693,46 @@ test("a notice that went to its topic as HTML parts, refused as a rich message o
 	expect(api.sent.every((sent) => sent.thread === thread && sent.rich === undefined)).toBe(true);
 	expect(human.inputs.map(({ content }) => content)).toEqual([
 		aboutJob("pick", "[通知] pick **完成**", "第一問"),
-		aboutJob("pick", `${`[通知] ${long}`.slice(0, 999)}…`, "第二問"),
+		aboutJob("pick", `${`[通知] ${long}`.slice(0, NOTICE_KEPT - 1)}…`, "第二問"),
 	]);
+});
+
+test("a notice with a detail is kept in its topic as its detail, cut to what is kept, sent as one rich message, refused as one, or too long for one", async () => {
+	const { api, apiBase } = await bot();
+	const store = await db();
+	const { human, onError } = start(apiBase, { jobTopics: store.jobTopics() });
+	const withDetail = (content: string, detail: string): NoticeEvent => ({ ...notice(content, PANE), detail });
+	const asked = async (text: string) => {
+		const count = human.inputs.length;
+		api.deliver(text, CHAT, undefined, api.topics[0]?.message_thread_id ?? 0);
+		await vi.waitFor(() => expect(human.inputs).toHaveLength(count + 1));
+		return human.inputs.at(-1)?.content;
+	};
+	const sent = async (count: number) => {
+		await vi.waitFor(() => expect(api.sent.length).toBeGreaterThanOrEqual(count));
+		await pause();
+	};
+
+	human.emit(withDetail("pane 問要不要合併", "pane 問要不要合併\n\n它這一輪的回覆：\nPR #346 加了 X"));
+	await sent(1);
+	expect(await asked("一")).toBe(aboutJob(PANE.name, "pane 問要不要合併\n\n它這一輪的回覆：\nPR #346 加了 X", "一"));
+
+	api.refusing.set("sendRichMessage", 1);
+	human.emit(withDetail("pane **又問**", "pane 又問，全文"));
+	await sent(2);
+	expect(await asked("二")).toBe(aboutJob(PANE.name, "pane 又問，全文", "二"));
+
+	// Over 32 KB in UTF-8, so HTML parts from the start; its detail longer than what is kept.
+	const detail = `pane 的長回覆 ${"字".repeat(NOTICE_KEPT)}`;
+	human.emit(withDetail(`pane 的長報告 ${"字".repeat(11_000)}`, detail));
+	await sent(5);
+	expect(await asked("三")).toBe(aboutJob(PANE.name, `${detail.slice(0, NOTICE_KEPT - 1)}…`, "三"));
+
+	// The newest with no detail is kept as it went.
+	human.emit(notice("pane 結束", PANE));
+	await vi.waitFor(() => expect(api.sent.at(-1)?.text).toBe("[通知] pane 結束"));
+	await pause();
+	expect(await asked("四")).toBe(aboutJob(PANE.name, "[通知] pane 結束", "四"));
+	expect(api.sent.every((each) => each.thread === api.topics[0]?.message_thread_id)).toBe(true);
+	expect(errorsOf(onError).filter((error) => !error.includes("sendRichMessage"))).toEqual([]);
 });

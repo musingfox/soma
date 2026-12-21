@@ -195,6 +195,9 @@ export type NoticeEvent = {
 	// The job a job's question or report, or a foreign agent's prompt or turn end, is about; none on any other notice,
 	// a summary included, though a notice it sends again keeps its own.
 	readonly job?: NoticeJob;
+	// The full material the content was cut from (a job's whole reply, a prompt's whole screen), when the notice has it,
+	// so a client can keep what the job last said whole, as Telegram keeps a job topic's newest notice.
+	readonly detail?: string;
 	// On a summary that is only the line counting the notices its commit sends again: their contents, in the order they
 	// follow, so a client can tell what the line counts without reading its words.
 	readonly again?: string[];

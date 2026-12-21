@@ -32,7 +32,7 @@ import { saidQuestions } from "./extensions/ask/index.ts";
 import { ForeignPrompts } from "./extensions/dispatch/foreign.ts";
 import { Dispatches } from "./extensions/dispatch/index.ts";
 import { Stops } from "./extensions/stop/index.ts";
-import { aboutJob, noticeEntry } from "./notice.ts";
+import { aboutJob, noticeEntry, withDetail } from "./notice.ts";
 
 /**
  * A push as an interface would hold it, before it is keyed, timed and given its holders. `replyTo` names the interfaces
@@ -430,9 +430,10 @@ export function summaries({
 				await tx.appendEntry(root.id, delivered({ kind: notice.kind, data }, only(to, rings ? "ring" : "quiet")));
 				if (rings) doc.rang = now();
 			}
-			// Each with the job it is about, so it goes where that job's notices go; the summary is about none.
+			// Each with the job it is about, so it goes where that job's notices go, and its detail; the summary is about none.
 			for (const push of again) {
-				const notice = noticeEntry(push.kind, push.class, push.content, push.choices, push.foreign);
+				const entry = noticeEntry(push.kind, push.class, push.content, push.choices, push.foreign);
+				const notice = push.detail === undefined ? entry : withDetail(entry, push.detail);
 				const about = push.job === undefined ? notice : aboutJob(notice, push.job);
 				await tx.appendEntry(root.id, delivered(about, only(push.to, "quiet")));
 			}

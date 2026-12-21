@@ -195,6 +195,9 @@ test("a topic's newest notice is kept with the job's name, cut, found by thread,
 	expect(kept).toBe(`${"字".repeat(NOTICE_KEPT - 2)}…`);
 	await telegram.noticed(pick, 10, "字".repeat(NOTICE_KEPT));
 	expect((await telegram.ofThread(10))?.notice).toBe("字".repeat(NOTICE_KEPT));
+	// A whole turn's reply with its links, as ARCHITECTURE.md states the bound: 4000 units are kept whole.
+	await telegram.noticed(pick, 10, "字".repeat(4000));
+	expect((await telegram.ofThread(10))?.notice).toBe("字".repeat(4000));
 
 	// A new topic for the job starts with no notice, and the old thread is no longer the job's.
 	await telegram.record(pick.key, 12);
@@ -235,7 +238,7 @@ test("1000 jobs' topics, some recorded again and some forgotten, leave the store
 	expect(kept.bytes).toBeLessThan(64_000);
 });
 
-test("1000 jobs' topics, each sent three notices of the longest kept, leave the stored doc under 65 revisions and 1 MB", async () => {
+test("1000 jobs' topics, each sent three notices of the longest kept, leave the stored doc under 65 revisions and 3.5 MB", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "soma-topics-"));
 	cleanup.push(() => rm(directory, { recursive: true, force: true }));
 	const db = join(directory, "soma.sqlite");
@@ -252,7 +255,8 @@ test("1000 jobs' topics, each sent three notices of the longest kept, leave the 
 	expect((await telegram.ofThread(100_999))?.notice).toBe(`${notice(999, 3).slice(0, NOTICE_KEPT - 1)}…`);
 	await harness.close(context);
 
-	// The newest base, at most TOPICS_KEPT notices of NOTICE_KEPT characters, and the deltas after it, each one notice.
+	// The newest base, at most TOPICS_KEPT notices of NOTICE_KEPT characters, 2.4 MB, and the deltas after it, each one
+	// notice of 12 KB.
 	const sqlite = new DatabaseSync(db, { readOnly: true });
 	const kept = sqlite
 		.prepare(
@@ -261,7 +265,7 @@ test("1000 jobs' topics, each sent three notices of the longest kept, leave the 
 		.get("soma.topics") as { revisions: number; bytes: number };
 	sqlite.close();
 	expect(kept.revisions).toBeLessThanOrEqual(65);
-	expect(kept.bytes).toBeLessThan(1_000_000);
+	expect(kept.bytes).toBeLessThan(3_500_000);
 });
 
 test("200 messages of 2 KB queued at once, then delivered, leave the stored doc under 65 revisions and 64 KB", async () => {

@@ -184,7 +184,8 @@ export function openItemMessages(root: Conversation, client: string, context: Co
 
 /**
  * The topic of each job, by client: the job's key and the thread of its topic there, and once a notice went to it the
- * job's name and that notice's text, cut to `NOTICE_KEPT`. A record from before they were kept has neither.
+ * job's name and that notice's detail, or its text when it has none, cut to `NOTICE_KEPT`. A record from before they
+ * were kept has neither, and one from before the detail was kept has the text.
  */
 type StoredTopic = { client: string; job: string; thread: number; name?: string; notice?: string };
 
@@ -212,9 +213,10 @@ export const TOPICS_KEPT = 200;
 
 /**
  * The characters of a topic's newest notice kept, its start, which says what the job is at: enough for the model to
- * know what a message written there is about, and `TOPICS_KEPT` of them stay small, about 3 KB each in UTF-8 Chinese.
+ * answer a message written there from what the job said, a whole turn's reply with its links (1803 characters on
+ * 2026-12-21), and `TOPICS_KEPT` of them stay bounded, about 12 KB each in UTF-8 Chinese.
  */
-export const NOTICE_KEPT = 1000;
+export const NOTICE_KEPT = 4000;
 
 /** `notice` cut to `NOTICE_KEPT` UTF-16 units, never inside a surrogate pair, marked when cut. */
 const keptNotice = (notice: string) => {

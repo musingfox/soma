@@ -336,6 +336,12 @@ export class FakeBotApi {
 		};
 	}
 
+	/** A topic of `chatId` with thread `thread`, as one made before this fake ran: a send into it goes there. */
+	addTopic(chatId: number, thread: number, name: string): void {
+		this.topics.push({ chat_id: chatId, message_thread_id: thread, name });
+		this.#threads.set(thread, thread);
+	}
+
 	/** The topic is deleted, as the human deletes it in the chat: a send into it is refused from then on. */
 	deleteTopic(thread: number): void {
 		this.#deleted.add(thread);

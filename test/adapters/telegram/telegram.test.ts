@@ -373,6 +373,36 @@ test("each message becomes an input keyed by its message id; other chats are ign
 	});
 });
 
+test("a message the human wrote with no text is answered where it was written and its keys reported, never their values; a service message and another chat's are left", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	const { onError } = start(human, apiBase);
+	const raw = (message_id: number, fields: Record<string, unknown>, chat = CHAT) =>
+		api.deliverRaw({ message: { message_id, chat: { id: chat, type: "private" }, date: 1, ...fields } });
+
+	raw(500, { photo: [{ file_id: "secret-file" }], caption: "看這張圖" });
+	raw(501, { forum_topic_created: { name: "pick", icon_color: 0 }, message_thread_id: 501, is_topic_message: true });
+	raw(502, { pinned_message: { message_id: 9, chat: { id: CHAT }, date: 1 } });
+	raw(503, { sticker: { file_id: "s" } }, 7);
+	// With topics off, one written in a topic is answered by a reply alone, which Telegram puts in that topic.
+	raw(504, { voice: { file_id: "v" }, message_thread_id: 77, is_topic_message: true });
+	api.deliver("之後的字", CHAT);
+	await vi.waitFor(() => expect(human.inputs).toHaveLength(1));
+	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
+	await pause();
+
+	const told = { chat_id: CHAT, text: "soma 沒有從這則訊息拿到文字，所以什麼都沒做；請用文字再傳一次", rich: true };
+	expect(api.sent).toEqual([
+		{ ...told, reply_to: 500 },
+		{ ...told, reply_to: 504 },
+	]);
+	expect(onError.mock.calls.map(([error]) => (error instanceof Error ? error.message : String(error)))).toEqual([
+		"telegram: message 500 has no text, so soma took nothing from it; its keys: caption, chat, date, message_id, photo",
+		"telegram: message 504 has no text, so soma took nothing from it; its keys: chat, date, is_topic_message, message_id, message_thread_id, voice",
+	]);
+	expect(human.inputs.map(({ content }) => content)).toEqual(["之後的字"]);
+});
+
 test("only this client's answers, schedule rounds and notices reach the chat", async () => {
 	const human = new FakeHumanPort();
 	const { api, apiBase } = await bot();
@@ -2450,9 +2480,8 @@ test("with topics, text typed in a foreign agent's topic is its next prompt whil
 	expect(onError).not.toHaveBeenCalled();
 });
 
-// Marked `fails` while the bug stands, so the suite passes: the update loop takes a message from the chat only by its
-// `text`, and drops one without it in silence. The fix drops `.fails`.
-test.fails("with topics, the drop of 2026-12-21 rebuilt: message 1020 in a foreign agent's topic, with no text, is taken as an input or reported", async () => {
+// The update loop took a message from the chat only by its `text`, and dropped one without it in silence (8708930).
+test("with topics, the drop of 2026-12-21 rebuilt: message 1020 in a foreign agent's topic, with no text, is answered there and its keys reported", async () => {
 	const storage = new MemoryStorage();
 	const registry = createRegistry();
 	registry.install(askExtension({ storage, interfaces: [TELEGRAM] }));
@@ -2487,6 +2516,7 @@ test.fails("with topics, the drop of 2026-12-21 rebuilt: message 1020 in a forei
 	expect(detail.length).toBeGreaterThan(1000);
 	await jobTopics.record(pane.key, thread);
 	await jobTopics.noticed(pane, thread, detail);
+	api.addTopic(CHAT, thread, pane.name);
 
 	faux.setResponses([fauxAssistantMessage("好。")]);
 	// Message 1020 as prod's log line saw it: in that topic and replying to nothing, but carrying no text.
@@ -2502,12 +2532,25 @@ test.fails("with topics, the drop of 2026-12-21 rebuilt: message 1020 in a forei
 	});
 	// One typed in the main chat after it, as 1035 was, is answered; updates are handled in order, so 1020 was by then.
 	api.deliver("主聊天室的訊息", CHAT);
-	await vi.waitFor(() => expect(api.sent.map(({ text }) => text)).toEqual(["好。"]));
+	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
+	await pause();
 
+	expect(api.sent).toEqual([
+		{
+			chat_id: CHAT,
+			text: "soma 沒有從這則訊息拿到文字，所以什麼都沒做；請用文字再傳一次",
+			rich: true,
+			reply_to: 1020,
+			thread,
+			message_thread_id: thread,
+		},
+		{ chat_id: CHAT, text: "好。", rich: true },
+	]);
 	const { items: submissions } = await storage.scanSubmissions({ conversationId: root.id }, 50, undefined, context);
-	const taken = submissions.some((each) => each.requestId?.startsWith("telegram:1020"));
-	const reported = onError.mock.calls.some(([error]) => (error instanceof Error ? error.message : "").includes("1020"));
-	expect(taken || reported, "message 1020 is neither an input nor reported").toBe(true);
+	expect(submissions.some((each) => each.requestId?.startsWith("telegram:1020"))).toBe(false);
+	expect(onError.mock.calls.map(([error]) => (error instanceof Error ? error.message : String(error)))).toEqual([
+		"telegram: message 1020 has no text, so soma took nothing from it; its keys: chat, date, from, is_topic_message, message_id, message_thread_id",
+	]);
 });
 
 test("with voice on, a summary that is only the line counting a job's question rings one voice, written from the question", async () => {

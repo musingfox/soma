@@ -236,6 +236,60 @@ const RESEND_MAX_MS = 60_000;
 // Decided by the human on 2026-11-24: a shorter outage tells nothing, on either channel.
 const OUTAGE_ALERT_MS = 10 * 60_000;
 
+// The fields only a service message has, which no one wrote, such as the opening message of a topic or a pin:
+// https://core.telegram.org/bots/api#message. A message with none of them and no text was written by the human.
+const SERVICE_FIELDS = new Set([
+	"new_chat_members",
+	"left_chat_member",
+	"new_chat_title",
+	"new_chat_photo",
+	"delete_chat_photo",
+	"group_chat_created",
+	"supergroup_chat_created",
+	"channel_chat_created",
+	"message_auto_delete_timer_changed",
+	"migrate_to_chat_id",
+	"migrate_from_chat_id",
+	"pinned_message",
+	"successful_payment",
+	"refunded_payment",
+	"users_shared",
+	"chat_shared",
+	"gift",
+	"unique_gift",
+	"connected_website",
+	"write_access_allowed",
+	"passport_data",
+	"proximity_alert_triggered",
+	"boost_added",
+	"chat_background_set",
+	"checklist_tasks_done",
+	"checklist_tasks_added",
+	"direct_message_price_changed",
+	"forum_topic_created",
+	"forum_topic_edited",
+	"forum_topic_closed",
+	"forum_topic_reopened",
+	"general_forum_topic_hidden",
+	"general_forum_topic_unhidden",
+	"giveaway_created",
+	"giveaway_winners",
+	"giveaway_completed",
+	"paid_message_price_changed",
+	"suggested_post_approved",
+	"suggested_post_approval_failed",
+	"suggested_post_declined",
+	"suggested_post_paid",
+	"suggested_post_refunded",
+	"video_chat_scheduled",
+	"video_chat_started",
+	"video_chat_ended",
+	"video_chat_participants_invited",
+	"web_app_data",
+]);
+// What a message the human wrote with no text is answered, where it was written: soma takes only text.
+const NO_TEXT = "soma 沒有從這則訊息拿到文字，所以什麼都沒做；請用文字再傳一次";
+
 // callback_data takes 1-64 bytes: https://core.telegram.org/bots/api#inlinekeyboardbutton
 const CALLBACK_DATA_LIMIT = 64;
 // The one button that replaces a settled keyboard is disabled, so it does nothing when pressed:
@@ -1712,6 +1766,20 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		react(requestId, "received");
 		think(requestId, message.message_id);
 	};
+	/**
+	 * The human's message `message`, which carries no text, such as a photo, a voice or a sticker, or one whose words
+	 * came in a field soma does not read: soma takes nothing from it, and says so as a reply to it where it was written,
+	 * so none is dropped in silence. Its top-level keys, never their values, are reported, sorted, so the log shows what
+	 * it held: on 2026-12-21 two messages typed in topics from the macOS client came with no text and were dropped unsaid.
+	 */
+	const untexted = (message: Message) => {
+		const keys = Object.keys(message).sort().join(", ");
+		onError(
+			new Error(`telegram: message ${message.message_id} has no text, so soma took nothing from it; its keys: ${keys}`),
+		);
+		const thread = message.is_topic_message === true ? message.message_thread_id : undefined;
+		send(NO_TEXT, undefined, { replyTo: message.message_id, thread });
+	};
 
 	// Telegram failed every poll of this bot for hours on 2026-11-19 and 2026-11-23 while soma ran, and a silent chat
 	// looked like a broken soma. An outage starts at the first failed poll and alerts once every poll has failed for
@@ -1803,6 +1871,8 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 						);
 					else if (message?.text !== undefined && message.chat.id === chatId)
 						await input({ ...message, text: message.text });
+					else if (message?.chat.id === chatId && !Object.keys(message).some((key) => SERVICE_FIELDS.has(key)))
+						untexted(message);
 					// A press delivered again after a restart is safe: once its answer went through, the fingerprint no longer matches.
 					if (callback_query?.message?.chat.id === chatId) await answerPress(callback_query, callback_query.message);
 					if (stopped?.chat.id === chatId) await stopPress(stopped.draft_id);

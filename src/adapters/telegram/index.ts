@@ -1731,6 +1731,12 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 						continue;
 					}
 					const { message, callback_query, stopped_message_generation: stopped } = update.data;
+					// What Telegram says of a message's topic, logged while topics are on: on 2026-12-21 a message the human typed in a
+					// job's topic from the macOS client reached soma as a main-chat input, and only the raw fields can tell why.
+					if (topics && message?.chat.id === chatId)
+						console.error(
+							`[soma] telegram: message ${message.message_id} thread ${message.message_thread_id ?? "none"}, is_topic_message ${message.is_topic_message ?? "unset"}, reply to ${message.reply_to_message?.message_id ?? "none"}`,
+						);
 					// A reply to a message carrying an item goes to the item's agent; one to any other message is an input.
 					const repliedTo = message?.text?.trim() ? message.reply_to_message?.message_id : undefined;
 					const item =

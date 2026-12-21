@@ -2172,6 +2172,34 @@ test("at summary, a job's question held alone is not summarized: no model is cal
 	expect(faux.state.callCount).toBe(0);
 });
 
+test("with topics, at summary, the line counting a job's question stays in the main chat and the question goes to the job's topic, where a press answers it", async () => {
+	const { faux, human, agents, turn, advance } = await jobCore({ summary: true });
+	faux.setResponses([fauxAssistantMessage("不該有任何一輪")]);
+	const { api, apiBase } = await bot();
+	api.hasTopics = true;
+	const { onError } = start(human, apiBase, vi.fn(), { topics: true });
+
+	await turn(AB);
+	await pause();
+	advance(31 * MIN);
+	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
+	await pause();
+
+	expect(api.topics).toEqual([{ chat_id: CHAT, message_thread_id: expect.any(Number), name: "pick" }]);
+	const thread = api.topics[0]?.message_thread_id;
+	expect(api.sent.map(({ text, thread }) => [text, thread])).toEqual([
+		["[通知] 另有 1 項等你處理，接著逐項送出。", undefined],
+		[AB_NOTICE, thread],
+	]);
+	const question = questionOf(api.sent[1]);
+	const press = api.press(`ask/${question}/1`, CHAT);
+	expect(press.callback_query.message.message_thread_id).toBe(thread);
+	await vi.waitFor(() => expect(api.calls.at(-1)?.params.reply_markup).toEqual(chosen("已選：A")));
+	expect(agents.prompts).toEqual([{ agent: "pick", text: "A" }]);
+	expect(faux.state.callCount).toBe(0);
+	expect(onError).not.toHaveBeenCalled();
+});
+
 test("with voice on, a summary that is only the line counting a job's question rings one voice, written from the question", async () => {
 	const { faux, human, turn, held, advance } = await jobCore({ summary: true });
 	faux.setResponses([fauxAssistantMessage("不該有任何一輪")]);

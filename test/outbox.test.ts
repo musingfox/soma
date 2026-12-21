@@ -7,7 +7,7 @@ import { type Conversation, MemoryStorage } from "@earendil-works/pi-durable";
 import { afterEach, expect, test } from "vitest";
 import { runMultipartRecoverySmoke } from "../smoke/telegram-multipart-recovery.ts";
 import { openHarness } from "../src/core/harness.ts";
-import { Outboxes, openOutbox } from "../src/core/outbox.ts";
+import { JobTopicsDoc, Outboxes, openJobTopics, openOutbox, TOPICS_KEPT } from "../src/core/outbox.ts";
 
 const context = BACKGROUND_CONTEXT;
 const cleanup: (() => Promise<unknown>)[] = [];
@@ -137,6 +137,34 @@ test("a replace puts new parts and extra in place of the record's, none sent, an
 	]);
 	await telegram.accepted("sure", 1, 2);
 	expect((await stored(root)).find(({ id }) => id === "sure")?.state).toBe("delivered");
+});
+
+test("a job's topic is its client's own, a later one takes its place, a forget names the one it forgets, and only the newest 200 stay", async () => {
+	const root = await rootOf();
+	const telegram = openJobTopics(root, "chat.telegram", context);
+	const other = openJobTopics(root, "chat.other", context);
+
+	await telegram.record("card:pick", 10);
+	await other.record("card:pick", 99);
+	expect(await telegram.find("card:pick")).toBe(10);
+	expect(await telegram.find("card:other")).toBeUndefined();
+	await telegram.record("card:pick", 11);
+	expect(await telegram.find("card:pick")).toBe(11);
+	// A forget of the topic it no longer has leaves the one it has.
+	await telegram.forget("card:pick", 10);
+	expect(await telegram.find("card:pick")).toBe(11);
+	await telegram.forget("card:pick", 11);
+	expect(await telegram.find("card:pick")).toBeUndefined();
+	expect(await other.find("card:pick")).toBe(99);
+
+	for (let index = 0; index < TOPICS_KEPT; index++) await telegram.record(`card:${index}`, index);
+	const topics = await root.commit(async (tx) => (await tx.doc(JobTopicsDoc, root.id)).topics.length, context);
+	expect(topics).toBe(TOPICS_KEPT);
+	expect(await other.find("card:pick")).toBeUndefined();
+	expect(await telegram.find("card:0")).toBe(0);
+	await telegram.record("card:new", 1000);
+	expect(await telegram.find("card:0")).toBeUndefined();
+	expect(await telegram.find(`card:${TOPICS_KEPT - 1}`)).toBe(TOPICS_KEPT - 1);
 });
 
 test("200 messages of 2 KB queued at once, then delivered, leave the stored doc under 65 revisions and 64 KB", async () => {

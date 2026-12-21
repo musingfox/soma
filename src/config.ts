@@ -139,6 +139,7 @@ const FileConfig = z
 				// zod 3's url(): zod 4's also trims the value and takes out tabs and line breaks.
 				apiBase: z.string().refine((value) => URL.canParse(value), "Invalid url"),
 				voice: z.boolean(),
+				topics: z.boolean(),
 			})
 			.partial()
 			.strict(),
@@ -382,6 +383,7 @@ export function resolveConfig(file: FileConfig | undefined, env: Env, home: stri
 					chatId,
 					apiBase,
 					...(file?.telegram?.voice !== undefined && { voice: file.telegram.voice }),
+					...(file?.telegram?.topics !== undefined && { topics: file.telegram.topics }),
 				},
 			}),
 		...(web !== undefined && { web }),

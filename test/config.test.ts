@@ -464,6 +464,17 @@ describe("the config file", () => {
 		const bad = write(JSON.stringify({ telegram: { ...base, voice: "yes" } }));
 		expect(() => loadConfig(bad, {}, HOME)).toThrow(`${bad}: telegram.voice: Invalid input: expected boolean`);
 	});
+	test("telegram.topics is a boolean of the file only: off unless set, and no environment variable turns it on", () => {
+		const base = TELEGRAM_FILE.telegram;
+		expect(resolveConfig({ telegram: base }, {}, HOME).telegram?.topics).toBeUndefined();
+		expect(resolveConfig({ telegram: { ...base, topics: true } }, {}, HOME).telegram?.topics).toBe(true);
+		expect(resolveConfig({ telegram: { ...base, topics: false } }, {}, HOME).telegram?.topics).toBe(false);
+		expect(
+			resolveConfig({ telegram: base }, { TELEGRAM_TOPICS: "1", SOMA_TELEGRAM_TOPICS: "1" }, HOME).telegram?.topics,
+		).toBeUndefined();
+		const bad = write(JSON.stringify({ telegram: { ...base, topics: "yes" } }));
+		expect(() => loadConfig(bad, {}, HOME)).toThrow(`${bad}: telegram.topics: Invalid input: expected boolean`);
+	});
 	test("a language that is not a BCP 47 tag throws with the field", () => {
 		const path = write(JSON.stringify({ language: "繁體中文" }));
 		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: language: Expected a BCP 47 language tag`);

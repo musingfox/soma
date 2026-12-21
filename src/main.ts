@@ -57,7 +57,7 @@ import {
 } from "./core/harness.ts";
 import { SUMMARY_TOKENS } from "./core/hold.ts";
 import { openHumanPort } from "./core/human-port.ts";
-import { openItemMessages, openOutbox } from "./core/outbox.ts";
+import { openItemMessages, openJobTopics, openOutbox } from "./core/outbox.ts";
 import { startCore } from "./core/startup.ts";
 import { dreamWiring } from "./dream.ts";
 import { installErrorPrinting } from "./error-printing.ts";
@@ -269,7 +269,7 @@ const stopTelegram = new AbortController();
 // The alert of a Telegram outage cannot go through Telegram, so it shows on this Mac, the machine soma runs on. Each text
 // message is recorded in the db before its first try, so a stop or a crash before Telegram took all of it leaves the rest
 // to the next start, and so is each message carrying an item, so the human's reply to it reaches the item's agent after
-// a restart too.
+// a restart too, and with topics the topic of each job, so its notices go on in the same one.
 const telegramDone =
 	telegram &&
 	runTelegram({
@@ -279,6 +279,7 @@ const telegramDone =
 		alert: macNotifier(),
 		outbox: openOutbox(root, TELEGRAM_KIND, context),
 		items: openItemMessages(root, TELEGRAM_KIND, context),
+		jobTopics: openJobTopics(root, TELEGRAM_KIND, context),
 		// A voice's script is written as a summary is, by a direct request to the root's model, with no tool.
 		writeSpeech: speechWriter(directModel(models, rootModel, config.model, SPEECH_TOKENS)),
 	});

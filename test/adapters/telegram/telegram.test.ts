@@ -17,16 +17,17 @@ import { FakeBotApi, type SentMessage } from "../../../src/adapters/fake-telegra
 import { runTelegram, splitMessage, type TelegramOptions } from "../../../src/adapters/telegram/index.ts";
 import { SPEECH_TOKENS, speechWriter } from "../../../src/adapters/telegram/voice.ts";
 import { directModel } from "../../../src/core/direct-model.ts";
-import { HUMAN_CHOSEN } from "../../../src/core/domain/dispatch.ts";
+import { HUMAN_CHOSEN, HUMAN_TYPED, type Job } from "../../../src/core/domain/dispatch.ts";
 import { PRESETS, type Preset } from "../../../src/core/domain/push.ts";
 import { askExtension } from "../../../src/core/extensions/ask/index.ts";
 import { eventBridge } from "../../../src/core/extensions/dispatch/bridge.ts";
 import { itemContent, itemDetail, turnContent } from "../../../src/core/extensions/dispatch/foreign.ts";
-import { Dispatches, dispatchExtension } from "../../../src/core/extensions/dispatch/index.ts";
+import { Dispatches, dispatchExtension, releasedSession } from "../../../src/core/extensions/dispatch/index.ts";
 import { Holds } from "../../../src/core/hold.ts";
 import { openHumanPort } from "../../../src/core/human-port.ts";
 import { aboutJob, cardJob, noticeEntry, withDetail } from "../../../src/core/notice.ts";
 import { Outboxes, openItemMessages, openJobTopics, openOutbox } from "../../../src/core/outbox.ts";
+import { type AgentState, PromptRefused } from "../../../src/ports/agent.ts";
 import type { HumanPort, SomaEvent } from "../../../src/ports/human.ts";
 import type { DeliveryRecord, Outbox } from "../../../src/ports/outbox.ts";
 import { fauxSummarizer } from "../../faux-summarizer.ts";
@@ -2202,7 +2203,7 @@ test("with topics, at summary, the line counting a job's question stays in the m
 	expect(onError).not.toHaveBeenCalled();
 });
 
-test("with topics, a message typed in a job's topic reaches the root model as about the job, with its newest notice, and the question it asks and its answer go to that topic", async () => {
+test("with topics, a message typed in a job's topic that starts with /soma reaches the root model as about the job, with its newest notice, and the question it asks and its answer go to that topic", async () => {
 	const storage = new MemoryStorage();
 	const registry = createRegistry();
 	registry.install(askExtension({ storage, interfaces: [TELEGRAM] }));
@@ -2231,7 +2232,7 @@ test("with topics, a message typed in a job's topic reaches the root model as ab
 		},
 		fauxAssistantMessage("我先等你決定。"),
 	]);
-	const typed = api.deliver("這個 PR 的內容是什麼", CHAT, undefined, thread);
+	const typed = api.deliver("/soma 這個 PR 的內容是什麼", CHAT, undefined, thread);
 	await vi.waitFor(() => expect(api.sent).toHaveLength(3));
 	await pause();
 
@@ -2255,7 +2256,7 @@ test("with topics, a message typed in a job's topic reaches the root model as ab
 	expect(onError).not.toHaveBeenCalled();
 });
 
-test("with topics, the entries of 2026-12-21 rebuilt: 說明PR內容 typed in a foreign agent's topic reaches the root with its id and the PR's link from the notice's detail", async () => {
+test("with topics, the entries of 2026-12-21 rebuilt: 說明PR內容 asked with /soma in a foreign agent's topic reaches the root with its id and the PR's link from the notice's detail", async () => {
 	const storage = new MemoryStorage();
 	const registry = createRegistry();
 	registry.install(askExtension({ storage, interfaces: [TELEGRAM] }));
@@ -2297,7 +2298,7 @@ test("with topics, the entries of 2026-12-21 rebuilt: 說明PR內容 typed in a 
 	const thread = api.topics[0]?.message_thread_id ?? 0;
 	expect(api.sent[0]?.thread).toBe(thread);
 
-	// Entry 7141: what the human typed there.
+	// Entry 7141: what the human typed there, asking soma as milestone 4 has it, the command written with no space after it.
 	const seenByModel: string[] = [];
 	faux.setResponses([
 		(request: { messages: { role: string; content: unknown }[] }) => {
@@ -2305,7 +2306,7 @@ test("with topics, the entries of 2026-12-21 rebuilt: 說明PR內容 typed in a 
 			return fauxAssistantMessage("PR #346 改了四十項。");
 		},
 	]);
-	api.deliver("說明PR內容", CHAT, undefined, thread);
+	api.deliver("/soma說明PR內容", CHAT, undefined, thread);
 	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
 	await pause();
 
@@ -2315,6 +2316,137 @@ test("with topics, the entries of 2026-12-21 rebuilt: 說明PR內容 typed in a 
 	expect(input).toContain(link);
 	expect(input).toContain(`<<<\n${detail}\n>>>\n\n說明PR內容`);
 	expect(api.sent[1]).toMatchObject({ text: "PR #346 改了四十項。", thread });
+	expect(onError).not.toHaveBeenCalled();
+});
+
+/** A core over one job, `pick`, with Telegram's topics on against the fake Bot API, and what types into a job's topic. */
+async function topicJobCore() {
+	const core = await jobCore();
+	core.faux.setResponses([fauxAssistantMessage("不該有任何一輪")]);
+	const { api, apiBase } = await bot();
+	api.hasTopics = true;
+	const telegram = () =>
+		start(core.human, apiBase, vi.fn(), {
+			topics: true,
+			jobTopics: openJobTopics(core.root, TELEGRAM, context),
+			items: openItemMessages(core.root, TELEGRAM, context),
+		});
+	/** Types `text` in topic `thread` and waits until the chat is told how it went, as a reply to it. */
+	const typed = async (text: string, thread: number | undefined) => {
+		const update = api.deliver(text, CHAT, undefined, thread);
+		await vi.waitFor(() => expect(api.sent.at(-1)?.reply_to).toBe(update.message.message_id));
+		return update;
+	};
+	/** Writes a report about `job` to the root, which makes the job's topic, and gives the topic's thread. */
+	const topicOf = async (job: { key: string; name: string }) => {
+		const count = api.topics.length;
+		await core.root.submit(
+			{ type: "write", entry: aboutJob(noticeEntry("report", "outcome", `${job.name} 有消息`), job) },
+			context,
+		);
+		await vi.waitFor(() => expect(api.topics).toHaveLength(count + 1));
+		return api.topics.at(-1)?.message_thread_id ?? 0;
+	};
+	return { ...core, api, telegram, typed, topicOf };
+}
+
+test("with topics, text typed in a dispatched job's topic is its agent's next prompt, recorded as the human's, its open question withdrawn; one working, on a prompt, gone or handed back gets nothing; the root model is never asked", async () => {
+	const { faux, root, agents, turn, settle, job, api, telegram, typed, topicOf } = await topicJobCore();
+	const first = telegram();
+	await turn(AB);
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	const pick = api.topics[0]?.message_thread_id;
+	const asked = api.receipts[0]?.message_id;
+	const old = await topicOf(cardJob("old"));
+	const change = (patch: Partial<Job>) =>
+		root.commit(async (tx) => {
+			const doc = await tx.doc(Dispatches, root.id);
+			doc.jobs = doc.jobs.map((each) => (each.card === "pick" ? { ...each, ...patch } : each));
+		}, context);
+
+	const sent = await typed("都不要，改用 C", pick);
+	await settle();
+	await vi.waitFor(() =>
+		expect(api.calls).toContainEqual({
+			method: "editMessageReplyMarkup",
+			params: { chat_id: CHAT, message_id: asked, reply_markup: chosen("已在別處處理") },
+		}),
+	);
+	expect((await job())?.status.state).toBe("working");
+	await typed("再加一個測試", pick);
+	const options = [
+		{ id: "1", label: "Yes" },
+		{ id: "2", label: "No" },
+	];
+	await change({ status: { state: "blocked", kind: "permission", fingerprint: "f1", options } });
+	await typed("先停", pick);
+	await typed("還在嗎", old);
+	await change({ status: { state: "idle" }, handoff: true, reclaim: { phase: "stopped" } });
+	await typed("繼續", pick);
+	// Delivered again after a restart, as Telegram does with an update whose confirmation was lost: told, not sent again.
+	await first.stop();
+	const { onError } = telegram();
+	api.redeliver(sent);
+	await vi.waitFor(() => expect(api.sent.filter((each) => each.reply_to === sent.message.message_id)).toHaveLength(2));
+	await pause();
+
+	expect(
+		api.sent
+			.filter((each) => each.reply_to !== undefined)
+			.map(({ text, thread, reply_to }) => [text, thread, reply_to]),
+	).toEqual([
+		["已送給 agent", pick, sent.message.message_id],
+		["未送出：agent 正在工作，這段話不會留著稍後再送；等它停下來再傳一次", pick, expect.any(Number)],
+		["未送出：agent 停在一個提示上，請先用那個提示的按鈕回答，再傳一次", pick, expect.any(Number)],
+		["未送出：這個 job 的 agent 已經不在了", old, expect.any(Number)],
+		[`未送出：${releasedSession("pick")}`, pick, expect.any(Number)],
+		["已送給 agent", pick, sent.message.message_id],
+	]);
+	expect(agents.prompts).toEqual([{ agent: "pick", text: "都不要，改用 C" }]);
+	expect(agents.responses).toEqual([]);
+	expect((await job())?.decisions).toEqual([
+		expect.objectContaining({ action: "replied", text: "都不要，改用 C", reason: HUMAN_TYPED }),
+	]);
+	expect(faux.state.callCount).toBe(0);
+	expect(onError).not.toHaveBeenCalled();
+});
+
+test("with topics, text typed in a foreign agent's topic is its next prompt while it is between turns; working, on a prompt, gone, refused, unsure and a failed look are each told there", async () => {
+	const { faux, agents, api, telegram, typed, topicOf } = await topicJobCore();
+	const { onError } = telegram();
+	const pane = { id: "pane-1", session: "work", label: "Window 1" };
+	agents.foreign.push({ agent: { ...pane, status: { state: "idle" } } });
+	const thread = await topicOf({ key: "foreign:pane-1", name: "外部 agent Window 1（session work）" });
+	const status = (state?: AgentState) => {
+		const found = agents.foreign[0];
+		if (found !== undefined) found.agent = state === undefined ? pane : { ...pane, status: state };
+	};
+	const toldTo = async (text: string) => (await typed(text, thread)) && api.sent.at(-1)?.text;
+
+	expect(await toldTo("把記帳記下來")).toBe("已送給 agent");
+	expect(await toldTo("順便記午餐")).toBe("未送出：agent 正在工作，這段話不會留著稍後再送；等它停下來再傳一次");
+	status({ state: "blocked", kind: "permission", fingerprint: "f1", options: [{ id: "1", label: "Yes" }] });
+	expect(await toldTo("先停")).toBe("未送出：agent 停在一個提示上，請先用那個提示的按鈕回答，再傳一次");
+	// Its state cannot be told: the agent side looks again just before typing, and refuses.
+	status(undefined);
+	expect(await toldTo("你在嗎")).toBe(
+		"未送出：foreign agent pane-1 is without a status: a prompt goes only to idle or done",
+	);
+	status({ state: "done" });
+	const prompt = vi.spyOn(agents, "promptForeign");
+	prompt.mockRejectedValueOnce(new PromptRefused("pane-1 is working", { busy: true }));
+	expect(await toldTo("剛好在忙")).toBe("未送出：agent 正在工作，這段話不會留著稍後再送；等它停下來再傳一次");
+	prompt.mockRejectedValueOnce(new Error("pipe cut"));
+	expect(await toldTo("送到一半")).toBe("不確定有沒有送出：出錯了，請到 agent 的畫面確認");
+	vi.spyOn(agents, "listForeign").mockRejectedValueOnce(new Error("rex unreachable"));
+	expect(await toldTo("看不到")).toBe("未送出：rex unreachable");
+	agents.foreign.splice(0);
+	expect(await toldTo("還在嗎")).toBe("未送出：這個 job 的 agent 已經不在了");
+
+	expect(agents.foreignPrompts).toEqual([{ id: "pane-1", text: "把記帳記下來" }]);
+	expect(agents.foreignResponses).toEqual([]);
+	expect(api.sent.filter((each) => each.reply_to !== undefined).every((each) => each.thread === thread)).toBe(true);
+	expect(faux.state.callCount).toBe(0);
 	expect(onError).not.toHaveBeenCalled();
 });
 

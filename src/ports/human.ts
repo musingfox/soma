@@ -127,6 +127,18 @@ export type ReplyOutcome =
 	| { readonly sent: false; readonly refusal: "unsent"; readonly reason: string; readonly declined?: string }
 	| { readonly sent: false; readonly refusal: "unsure"; readonly declined?: string };
 
+/**
+ * What became of a text the human typed for a job, sent to its agent as its next prompt with no item to answer
+ * (`HumanPort.prompt`). `working`: the agent is in a turn, and `blocked`: it waits on a prompt, which the human answers
+ * with its buttons first; nothing was sent, and nothing is kept to send later. `gone`: the job has no agent now: no job
+ * has that card, or no foreign agent that id. `unsent`: the agent side refused the text before typing anything, for
+ * `reason`. `unsure`: sending failed after some of it may have reached the agent, or a restart found it may have gone.
+ */
+export type PromptOutcome =
+	| { readonly sent: true }
+	| { readonly sent: false; readonly refusal: "working" | "blocked" | "gone" | "unsure" }
+	| { readonly sent: false; readonly refusal: "unsent"; readonly reason: string };
+
 /** `no_job`: no job has that card. `gone`: no foreign agent has that key now. */
 export type HumanAnswerOutcome = AnswerOutcome | { readonly sent: false; readonly refusal: "no_job" | "gone" };
 
@@ -271,6 +283,14 @@ export interface HumanPort {
 	 * sends nothing.
 	 */
 	reply(target: ReplyTarget, text: string, input: Omit<HumanInput, "content">): Promise<ReplyOutcome>;
+	/**
+	 * The human's text typed for the job `job` names (`NoticeJob.key`), with no item to answer, as in the job's Telegram
+	 * topic: sent by code to its agent as its next prompt, with no model round and no root input, as the `reply` tool
+	 * sends a dispatched job's, recorded on it as a decision, and as `foreign_prompt` sends a foreign agent's. Only to an
+	 * agent between turns: one working or on a prompt gets nothing, and nothing is kept to send later. Once per
+	 * `requestId`, as `reply`.
+	 */
+	prompt(job: string, text: string, input: Omit<HumanInput, "content">): Promise<PromptOutcome>;
 	/**
 	 * The human's press on the offer of `ReopenChoices`, named by its `turn`: the job's session, which soma gave back once
 	 * that turn was over, is opened again in a window of the rex hangar, with no model round, and the job goes on there. Once per report:

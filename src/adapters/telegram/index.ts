@@ -16,6 +16,7 @@ import {
 	type NoticeJob,
 	type NoticeKind,
 	type OpenItems,
+	type PromptOutcome,
 	type ReopenChoices,
 	type ReopenedOutcome,
 	type ReplyOutcome,
@@ -38,8 +39,9 @@ export interface TelegramConfig {
 	readonly voice?: boolean;
 	/**
 	 * Each job's notices go to a topic of the job's own, made at its first, and a message the human types in a job's topic
-	 * is about that job, answered there; in the config file only, off unless `true`. soma never changes the bot's
-	 * settings: while getMe says the bot has no topics, everything goes to the main chat.
+	 * goes to the job's agent, or to soma about the job when it starts with `/soma`, answered there; in the config file
+	 * only, off unless `true`. soma never changes the bot's settings: while getMe says the bot has no topics, everything
+	 * goes to the main chat.
 	 */
 	readonly topics?: boolean;
 }
@@ -76,8 +78,9 @@ export interface TelegramOptions extends TelegramConfig {
 	readonly items?: ItemMessages;
 	/**
 	 * Where the topic made for each job is recorded, so after a restart its notices go on in the same one, with the newest
-	 * notice sent there, so a message the human writes in a job's topic is about the job; without one, each start makes a
-	 * job a new topic, and a message in a topic is an input as in the main chat. Used only with `topics`.
+	 * notice sent there, so a message the human writes in a job's topic goes to the job's agent, or to soma about the job;
+	 * without one, each start makes a job a new topic, and a message in a topic is an input as in the main chat. Used
+	 * only with `topics`.
 	 */
 	readonly jobTopics?: JobTopics;
 	/**
@@ -153,9 +156,15 @@ function toolsName(key: string): string | undefined {
 }
 
 /**
- * What the model is given of a message the human wrote in a job's topic, which it sees only as content: the job whose
- * topic it is, by its name as its notices name it, or its key for a topic whose notice is not recorded, and as soma's
- * tools take it, the newest notice sent there, and then the human's words.
+ * What starts a message in a job's topic that asks soma about the job, rather than going to the job's agent: the
+ * command, which a client may send with the bot's name (`/soma@<bot>`), and nothing that would make it a longer one.
+ */
+const SOMA_COMMAND = /^\/soma(?:@\w+)?(?!\w)/i;
+
+/**
+ * What the model is given of a message the human wrote in a job's topic to ask soma about it (`/soma`), which it sees
+ * only as content: the job whose topic it is, by its name as its notices name it, or its key for a topic whose notice
+ * is not recorded, and as soma's tools take it, the newest notice sent there, and then the human's words.
  */
 export function topicContent(text: string, { job, name, notice }: JobTopic): string {
 	const named = toolsName(job);
@@ -181,7 +190,7 @@ export const ABILITIES = [
 	"Telegram（人的手機）：markdown 照你寫的原樣送出，Telegram 顯示成格式（GitHub Flavored Markdown）：標題、表格、清單、程式碼區塊、引用、連結，以及可折疊的 `<details><summary>摘要</summary>…</details>` 區段。",
 	"長的細節放進收合的 `<details>` 區段，上面只留一行摘要，讓人在手機上先看到短的回答。",
 	"你用 `ask` 問的問題，選項會顯示成訊息下的按鈕，人按一個就是回答。",
-	"人在 Telegram 用「回覆」回一則決定項目、agent「需要你」或外部 agent 在問你的訊息時，soma 直接把那段話交給那個 agent，不經過你，你也看不到那則訊息；送給 job 的會記在 `jobs` 列出的 decisions 裡。",
+	"人在 Telegram 用「回覆」回一則決定項目、agent「需要你」或外部 agent 在問你的訊息時，或在某個 job 的討論串裡直接打字時（開頭是 /soma 的除外），soma 直接把那段話交給那個 agent，不經過你，你也看不到那則訊息；送給 job 的會記在 `jobs` 列出的 decisions 裡。",
 	`超過 ${RICH_LIMIT} 位元組（UTF-8，中文一字約 3 位元組）的訊息改送分段的簡單格式：標題變粗體、表格變等寬文字，\`<details>\` 只顯示成原始文字，不會收合。Telegram 拒收的訊息也改用這種簡單格式重送。Telegram 說明的上限另有 500 個區塊、表格 20 欄。`,
 ].join("\n");
 const EMPTY_ANSWER = "（這一輪沒有文字回答）";
@@ -438,6 +447,26 @@ export function replyText(outcome: ReplyOutcome): string {
 			return declined === undefined
 				? PRESS_UNKNOWN
 				: `${declined}不確定你的回覆有沒有送出：出錯了，請到 agent 的畫面確認`;
+	}
+}
+
+/**
+ * What the chat is told, as a reply to it in the job's topic, of a text typed there that went to the job's agent, or
+ * did not. No item is named, since there is none; a text not sent is not kept for later, so the human sends it again.
+ */
+export function promptText(outcome: PromptOutcome): string {
+	if (outcome.sent) return "已送給 agent";
+	switch (outcome.refusal) {
+		case "working":
+			return "未送出：agent 正在工作，這段話不會留著稍後再送；等它停下來再傳一次";
+		case "blocked":
+			return "未送出：agent 停在一個提示上，請先用那個提示的按鈕回答，再傳一次";
+		case "gone":
+			return "未送出：這個 job 的 agent 已經不在了";
+		case "unsent":
+			return `未送出：${outcome.reason}`;
+		case "unsure":
+			return PRESS_UNKNOWN;
 	}
 }
 
@@ -1637,17 +1666,40 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		}
 	};
 	/**
+	 * The human's message `message`, typed in the topic of the job `about` names and asking nothing of soma: the core
+	 * sends it to the job's agent as its next prompt with no round, and the chat is told how it went in a reply to it in
+	 * that topic. Its requestId is the one its input would have had, so a message delivered again after a restart sends
+	 * nothing twice.
+	 */
+	const jobPrompt = async (message: Message & { text: string }, { job, thread }: JobTopic & { thread: number }) => {
+		let outcome: PromptOutcome;
+		try {
+			outcome = await human.prompt(job, message.text, {
+				entry: { kind: ENTRY_KIND, data: { messageId: message.message_id, thread, job } },
+				requestId: `${REQUEST_PREFIX}${message.message_id}@${thread}`,
+			});
+		} catch (error) {
+			if (!signal.aborted) onError(error);
+			outcome = { sent: false, refusal: "unsure" };
+		}
+		send(promptText(outcome), undefined, { replyTo: message.message_id, thread });
+	};
+	/**
 	 * The human's message `message`, which carries no item's reply: an input that starts a round, shown as a draft under
 	 * it. One written in a job's topic, a reply to the topic's opening message or to any message there but an item's
-	 * included, is about that job: its content says so and carries the newest notice sent there, and its requestId names
-	 * the topic, which the round's answer, draft, question and failure go to.
+	 * included, goes to the job's agent instead, unless it starts with `/soma`: then the rest of it is an input about that
+	 * job, whose content says so and carries the newest notice sent there, and whose requestId names the topic, which the
+	 * round's answer, draft, question and failure go to.
 	 */
 	const input = async (message: Message & { text: string }) => {
 		const about = await topicJob(message);
+		const asked = about && SOMA_COMMAND.exec(message.text);
+		if (about !== undefined && !asked) return jobPrompt(message, about);
+		const text = asked ? message.text.slice(asked[0].length).trim() : message.text;
 		const requestId = `${REQUEST_PREFIX}${message.message_id}${about === undefined ? "" : `@${about.thread}`}`;
 		open(requestId);
 		await human.submit({
-			content: about === undefined ? message.text : topicContent(message.text, about),
+			content: about === undefined ? text : topicContent(text, about),
 			entry: {
 				kind: ENTRY_KIND,
 				data: {
@@ -1737,7 +1789,8 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 						console.error(
 							`[soma] telegram: message ${message.message_id} thread ${message.message_thread_id ?? "none"}, is_topic_message ${message.is_topic_message ?? "unset"}, reply to ${message.reply_to_message?.message_id ?? "none"}`,
 						);
-					// A reply to a message carrying an item goes to the item's agent; one to any other message is an input.
+					// A reply to a message carrying an item goes to the item's agent; any other text is an input, or in a job's
+					// topic goes to the job's agent (`input`).
 					const repliedTo = message?.text?.trim() ? message.reply_to_message?.message_id : undefined;
 					const item =
 						message?.chat.id === chatId && repliedTo !== undefined ? await items?.find(repliedTo) : undefined;

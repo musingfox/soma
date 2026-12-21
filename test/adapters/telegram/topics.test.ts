@@ -472,7 +472,7 @@ const aboutJob = (job: NoticeJob, notice: string | undefined, text: string, name
 		text,
 	].join("\n\n");
 
-test("a message typed in a job's topic is an input about the job carrying its newest notice there; the round's draft, answer and failure go to that topic", async () => {
+test("a message in a job's topic that starts with /soma is an input about the job carrying its newest notice there; the round's draft, answer and failure go to that topic", async () => {
 	const { api, apiBase } = await bot();
 	const store = await db();
 	const { human, onError } = start(apiBase, { jobTopics: store.jobTopics(), items: store.items(), draftIntervalMs: 0 });
@@ -482,8 +482,9 @@ test("a message typed in a job's topic is an input about the job carrying its ne
 	await vi.waitFor(() => expect(api.sent).toHaveLength(3));
 	const thread = api.topics[0]?.message_thread_id ?? 0;
 
-	// Written in the topic, replying to nothing: Telegram's forums make it a reply to the topic's opening message.
-	const typed = api.deliver("這個 PR 的內容是什麼", CHAT, undefined, thread);
+	// Written in the topic, replying to nothing: Telegram's forums make it a reply to the topic's opening message. The
+	// command is left out of the input.
+	const typed = api.deliver("/soma 這個 PR 的內容是什麼", CHAT, undefined, thread);
 	expect(typed.message.reply_to_message).toMatchObject({ message_id: thread, forum_topic_created: { name: "pick" } });
 	await vi.waitFor(() => expect(human.inputs).toHaveLength(1));
 	const requestId = `telegram:${typed.message.message_id}@${thread}`;
@@ -495,6 +496,7 @@ test("a message typed in a job's topic is an input about the job carrying its ne
 		},
 	]);
 	expect(human.replies).toEqual([]);
+	expect(human.prompts).toEqual([]);
 	await vi.waitFor(() => expect(api.reactions).toEqual([{ message_id: typed.message.message_id, emoji: "👀" }]));
 
 	// The draft is shown in the topic, its stop button stops this round.
@@ -508,7 +510,7 @@ test("a message typed in a job's topic is an input about the job carrying its ne
 	await vi.waitFor(() => expect(human.stops).toEqual([requestId]));
 
 	human.emit({ type: "answer", requestId, content: "PR #345 改了登入流程" });
-	const failing = api.deliver("再說一次", CHAT, undefined, thread);
+	const failing = api.deliver("/soma 再說一次", CHAT, undefined, thread);
 	await vi.waitFor(() => expect(human.inputs).toHaveLength(2));
 	human.emit({ type: "failure", requestId: `telegram:${failing.message.message_id}@${thread}`, reason: "模型出錯" });
 	await vi.waitFor(() => expect(api.sent).toHaveLength(5));
@@ -528,7 +530,7 @@ test("the newest notice a topic's message carries is its job's own, not soma's a
 	first.human.emit(notice("pick 完成", PICK));
 	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
 	const thread = api.topics[0]?.message_thread_id ?? 0;
-	const asked = api.deliver("結果呢", CHAT, undefined, thread);
+	const asked = api.deliver("/soma 結果呢", CHAT, undefined, thread);
 	await vi.waitFor(() => expect(first.human.inputs).toHaveLength(1));
 	first.human.emit({
 		type: "answer",
@@ -541,12 +543,88 @@ test("the newest notice a topic's message carries is its job's own, not soma's a
 	await first.stop();
 
 	const second = start(apiBase, { jobTopics: store.jobTopics() });
-	api.deliver("那下一步呢", CHAT, undefined, thread);
+	api.deliver("/soma 那下一步呢", CHAT, undefined, thread);
 	await vi.waitFor(() => expect(second.human.inputs).toHaveLength(1));
 	expect(second.human.inputs[0]?.content).toBe(aboutJob(PICK, "[通知] pick 完成", "那下一步呢"));
 });
 
-test("in a job's topic, a reply to a report or to the topic's opening message is about the job, and a reply to an item still goes to its agent", async () => {
+test("a message typed in a job's topic goes to the job's agent through the core with no input, and each outcome is told as a reply to it in that topic", async () => {
+	const { api, apiBase } = await bot();
+	const store = await db();
+	const { human, onError } = start(apiBase, { jobTopics: store.jobTopics(), items: store.items() });
+	human.emit(notice("pick 完成", PICK));
+	human.emit(notice("pane 在問", PANE));
+	await vi.waitFor(() => expect(api.topics).toHaveLength(2));
+	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
+	const [pick, pane] = api.topics.map((topic) => topic.message_thread_id);
+
+	const told: [string, string][] = [];
+	const outcomes = [
+		[{ sent: true }, "已送給 agent"],
+		[{ sent: false, refusal: "working" }, "未送出：agent 正在工作，這段話不會留著稍後再送；等它停下來再傳一次"],
+		[{ sent: false, refusal: "blocked" }, "未送出：agent 停在一個提示上，請先用那個提示的按鈕回答，再傳一次"],
+		[{ sent: false, refusal: "gone" }, "未送出：這個 job 的 agent 已經不在了"],
+		[{ sent: false, refusal: "unsent", reason: "叫不醒" }, "未送出：叫不醒"],
+		[{ sent: false, refusal: "unsure" }, "不確定有沒有送出：出錯了，請到 agent 的畫面確認"],
+	] as const;
+	for (const [at, [outcome, text]] of outcomes.entries()) {
+		human.promptOutcome = outcome;
+		const thread = at % 2 === 0 ? pick : pane;
+		const typed = api.deliver(`第 ${at} 句`, CHAT, undefined, thread);
+		await vi.waitFor(() => expect(api.sent).toHaveLength(3 + at));
+		expect(api.sent.at(-1)).toEqual({
+			chat_id: CHAT,
+			text,
+			rich: true,
+			reply_to: typed.message.message_id,
+			thread,
+			message_thread_id: thread,
+		});
+		told.push([`第 ${at} 句`, `telegram:${typed.message.message_id}@${thread}`]);
+	}
+
+	expect(human.prompts.map(({ job, text, input }) => [job, text, input.requestId])).toEqual(
+		told.map(([text, requestId], at) => [at % 2 === 0 ? PICK.key : PANE.key, text, requestId]),
+	);
+	expect(human.prompts[0]?.input.entry).toEqual({
+		kind: TELEGRAM,
+		data: { messageId: Number(told[0]?.[1].slice("telegram:".length).split("@")[0]), thread: pick, job: PICK.key },
+	});
+	expect(human.inputs).toEqual([]);
+	expect(human.replies).toEqual([]);
+	expect(api.drafts).toEqual([]);
+	expect(api.reactions).toEqual([]);
+	expect(onError).not.toHaveBeenCalled();
+});
+
+test("a message in a job's topic asks soma only when it starts with the /soma command, the bot's name allowed after it; a prompt that throws is told unsure and reported", async () => {
+	const { api, apiBase } = await bot();
+	const store = await db();
+	const { human, onError } = start(apiBase, { jobTopics: store.jobTopics() });
+	human.emit(notice("pick 完成", PICK));
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	const thread = api.topics[0]?.message_thread_id ?? 0;
+
+	for (const text of ["/soma@soma_bot 帶名字", "/SOMA 大寫", "/soma", "/soma\n換行"])
+		api.deliver(text, CHAT, undefined, thread);
+	await vi.waitFor(() => expect(human.inputs).toHaveLength(4));
+	for (const text of ["/somatic 不是這個指令", "說到 /soma 的訊息"]) api.deliver(text, CHAT, undefined, thread);
+	await vi.waitFor(() => expect(human.prompts).toHaveLength(2));
+	human.prompt = async () => {
+		throw new Error("core down");
+	};
+	const failed = api.deliver("送不出去", CHAT, undefined, thread);
+	await vi.waitFor(() => expect(api.sent.at(-1)?.reply_to).toBe(failed.message.message_id));
+
+	expect(human.inputs.map(({ content }) => content)).toEqual(
+		["帶名字", "大寫", "", "換行"].map((text) => aboutJob(PICK, "[通知] pick 完成", text)),
+	);
+	expect(human.prompts.map(({ text }) => text)).toEqual(["/somatic 不是這個指令", "說到 /soma 的訊息"]);
+	expect(api.sent.at(-1)).toMatchObject({ text: "不確定有沒有送出：出錯了，請到 agent 的畫面確認", thread });
+	expect(errorsOf(onError)).toEqual(["core down"]);
+});
+
+test("in a job's topic, a reply to a report or to the topic's opening message goes to the job's agent, or with /soma to soma about the job, and a reply to an item still goes to the item's agent", async () => {
 	const { api, apiBase } = await bot();
 	const store = await db();
 	const { human } = start(apiBase, { jobTopics: store.jobTopics(), items: store.items() });
@@ -558,14 +636,18 @@ test("in a job's topic, a reply to a report or to the topic's opening message is
 
 	api.deliver("1", CHAT, item);
 	await vi.waitFor(() => expect(human.replies).toHaveLength(1));
-	const toReport = api.deliver("報告說什麼", CHAT, report);
-	const toOpener = api.deliver("從頭說", CHAT, thread);
-	await vi.waitFor(() => expect(human.inputs).toHaveLength(2));
+	const toReport = api.deliver("照報告改", CHAT, report);
+	const toOpener = api.deliver("從頭做", CHAT, thread);
+	const asked = api.deliver("/soma 報告說什麼", CHAT, report);
+	await vi.waitFor(() => expect(human.inputs).toHaveLength(1));
 
 	expect(human.replies.map(({ target, text }) => [target, text])).toEqual([[PROMPT, "1"]]);
+	expect(human.prompts.map(({ job, text, input }) => [job, text, input.requestId])).toEqual([
+		[PICK.key, "照報告改", `telegram:${toReport.message.message_id}@${thread}`],
+		[PICK.key, "從頭做", `telegram:${toOpener.message.message_id}@${thread}`],
+	]);
 	expect(human.inputs.map(({ content, requestId }) => [content, requestId])).toEqual([
-		[aboutJob(PICK, "[通知] pick 的報告", "報告說什麼"), `telegram:${toReport.message.message_id}@${thread}`],
-		[aboutJob(PICK, "[通知] pick 的報告", "從頭說"), `telegram:${toOpener.message.message_id}@${thread}`],
+		[aboutJob(PICK, "[通知] pick 的報告", "報告說什麼"), `telegram:${asked.message.message_id}@${thread}`],
 	]);
 });
 
@@ -616,8 +698,8 @@ test("the answer to an input written in a job's topic goes there after a restart
 	first.human.emit(notice("pick 完成", PICK));
 	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
 	const thread = api.topics[0]?.message_thread_id ?? 0;
-	const before = api.deliver("重啟前問的", CHAT, undefined, thread);
-	const gone = api.deliver("刪掉前問的", CHAT, undefined, thread);
+	const before = api.deliver("/soma 重啟前問的", CHAT, undefined, thread);
+	const gone = api.deliver("/soma 刪掉前問的", CHAT, undefined, thread);
 	await vi.waitFor(() => expect(first.human.inputs).toHaveLength(2));
 	await first.stop();
 
@@ -654,7 +736,7 @@ test("a question soma's model asks in a round started in a job's topic goes to t
 	human.emit(notice("pick 完成", PICK));
 	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
 	const thread = api.topics[0]?.message_thread_id ?? 0;
-	const typed = api.deliver("要看 diff 嗎", CHAT, undefined, thread);
+	const typed = api.deliver("/soma 要看 diff 嗎", CHAT, undefined, thread);
 	await vi.waitFor(() => expect(human.inputs).toHaveLength(1));
 	await vi.waitFor(() => expect(api.voices).toHaveLength(1));
 
@@ -690,7 +772,7 @@ test("a notice that went to its topic as HTML parts, refused as a rich message o
 	human.emit(notice("pick **完成**", PICK));
 	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
 	const thread = api.topics[0]?.message_thread_id ?? 0;
-	api.deliver("第一問", CHAT, undefined, thread);
+	api.deliver("/soma 第一問", CHAT, undefined, thread);
 	await vi.waitFor(() => expect(human.inputs).toHaveLength(1));
 
 	// Over 32 KB in UTF-8: HTML parts from the start, shown as text, kept to its first NOTICE_KEPT characters.
@@ -698,7 +780,7 @@ test("a notice that went to its topic as HTML parts, refused as a rich message o
 	human.emit(notice(long, PICK));
 	await vi.waitFor(() => expect(api.sent.length).toBeGreaterThan(2));
 	await pause();
-	api.deliver("第二問", CHAT, undefined, thread);
+	api.deliver("/soma 第二問", CHAT, undefined, thread);
 	await vi.waitFor(() => expect(human.inputs).toHaveLength(2));
 
 	expect(api.sent.every((sent) => sent.thread === thread && sent.rich === undefined)).toBe(true);
@@ -715,7 +797,7 @@ test("a notice with a detail is kept in its topic as its detail, cut to what is 
 	const withDetail = (content: string, detail: string): NoticeEvent => ({ ...notice(content, PANE), detail });
 	const asked = async (text: string) => {
 		const count = human.inputs.length;
-		api.deliver(text, CHAT, undefined, api.topics[0]?.message_thread_id ?? 0);
+		api.deliver(`/soma ${text}`, CHAT, undefined, api.topics[0]?.message_thread_id ?? 0);
 		await vi.waitFor(() => expect(human.inputs).toHaveLength(count + 1));
 		return human.inputs.at(-1)?.content;
 	};
@@ -764,9 +846,9 @@ test("a topic recorded before the detail or the notice was kept still gives its 
 			{ client: TELEGRAM, job: PICK.key, thread: pick ?? 0 },
 		];
 	}, context);
-	api.deliver("說明", CHAT, undefined, pane);
+	api.deliver("/soma 說明", CHAT, undefined, pane);
 	await vi.waitFor(() => expect(human.inputs).toHaveLength(1));
-	api.deliver("進度呢", CHAT, undefined, pick);
+	api.deliver("/soma 進度呢", CHAT, undefined, pick);
 	await vi.waitFor(() => expect(human.inputs).toHaveLength(2));
 
 	expect(human.inputs.map(({ content }) => content)).toEqual([

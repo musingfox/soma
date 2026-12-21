@@ -1,11 +1,12 @@
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { type Conversation, defineDoc, type Tx } from "@earendil-works/pi-durable";
-import { type AgentPort, type Answer, type Choice, PromptRefused } from "../ports/agent.ts";
+import { type AgentPort, type AgentState, type Answer, type Choice, PromptRefused } from "../ports/agent.ts";
 import type {
 	ForeignChoices,
 	HumanAnswerOutcome,
 	PromptChoices,
+	PromptOutcome,
 	ReplyOutcome,
 	ReplyTarget,
 	SaidOutcome,
@@ -73,7 +74,8 @@ type Stored = { requestId: string; declined?: string; pending?: Pending; sending
 /**
  * The replies to items, by the requestId of the message that carried each: claimed before anything goes to an agent;
  * with the option that says no and the text still to send, `pending`, in the commit after the no went; `sending` while
- * the text may be going; and the outcome once known. The newest `REPLIES_KEPT` are kept.
+ * the text may be going; and the outcome once known. The texts typed for a job (`HumanPort.prompt`) are claimed here
+ * too, and keep only their outcome. The newest `REPLIES_KEPT` are kept.
  */
 export const Replies = defineDoc<{ replies: Stored[] }>({
 	kind: "soma.replies",
@@ -118,7 +120,8 @@ function refusalOf(outcome: Extract<HumanAnswerOutcome, { sent: false }>): Reply
 
 /**
  * The paths a human's answer takes to an agent without a model round, other than a press on a blocked prompt: a press
- * on a job's question, and a reply to an item's message (`HumanPort.say`, `HumanPort.reply`).
+ * on a job's question, a reply to an item's message, and a text typed for a job (`HumanPort.say`, `HumanPort.reply`,
+ * `HumanPort.prompt`).
  */
 export function replies({
 	root,
@@ -502,6 +505,16 @@ export function replies({
 		return { sent: false, refusal: "unsure" };
 	}
 
+	/** Claims `requestId` before anything is sent: none on its first delivery, else what the first one recorded. */
+	const claim = (requestId: string) =>
+		root.commit(async (tx) => {
+			const doc = await tx.doc(Replies, root.id);
+			const found = doc.replies.find((each) => each.requestId === requestId);
+			if (found !== undefined) return copy(found);
+			doc.replies = [...doc.replies.slice(-(REPLIES_KEPT - 1)), { requestId }];
+			return undefined;
+		}, context);
+
 	/**
 	 * `HumanPort.reply`. Claimed under its requestId before anything is sent, so a reply delivered again after a restart
 	 * returns the outcome the first one recorded, or `pending` while its text waits, delivered from the record, or, when
@@ -509,13 +522,7 @@ export function replies({
 	 */
 	async function reply(target: ReplyTarget, typed: string, requestId: string): Promise<ReplyOutcome> {
 		const text = typed.trim();
-		const first = await root.commit(async (tx) => {
-			const doc = await tx.doc(Replies, root.id);
-			const found = doc.replies.find((each) => each.requestId === requestId);
-			if (found !== undefined) return copy(found);
-			doc.replies = [...doc.replies.slice(-(REPLIES_KEPT - 1)), { requestId }];
-			return undefined;
-		}, context);
+		const first = await claim(requestId);
 		if (first !== undefined) {
 			const declined = first.declined === undefined ? {} : { declined: first.declined };
 			if (first.outcome !== undefined) return first.outcome as ReplyOutcome;
@@ -550,6 +557,74 @@ export function replies({
 		return outcome;
 	}
 
+	/**
+	 * Sends `text` to the agent of the job `key` names as its next prompt, while it is between turns: a dispatched job's
+	 * as the `reply` tool does, recorded on it as the human's text, and a foreign agent's as `foreign_prompt` does. One
+	 * the dispatch list or the listing shows working or on a prompt gets nothing; any other is left to the agent side,
+	 * which types only into one idle or done and refuses the rest before typing, a refusal for being busy meaning a turn
+	 * began since the look.
+	 */
+	async function toAgent(key: string, text: string): Promise<PromptOutcome> {
+		const [, shape, id = ""] = /^(card|foreign):(.+)$/s.exec(key) ?? [];
+		let status: AgentState | undefined;
+		let send: () => Promise<void>;
+		try {
+			if (shape === "card") {
+				const { job, refused } = await commit((tx) => replyTarget(tx, root.id, id));
+				if (job === undefined) return { sent: false, refusal: "gone" };
+				if (refused !== undefined) return { sent: false, refusal: "unsent", reason: refused };
+				status = job.status;
+				send = () => agents.prompt(job.agent, text);
+			} else if (shape === "foreign") {
+				const agent = (await agents.listForeign()).find((each) => each.id === id);
+				if (agent === undefined) return { sent: false, refusal: "gone" };
+				status = agent.status;
+				send = () => agents.promptForeign(id, text);
+			} else return { sent: false, refusal: "gone" };
+		} catch (error) {
+			// The look failed: nothing was typed.
+			return { sent: false, refusal: "unsent", reason: error instanceof Error ? error.message : String(error) };
+		}
+		if (status?.state === "working") return { sent: false, refusal: "working" };
+		if (status?.state === "blocked") return { sent: false, refusal: "blocked" };
+		try {
+			await send();
+		} catch (error) {
+			if (error instanceof PromptRefused)
+				return error.busy
+					? { sent: false, refusal: "working" }
+					: { sent: false, refusal: "unsent", reason: error.message };
+			console.error(`[soma] prompt of ${key} with the human's text:`, error);
+			return { sent: false, refusal: "unsure" };
+		}
+		if (shape === "card")
+			await commit((tx) => recordReply(tx, root.id, id, text, HUMAN_TYPED))
+				// The text went: a lost record must not read as a send that failed.
+				.catch((error: unknown) => console.error("[soma] reply decision:", error));
+		return { sent: true };
+	}
+
+	/**
+	 * `HumanPort.prompt`. Claimed under its requestId before anything is sent, as a reply is, so a text delivered again
+	 * after a restart returns the outcome the first one recorded, or, when the first one was cut short before it did, is
+	 * unsure, and sends nothing in either case. Nothing waits: an agent busy now is told so, and the text is dropped.
+	 */
+	async function prompt(key: string, typed: string, requestId: string): Promise<PromptOutcome> {
+		const first = await claim(requestId);
+		if (first !== undefined) return (first.outcome as PromptOutcome | undefined) ?? { sent: false, refusal: "unsure" };
+		let outcome: PromptOutcome;
+		try {
+			outcome = await toAgent(key, typed.trim());
+		} catch (error) {
+			console.error("[soma] prompt of a job's agent:", error);
+			outcome = { sent: false, refusal: "unsure" };
+		}
+		await change(requestId, (record) => ({ ...record, outcome: copy(outcome) as JsonValue })).catch((error: unknown) =>
+			console.error("[soma] prompt outcome:", error),
+		);
+		return outcome;
+	}
+
 	/** Delivers every text a restart left waiting in the doc, each once the job statuses are caught up (`ready`). */
 	async function resume(): Promise<void> {
 		const left = await root.commit(
@@ -568,6 +643,7 @@ export function replies({
 		promptTurn,
 		respondForeign,
 		reply,
+		prompt,
 		resume,
 		/** Stops every wait; a prompt under way ends on its own, and its record tells the next start. */
 		close: () => stop.abort(),

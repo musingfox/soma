@@ -1051,6 +1051,11 @@ export async function openHumanPort(
 			await present(input.entry.kind);
 			return toAgents.reply(target, text, input.requestId);
 		},
+		// No model round and no root input, as a reply: what went to a job is recorded on it as a decision.
+		async prompt(job, text, input) {
+			await present(input.entry.kind);
+			return toAgents.prompt(job, text, input.requestId);
+		},
 		// No model round: the session goes to a window of the rex hangar by code, and the human is told in a notice.
 		async reopen(turn, input) {
 			await present(input.entry.kind);

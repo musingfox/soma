@@ -7,7 +7,7 @@ import { type Conversation, MemoryStorage } from "@earendil-works/pi-durable";
 import { afterEach, expect, test } from "vitest";
 import { runMultipartRecoverySmoke } from "../smoke/telegram-multipart-recovery.ts";
 import { openHarness } from "../src/core/harness.ts";
-import { JobTopicsDoc, Outboxes, openJobTopics, openOutbox, TOPICS_KEPT } from "../src/core/outbox.ts";
+import { JobTopicsDoc, NOTICE_KEPT, Outboxes, openJobTopics, openOutbox, TOPICS_KEPT } from "../src/core/outbox.ts";
 
 const context = BACKGROUND_CONTEXT;
 const cleanup: (() => Promise<unknown>)[] = [];
@@ -167,6 +167,43 @@ test("a job's topic is its client's own, a later one takes its place, a forget n
 	expect(await telegram.find(`card:${TOPICS_KEPT - 1}`)).toBe(TOPICS_KEPT - 1);
 });
 
+test("a topic's newest notice is kept with the job's name, cut, found by thread, and dropped with a topic replaced", async () => {
+	const root = await rootOf();
+	const telegram = openJobTopics(root, "chat.telegram", context);
+	const other = openJobTopics(root, "chat.other", context);
+	const pick = { key: "card:pick", name: "pick" };
+
+	await telegram.record(pick.key, 10);
+	await other.record(pick.key, 20);
+	expect(await telegram.ofThread(10)).toEqual({ job: "card:pick" });
+	await telegram.noticed(pick, 10, "[通知] pick 第一輪");
+	await telegram.noticed(pick, 10, "[問題] pick 第二輪");
+	expect(await telegram.ofThread(10)).toEqual({ job: "card:pick", name: "pick", notice: "[問題] pick 第二輪" });
+	// Another client's thread, and a thread no job has, find none.
+	expect(await telegram.ofThread(20)).toBeUndefined();
+	expect(await telegram.ofThread(11)).toBeUndefined();
+	expect(await other.ofThread(20)).toEqual({ job: "card:pick" });
+
+	// A notice for a topic the job no longer has is left.
+	await telegram.noticed(pick, 11, "[通知] 不是這個討論串");
+	expect((await telegram.ofThread(10))?.notice).toBe("[問題] pick 第二輪");
+
+	// Cut to its first NOTICE_KEPT units, marked, never inside a surrogate pair.
+	const long = `${"字".repeat(NOTICE_KEPT - 2)}😀${"尾".repeat(10)}`;
+	await telegram.noticed(pick, 10, long);
+	const kept = (await telegram.ofThread(10))?.notice ?? "";
+	expect(kept).toBe(`${"字".repeat(NOTICE_KEPT - 2)}…`);
+	await telegram.noticed(pick, 10, "字".repeat(NOTICE_KEPT));
+	expect((await telegram.ofThread(10))?.notice).toBe("字".repeat(NOTICE_KEPT));
+
+	// A new topic for the job starts with no notice, and the old thread is no longer the job's.
+	await telegram.record(pick.key, 12);
+	expect(await telegram.ofThread(12)).toEqual({ job: "card:pick" });
+	expect(await telegram.ofThread(10)).toBeUndefined();
+	await telegram.forget(pick.key, 12);
+	expect(await telegram.ofThread(12)).toBeUndefined();
+});
+
 test("1000 jobs' topics, some recorded again and some forgotten, leave the stored doc under 65 revisions and 64 KB", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "soma-topics-"));
 	cleanup.push(() => rm(directory, { recursive: true, force: true }));
@@ -196,6 +233,35 @@ test("1000 jobs' topics, some recorded again and some forgotten, leave the store
 	sqlite.close();
 	expect(kept.revisions).toBeLessThanOrEqual(65);
 	expect(kept.bytes).toBeLessThan(64_000);
+});
+
+test("1000 jobs' topics, each sent three notices of the longest kept, leave the stored doc under 65 revisions and 1 MB", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "soma-topics-"));
+	cleanup.push(() => rm(directory, { recursive: true, force: true }));
+	const db = join(directory, "soma.sqlite");
+	const harness = await openHarness(db, [], context);
+	const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
+	const telegram = openJobTopics(root, "chat.telegram", context);
+	// Chinese, 3 bytes a character in UTF-8, and longer than what is kept.
+	const notice = (at: number, turn: number) => `[通知] 第 ${at} 個 job 第 ${turn} 輪：${"進度".repeat(NOTICE_KEPT)}`;
+	for (let at = 0; at < 1000; at++) {
+		const job = { key: `card:some-card-name-${at}`, name: `some-card-name-${at}` };
+		await telegram.record(job.key, 100_000 + at);
+		for (let turn = 1; turn <= 3; turn++) await telegram.noticed(job, 100_000 + at, notice(at, turn));
+	}
+	expect((await telegram.ofThread(100_999))?.notice).toBe(`${notice(999, 3).slice(0, NOTICE_KEPT - 1)}…`);
+	await harness.close(context);
+
+	// The newest base, at most TOPICS_KEPT notices of NOTICE_KEPT characters, and the deltas after it, each one notice.
+	const sqlite = new DatabaseSync(db, { readOnly: true });
+	const kept = sqlite
+		.prepare(
+			"select count(*) as revisions, sum(length(cast(r.content as blob))) as bytes from document_revisions r join documents d on d.id = r.document_id where d.kind = ?",
+		)
+		.get("soma.topics") as { revisions: number; bytes: number };
+	sqlite.close();
+	expect(kept.revisions).toBeLessThanOrEqual(65);
+	expect(kept.bytes).toBeLessThan(1_000_000);
 });
 
 test("200 messages of 2 KB queued at once, then delivered, leave the stored doc under 65 revisions and 64 KB", async () => {

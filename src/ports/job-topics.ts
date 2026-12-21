@@ -1,7 +1,17 @@
+import type { NoticeJob } from "./human.ts";
+
+/** A job's topic as recorded: the job's key, and the job's name and newest notice there once a notice went to it. */
+export interface JobTopic {
+	readonly job: string;
+	readonly name?: string;
+	readonly notice?: string;
+}
+
 /**
  * The topic each job's notices go to in a client's chat, by the job's key (`NoticeJob.key`): the thread of the topic the
  * client made for the job, recorded in soma's db, so after a restart the job's notices go on in the topic its earlier
- * ones went to. Only the newest are kept.
+ * ones went to, and with the newest notice sent there, so a message the human writes in the topic is known to be about
+ * the job. Only the newest are kept.
  */
 export interface JobTopics {
 	/** The thread of `job`'s topic, if one is recorded. */
@@ -10,4 +20,11 @@ export interface JobTopics {
 	record(job: string, thread: number): Promise<void>;
 	/** Forgets `job`'s topic while it is still `thread`: the chat says that topic is gone. */
 	forget(job: string, thread: number): Promise<void>;
+	/**
+	 * Records `notice`, the text of a notice about `job` sent to its topic `thread`, as the newest there, cut to what is
+	 * kept, with the job's name; a topic not recorded, or since replaced, is left.
+	 */
+	noticed(job: NoticeJob, thread: number, notice: string): Promise<void>;
+	/** The job whose topic is `thread`, if one is recorded. */
+	ofThread(thread: number): Promise<JobTopic | undefined>;
 }

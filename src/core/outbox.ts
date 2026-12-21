@@ -182,13 +182,17 @@ export function openItemMessages(root: Conversation, client: string, context: Co
 	};
 }
 
-/** The topic of each job, by client: the job's key and the thread of its topic there. */
-type StoredTopic = { client: string; job: string; thread: number };
+/**
+ * The topic of each job, by client: the job's key and the thread of its topic there, and once a notice went to it the
+ * job's name and that notice's text, cut to `NOTICE_KEPT`. A record from before they were kept has neither.
+ */
+type StoredTopic = { client: string; job: string; thread: number; name?: string; notice?: string };
 
 /**
  * The topics of every client's jobs, oldest recorded first, the newest `TOPICS_KEPT` of them. Every job's first topic
- * writes a change, so a base is stored every `CHECKPOINT_DELTAS` changes, as for `Outboxes`, and the list is changed in
- * place, so a change stores the topic it adds or drops and not the whole list.
+ * writes a change, and so does every notice sent to a topic, so a base is stored every `CHECKPOINT_DELTAS` changes, as
+ * for `Outboxes`, and the list is changed in place, so a change stores the topic it adds or drops, or the notice it
+ * keeps, and not the whole list.
  */
 export const JobTopicsDoc = defineDoc<{ topics: StoredTopic[] }>({
 	kind: "soma.topics",
@@ -205,6 +209,19 @@ export const JobTopicsDoc = defineDoc<{ topics: StoredTopic[] }>({
  * since, and it is long over.
  */
 export const TOPICS_KEPT = 200;
+
+/**
+ * The characters of a topic's newest notice kept, its start, which says what the job is at: enough for the model to
+ * know what a message written there is about, and `TOPICS_KEPT` of them stay small, about 3 KB each in UTF-8 Chinese.
+ */
+export const NOTICE_KEPT = 1000;
+
+/** `notice` cut to `NOTICE_KEPT` UTF-16 units, never inside a surrogate pair, marked when cut. */
+const keptNotice = (notice: string) => {
+	if (notice.length <= NOTICE_KEPT) return notice;
+	const cut = notice.slice(0, NOTICE_KEPT - 1);
+	return `${/[\uD800-\uDBFF]$/.test(cut) ? cut.slice(0, -1) : cut}…`;
+};
 
 /** `client`'s job topics, in the root conversation's `soma.topics` doc. */
 export function openJobTopics(root: Conversation, client: string, context: Context): JobTopics {
@@ -228,6 +245,27 @@ export function openJobTopics(root: Conversation, client: string, context: Conte
 				const { topics } = await tx.doc(JobTopicsDoc, root.id);
 				const index = topics.findIndex(mine(job));
 				if (index !== -1 && topics[index]?.thread === thread) topics.splice(index, 1);
+			}, context),
+		// In place, so the change stored is the record's name and notice.
+		noticed: ({ key, name }, thread, notice) =>
+			root.commit(async (tx) => {
+				const { topics } = await tx.doc(JobTopicsDoc, root.id);
+				const found = topics.find(mine(key));
+				if (found === undefined || found.thread !== thread) return;
+				found.name = name;
+				found.notice = keptNotice(notice);
+			}, context),
+		ofThread: (thread) =>
+			root.commit(async (tx) => {
+				const { topics } = await tx.doc(JobTopicsDoc, root.id);
+				const found = topics.findLast((each) => each.client === client && each.thread === thread);
+				return found === undefined
+					? undefined
+					: {
+							job: found.job,
+							...(found.name !== undefined && { name: found.name }),
+							...(found.notice !== undefined && { notice: found.notice }),
+						};
 			}, context),
 	};
 }

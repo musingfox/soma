@@ -659,9 +659,11 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
  * and the bot's topics on by getMe, each notice about a job, and its voice, goes to that job's topic, made by
  * createForumTopic at its first and kept in `jobTopics`; a topic Telegram says is gone gets a new one, the message going
  * there, and one that cannot be made leaves the message in the main chat. A reply to an item written in a topic is
- * answered there. Any other message written in a job's topic, found by its thread in `jobTopics`, is an input about that
- * job, carrying the newest notice sent there, and the round's answer, draft, question and failure go to that topic.
- * Everything else stays in the main chat. Resolves when `signal` aborts.
+ * answered there. Any other text written in a job's topic, found by its thread in `jobTopics`, goes to that job's agent
+ * through the core, how it went told there; one that starts with `/soma` is an input about the job instead, carrying the
+ * newest notice sent there, and the round's answer, draft, question and failure go to that topic. A message from the
+ * chat with no text, but a service message, is answered where it was written and its keys reported. Everything else
+ * stays in the main chat. Resolves when `signal` aborts.
  */
 export async function runTelegram(options: TelegramOptions): Promise<void> {
 	const { human, chatId, signal } = options;
@@ -1051,7 +1053,8 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	};
 	/**
 	 * A notice sent to its job's topic is recorded there as the newest, which a message the human writes in that topic
-	 * carries to the model: its `detail` when it has one, else `text` as it went. One that cannot be recorded is reported.
+	 * with `/soma` carries to the model: its `detail` when it has one, else `text` as it went. One that cannot be recorded
+	 * is reported.
 	 */
 	const noted = async (place: Place, text: () => string, detail: string | undefined) => {
 		if (place.job === undefined || place.thread === undefined || jobTopics === undefined || signal.aborted) return;

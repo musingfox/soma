@@ -270,7 +270,7 @@ const stopTelegram = new AbortController();
 // message is recorded in the db before its first try, so a stop or a crash before Telegram took all of it leaves the rest
 // to the next start, and so is each message carrying an item, so the human's reply to it reaches the item's agent after
 // a restart too, and with topics the topic of each job, so its notices go on in the same one, with the newest notice sent
-// there, which a message the human types in that topic carries to the model.
+// there, which a message the human types in that topic with `/soma` carries to the model.
 const telegramDone =
 	telegram &&
 	runTelegram({

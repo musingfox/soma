@@ -585,6 +585,8 @@ export async function openHumanPort(
 								rang,
 							);
 			await hold?.notice(entry.id, pushOf(entry)).catch((error: unknown) => console.error("[soma] held push:", error));
+			// The inputs of the running round it replies to, as placed; none for one placed before a restart.
+			const requestIds = replyTo.length === 0 ? [] : (run?.inputs ?? []).flatMap((id) => placed.get(id) ?? []);
 			const notice: NoticeEvent = {
 				type: "notice",
 				kind,
@@ -593,6 +595,7 @@ export async function openHumanPort(
 				...(choices && { choices }),
 				...(again && { again }),
 				...(job && { job }),
+				...(requestIds.length > 0 && { requestIds }),
 				...pushed,
 			};
 			const item = itemOf(choices, foreign);

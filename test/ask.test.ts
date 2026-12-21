@@ -87,6 +87,8 @@ test("ask appends a question notice of class action carrying its options, naming
 		class: "action",
 		content: "要我稍後再試一次嗎？",
 		choices: notice?.data && (notice.data as { choices: unknown }).choices,
+		// The input of the round it replies to, so a client shows it where that was written.
+		requestIds: ["terminal:1"],
 	});
 });
 

@@ -198,6 +198,9 @@ export type NoticeEvent = {
 	// On a summary that is only the line counting the notices its commit sends again: their contents, in the order they
 	// follow, so a client can tell what the line counts without reading its words.
 	readonly again?: string[];
+	// On a notice that is part of the reply to the running round's inputs, a question soma's model asked with `ask`: the
+	// requestIds of those inputs, the one that started the round first, so a client can show it where that was written.
+	readonly requestIds?: string[];
 } & Pushed;
 
 export type SomaEvent =

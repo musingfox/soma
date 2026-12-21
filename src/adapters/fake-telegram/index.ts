@@ -13,6 +13,9 @@ export interface MessageUpdate {
 		readonly text: string;
 		/** The message it replies to, by id only: the real API sends the whole Message. */
 		readonly reply_to_message?: { readonly message_id: number; readonly chat: { readonly id: number } };
+		/** Present only on a message written in a topic: https://core.telegram.org/bots/api#message */
+		readonly message_thread_id?: number;
+		readonly is_topic_message?: true;
 	};
 }
 
@@ -25,6 +28,9 @@ export interface CallbackUpdate {
 			readonly message_id: number;
 			readonly chat: { readonly id: number };
 			readonly reply_markup?: InlineKeyboard;
+			/** Present only when the message pressed is in a topic. */
+			readonly message_thread_id?: number;
+			readonly is_topic_message?: true;
 		};
 	};
 }
@@ -59,6 +65,13 @@ export interface SentMessage {
 	readonly rich?: true;
 	/** Present only when the message was sent as a reply: the `message_id` of its `reply_parameters`. */
 	readonly reply_to?: number;
+	/**
+	 * Present only when the message went to a topic: its thread, whether the send named it (`message_thread_id`) or
+	 * replied to a message in it.
+	 */
+	readonly thread?: number;
+	/** Present only when the send named a thread: the `message_thread_id` it was sent with. */
+	readonly message_thread_id?: number;
 }
 
 /** A voice message the fake accepted: https://core.telegram.org/bots/api#sendvoice */
@@ -68,6 +81,15 @@ export interface SentVoice {
 	readonly bytes: number;
 	/** The content type the file part was uploaded with. */
 	readonly contentType: string;
+	/** Present only when the voice went to a topic: its `message_thread_id`. */
+	readonly thread?: number;
+}
+
+/** A topic the bot made in a private chat: https://core.telegram.org/bots/api#forumtopic */
+export interface FakeTopic {
+	readonly chat_id: number;
+	readonly message_thread_id: number;
+	readonly name: string;
 }
 
 /** A multipart/form-data body as its text fields and its file parts, each file with its content type and bytes. */
@@ -164,6 +186,12 @@ const replyOf = (params: Record<string, unknown>) => {
 	return typeof messageId === "number" ? { reply_to: messageId } : {};
 };
 
+// What Telegram answers a send into a topic that was deleted or never was (probed on the real bot on 2026-12-21).
+const THREAD_NOT_FOUND = { ok: false, error_code: 400, description: "Bad Request: message thread not found" };
+
+// createForumTopic takes a name of 1-128 characters: https://core.telegram.org/bots/api#createforumtopic
+const TOPIC_NAME_LIMIT = 128;
+
 const badButtonData = (markup: InlineKeyboard | undefined) =>
 	markup?.inline_keyboard.flat().some((button) => {
 		const bytes = Buffer.byteLength(button.callback_data ?? "");
@@ -178,7 +206,11 @@ const badButtonData = (markup: InlineKeyboard | undefined) =>
  * message sent as a reply records its `reply_parameters` (`reply_to`). A draft's stop button is pressed with `stopGeneration`; getUpdates delivers
  * only the update types its `allowed_updates` names. An update stays queued until a getUpdates offset above its id
  * confirms it, as Telegram does; `redeliver` puts one back, as Telegram does when a confirmation was lost. A network
- * failure is a call cut before it is handled (`dropping`) or after (`cutting`), or the whole API `unreachable`.
+ * failure is a call cut before it is handled (`dropping`) or after (`cutting`), or the whole API `unreachable`. With
+ * `hasTopics`, as getMe then says, createForumTopic makes a topic in the private chat, and a message or voice sent with
+ * its `message_thread_id` goes there, its answer saying so; one sent into a topic deleted (`deleteTopic`, or
+ * deleteForumTopic) or never made is refused as "message thread not found", and one with no thread id that replies to a
+ * message in a topic lands in that topic, as the real bot did. A message from the human, and a press, may be in a topic.
  */
 export class FakeBotApi {
 	readonly sent: SentMessage[] = [];
@@ -205,6 +237,13 @@ export class FakeBotApi {
 	}[] = [];
 	/** Each sendVoice it accepted, in the order they came. */
 	readonly voices: SentVoice[] = [];
+	/** What getMe says of topics in private chats, `has_topics_enabled`: whether createForumTopic makes one. */
+	hasTopics = false;
+	/** Each topic createForumTopic made, in the order they came, deleted ones included. */
+	readonly topics: FakeTopic[] = [];
+	readonly #deleted = new Set<number>();
+	/** The topic of each message in one, by message id. */
+	readonly #threads = new Map<number, number>();
 	/** Refuse every message that asks for a parse mode, as Telegram does for entities it cannot place. */
 	refuseEntities = false;
 	/** Methods answered with a 400, as Telegram answers a callback query that is too old. */
@@ -248,6 +287,44 @@ export class FakeBotApi {
 
 	constructor(token: string) {
 		this.#token = token;
+	}
+
+	/** Whether `thread` is a topic of `chatId` that is still there. */
+	#open(chatId: number, thread: number): boolean {
+		return (
+			!this.#deleted.has(thread) &&
+			this.topics.some((topic) => topic.chat_id === chatId && topic.message_thread_id === thread)
+		);
+	}
+
+	/**
+	 * The topic a send goes to: the one its `message_thread_id` names, which must be there, else the one of the message it
+	 * replies to while that is there; none for the main chat, `false` for a thread not found.
+	 */
+	#threadOf(chatId: number, params: Record<string, unknown>): number | undefined | false {
+		const asked = params.message_thread_id;
+		if (asked !== undefined) {
+			const thread = Number(asked);
+			return Number.isInteger(thread) && this.#open(chatId, thread) ? thread : false;
+		}
+		const replied = (params.reply_parameters as { message_id?: unknown } | undefined)?.message_id;
+		const thread = typeof replied === "number" ? this.#threads.get(replied) : undefined;
+		return thread !== undefined && this.#open(chatId, thread) ? thread : undefined;
+	}
+
+	/** Message `messageId` sent in `thread`, as the API answers with it. */
+	#placed(messageId: number, chatId: number, thread: number | undefined) {
+		if (thread !== undefined) this.#threads.set(messageId, thread);
+		return {
+			message_id: messageId,
+			chat: { id: chatId },
+			...(thread !== undefined && { message_thread_id: thread, is_topic_message: true }),
+		};
+	}
+
+	/** The topic is deleted, as the human deletes it in the chat: a send into it is refused from then on. */
+	deleteTopic(thread: number): void {
+		this.#deleted.add(thread);
 	}
 
 	/** Listen on a free local port; resolves to the base URL for `TELEGRAM_API_BASE`. */
@@ -332,18 +409,24 @@ export class FakeBotApi {
 					return reply(400, { ok: false, error_code: 400, description: "Bad Request: message text is invalid" });
 				if (badButtonData(markup))
 					return reply(400, { ok: false, error_code: 400, description: "Bad Request: BUTTON_DATA_INVALID" });
+				const thread = this.#threadOf(message.chat_id, params);
+				if (thread === false) return reply(400, THREAD_NOT_FOUND);
 				const silent = params.disable_notification === true ? { disable_notification: true as const } : {};
 				const mode = parseMode === undefined ? {} : { parse_mode: parseMode };
 				const replyTo = replyOf(params);
+				const topic = {
+					...(thread !== undefined && { thread }),
+					...(params.message_thread_id !== undefined && { message_thread_id: Number(params.message_thread_id) }),
+				};
 				this.sent.push(
 					markup === undefined
-						? { ...message, ...mode, ...silent, ...replyTo }
-						: { ...message, reply_markup: markup, ...mode, ...silent, ...replyTo },
+						? { ...message, ...mode, ...silent, ...replyTo, ...topic }
+						: { ...message, reply_markup: markup, ...mode, ...silent, ...replyTo, ...topic },
 				);
 				const messageId = this.#nextMessage++;
 				this.receipts.push({ message_id: messageId, text: message.text });
 				if (markup !== undefined) this.#markups.set(messageId, markup);
-				return reply(200, { ok: true, result: { message_id: messageId, chat: { id: message.chat_id } } });
+				return reply(200, { ok: true, result: this.#placed(messageId, message.chat_id, thread) });
 			}
 			// Only the markdown form of InputRichMessage, which takes exactly one of html, markdown or blocks:
 			// https://core.telegram.org/bots/api#inputrichmessage. Empty markdown is refused as sendMessage refuses empty
@@ -359,16 +442,22 @@ export class FakeBotApi {
 					return reply(400, { ok: false, error_code: 400, description: "Bad Request: BUTTON_DATA_INVALID" });
 				const silent = params.disable_notification === true ? { disable_notification: true as const } : {};
 				const message = { chat_id: params.chat_id as number, text: markdown, rich: true as const };
+				const thread = this.#threadOf(message.chat_id, params);
+				if (thread === false) return reply(400, THREAD_NOT_FOUND);
 				const replyTo = replyOf(params);
+				const topic = {
+					...(thread !== undefined && { thread }),
+					...(params.message_thread_id !== undefined && { message_thread_id: Number(params.message_thread_id) }),
+				};
 				this.sent.push(
 					markup === undefined
-						? { ...message, ...silent, ...replyTo }
-						: { ...message, reply_markup: markup, ...silent, ...replyTo },
+						? { ...message, ...silent, ...replyTo, ...topic }
+						: { ...message, reply_markup: markup, ...silent, ...replyTo, ...topic },
 				);
 				const messageId = this.#nextMessage++;
 				this.receipts.push({ message_id: messageId, text: message.text });
 				if (markup !== undefined) this.#markups.set(messageId, markup);
-				return reply(200, { ok: true, result: { message_id: messageId, chat: { id: message.chat_id } } });
+				return reply(200, { ok: true, result: this.#placed(messageId, message.chat_id, thread) });
 			}
 			// chat_id and a voice file, as multipart/form-data. The docs ask for OGG encoded with OPUS; the content type is
 			// recorded, not judged.
@@ -377,8 +466,39 @@ export class FakeBotApi {
 				const voice = form?.files.voice;
 				if (!Number.isInteger(chatId) || voice === undefined || voice.data.length === 0)
 					return reply(400, { ok: false, error_code: 400, description: "Bad Request: wrong file or chat_id" });
-				this.voices.push({ chat_id: chatId, bytes: voice.data.length, contentType: voice.contentType });
-				return reply(200, { ok: true, result: { message_id: this.#nextMessage++, chat: { id: chatId } } });
+				const thread = this.#threadOf(chatId, params);
+				if (thread === false) return reply(400, THREAD_NOT_FOUND);
+				this.voices.push({
+					chat_id: chatId,
+					bytes: voice.data.length,
+					contentType: voice.contentType,
+					...(thread !== undefined && { thread }),
+				});
+				return reply(200, { ok: true, result: this.#placed(this.#nextMessage++, chatId, thread) });
+			}
+			// https://core.telegram.org/bots/api#getme; `has_topics_enabled` since Bot API 9.3.
+			if (method === "getMe")
+				return reply(200, {
+					ok: true,
+					result: { id: 1, is_bot: true, first_name: "soma", username: "soma_bot", has_topics_enabled: this.hasTopics },
+				});
+			// Its thread id is the id of the message that opens the topic, as the real bot's was. What Telegram answers in a
+			// chat without topics was not probed.
+			if (method === "createForumTopic") {
+				const name = params.name;
+				if (typeof name !== "string" || name === "" || [...name].length > TOPIC_NAME_LIMIT)
+					return reply(400, { ok: false, error_code: 400, description: "Bad Request: TOPIC_NAME_INVALID" });
+				if (!this.hasTopics)
+					return reply(400, { ok: false, error_code: 400, description: "Bad Request: the chat is not a forum" });
+				const topic = { chat_id: params.chat_id as number, message_thread_id: this.#nextMessage++, name };
+				this.topics.push(topic);
+				return reply(200, { ok: true, result: { message_thread_id: topic.message_thread_id, name, icon_color: 0 } });
+			}
+			if (method === "deleteForumTopic") {
+				const thread = params.message_thread_id as number;
+				if (!this.#open(params.chat_id as number, thread)) return reply(400, THREAD_NOT_FOUND);
+				this.deleteTopic(thread);
+				return reply(200, { ok: true, result: true });
 			}
 			if (method === "answerCallbackQuery" || method === "editMessageReplyMarkup") {
 				this.calls.push({ method, params });
@@ -454,15 +574,22 @@ export class FakeBotApi {
 		await new Promise<void>((resolve) => server.listen(this.#port, "127.0.0.1", resolve));
 	}
 
-	/** Queue a text message from `chatId` as a new update; with `replyTo`, a reply to that message. */
-	deliver(text: string, chatId: number, replyTo?: number): MessageUpdate {
+	/**
+	 * Queue a text message from `chatId` as a new update; with `replyTo`, a reply to that message. One written in topic
+	 * `thread`, or replying to a message in one, is in that topic.
+	 */
+	deliver(text: string, chatId: number, replyTo?: number, thread?: number): MessageUpdate {
+		const messageId = this.#nextMessage++;
+		const topic = thread ?? (replyTo === undefined ? undefined : this.#threads.get(replyTo));
+		if (topic !== undefined) this.#threads.set(messageId, topic);
 		const update = {
 			update_id: this.#nextUpdate++,
 			message: {
-				message_id: this.#nextMessage++,
+				message_id: messageId,
 				chat: { id: chatId },
 				text,
 				...(replyTo !== undefined && { reply_to_message: { message_id: replyTo, chat: { id: chatId } } }),
+				...(topic !== undefined && { message_thread_id: topic, is_topic_message: true as const }),
 			},
 		};
 		this.redeliver(update);
@@ -480,12 +607,18 @@ export class FakeBotApi {
 						markup.inline_keyboard.flat().some((button) => button.callback_data === data),
 					)
 				: ([messageId, this.#markups.get(messageId)] as const);
+		const thread = this.#threads.get(shown?.[0] ?? 0);
 		const update = {
 			update_id: this.#nextUpdate++,
 			callback_query: {
 				id: `cb${this.#nextUpdate}`,
 				data,
-				message: { message_id: shown?.[0] ?? 0, chat: { id: chatId }, reply_markup: shown?.[1] },
+				message: {
+					message_id: shown?.[0] ?? 0,
+					chat: { id: chatId },
+					reply_markup: shown?.[1],
+					...(thread !== undefined && { message_thread_id: thread, is_topic_message: true as const }),
+				},
 			},
 		};
 		this.redeliver(update);

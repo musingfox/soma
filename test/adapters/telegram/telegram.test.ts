@@ -373,12 +373,21 @@ test("each message becomes an input keyed by its message id; other chats are ign
 	});
 });
 
-test("a message the human wrote with no text is answered where it was written and its keys reported, never their values; a service message and another chat's are left", async () => {
+test("a message with no text has its keys reported, never their values, and one the human wrote is answered where it was written; a service message is reported as one and not answered, and another chat's is left", async () => {
 	const human = new FakeHumanPort();
 	const { api, apiBase } = await bot();
 	const { onError } = start(human, apiBase);
 	const raw = (message_id: number, fields: Record<string, unknown>, chat = CHAT) =>
 		api.deliverRaw({ message: { message_id, chat: { id: chat, type: "private" }, date: 1, ...fields } });
+	// Service fields of Bot API 10.5 that the separate review of 2026-12-22 probed, missing from the list then.
+	const probed = [
+		"managed_bot_created",
+		"gift_upgrade_sent",
+		"paid_messages_waived",
+		"ton_wallet_transfer",
+		"poll_option_added",
+		"chat_owner_changed",
+	];
 
 	raw(500, { photo: [{ file_id: "secret-file" }], caption: "看這張圖" });
 	raw(501, { forum_topic_created: { name: "pick", icon_color: 0 }, message_thread_id: 501, is_topic_message: true });
@@ -386,6 +395,7 @@ test("a message the human wrote with no text is answered where it was written an
 	raw(503, { sticker: { file_id: "s" } }, 7);
 	// With topics off, one written in a topic is answered by a reply alone, which Telegram puts in that topic.
 	raw(504, { voice: { file_id: "v" }, message_thread_id: 77, is_topic_message: true });
+	for (const [at, field] of probed.entries()) raw(600 + at, { [field]: {} });
 	api.deliver("之後的字", CHAT);
 	await vi.waitFor(() => expect(human.inputs).toHaveLength(1));
 	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
@@ -396,9 +406,21 @@ test("a message the human wrote with no text is answered where it was written an
 		{ ...told, reply_to: 500 },
 		{ ...told, reply_to: 504 },
 	]);
+	const service = (id: number, field: string, keys: string[]) =>
+		`telegram: message ${id} is a service message (${field}) with no text, so soma answered nothing; its keys: ${keys.join(", ")}`;
 	expect(onError.mock.calls.map(([error]) => (error instanceof Error ? error.message : String(error)))).toEqual([
 		"telegram: message 500 has no text, so soma took nothing from it; its keys: caption, chat, date, message_id, photo",
+		service(501, "forum_topic_created", [
+			"chat",
+			"date",
+			"forum_topic_created",
+			"is_topic_message",
+			"message_id",
+			"message_thread_id",
+		]),
+		service(502, "pinned_message", ["chat", "date", "message_id", "pinned_message"]),
 		"telegram: message 504 has no text, so soma took nothing from it; its keys: chat, date, is_topic_message, message_id, message_thread_id, voice",
+		...probed.map((field, at) => service(600 + at, field, ["chat", "date", field, "message_id"].sort())),
 	]);
 	expect(human.inputs.map(({ content }) => content)).toEqual(["之後的字"]);
 });

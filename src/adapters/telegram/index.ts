@@ -236,11 +236,18 @@ const RESEND_MAX_MS = 60_000;
 // Decided by the human on 2026-11-24: a shorter outage tells nothing, on either channel.
 const OUTAGE_ALERT_MS = 10 * 60_000;
 
-// The fields only a service message has, which no one wrote, such as the opening message of a topic or a pin:
-// https://core.telegram.org/bots/api#message. A message with none of them and no text was written by the human.
+// The fields only a service message has, which no one wrote, such as the opening message of a topic or a pin, in the
+// order of the Message object of the Bot API reference, https://core.telegram.org/bots/api#message, at Bot API 10.5
+// (read on 2026-12-22): the 48 fields it calls a service message, and the 10 among them it does not, which tell an
+// event of the chat rather than carry anyone's words (new_chat_members, left_chat_member, new_chat_title,
+// new_chat_photo, migrate_to_chat_id, migrate_from_chat_id, pinned_message, connected_website, passport_data,
+// giveaway_winners). A message with none of them and no text was written by the human. A later Bot API adds more: a
+// message with no text is reported either way, so a field missing here shows in the log.
 const SERVICE_FIELDS = new Set([
 	"new_chat_members",
 	"left_chat_member",
+	"chat_owner_left",
+	"chat_owner_changed",
 	"new_chat_title",
 	"new_chat_photo",
 	"delete_chat_photo",
@@ -257,6 +264,7 @@ const SERVICE_FIELDS = new Set([
 	"chat_shared",
 	"gift",
 	"unique_gift",
+	"gift_upgrade_sent",
 	"connected_website",
 	"write_access_allowed",
 	"passport_data",
@@ -265,6 +273,9 @@ const SERVICE_FIELDS = new Set([
 	"chat_background_set",
 	"checklist_tasks_done",
 	"checklist_tasks_added",
+	"community_chat_added",
+	"community_chat_joined",
+	"community_chat_removed",
 	"direct_message_price_changed",
 	"forum_topic_created",
 	"forum_topic_edited",
@@ -275,12 +286,17 @@ const SERVICE_FIELDS = new Set([
 	"giveaway_created",
 	"giveaway_winners",
 	"giveaway_completed",
+	"managed_bot_created",
 	"paid_message_price_changed",
+	"paid_messages_waived",
+	"poll_option_added",
+	"poll_option_deleted",
 	"suggested_post_approved",
 	"suggested_post_approval_failed",
 	"suggested_post_declined",
 	"suggested_post_paid",
 	"suggested_post_refunded",
+	"ton_wallet_transfer",
 	"video_chat_scheduled",
 	"video_chat_started",
 	"video_chat_ended",
@@ -662,8 +678,8 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
  * answered there. Any other text written in a job's topic, found by its thread in `jobTopics`, goes to that job's agent
  * through the core, how it went told there; one that starts with `/soma` is an input about the job instead, carrying the
  * newest notice sent there, and the round's answer, draft, question and failure go to that topic. A message from the
- * chat with no text, but a service message, is answered where it was written and its keys reported. Everything else
- * stays in the main chat. Resolves when `signal` aborts.
+ * chat with no text has its keys reported, and is answered where it was written unless it is a service message.
+ * Everything else stays in the main chat. Resolves when `signal` aborts.
  */
 export async function runTelegram(options: TelegramOptions): Promise<void> {
 	const { human, chatId, signal } = options;
@@ -1770,15 +1786,27 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		think(requestId, message.message_id);
 	};
 	/**
-	 * The human's message `message`, which carries no text, such as a photo, a voice or a sticker, or one whose words
-	 * came in a field soma does not read: soma takes nothing from it, and says so as a reply to it where it was written,
-	 * so none is dropped in silence. Its top-level keys, never their values, are reported, sorted, so the log shows what
-	 * it held: on 2026-12-21 two messages typed in topics from the macOS client came with no text and were dropped unsaid.
+	 * A message from the chat, `message`, which carries no text. Its top-level keys, never their values, are reported,
+	 * sorted, so the log shows what it held: on 2026-12-21 two messages typed in topics from the macOS client came with no
+	 * text and were dropped unsaid. A service message, which no one wrote (`SERVICE_FIELDS`), is reported as one and
+	 * answered nothing. Any other the human wrote, such as a photo, a voice or a sticker, or one whose words came in a
+	 * field soma does not read: soma takes nothing from it, and says so as a reply to it where it was written.
 	 */
 	const untexted = (message: Message) => {
-		const keys = Object.keys(message).sort().join(", ");
+		const keys = Object.keys(message).sort();
+		const service = keys.filter((key) => SERVICE_FIELDS.has(key));
+		if (service.length > 0) {
+			onError(
+				new Error(
+					`telegram: message ${message.message_id} is a service message (${service.join(", ")}) with no text, so soma answered nothing; its keys: ${keys.join(", ")}`,
+				),
+			);
+			return;
+		}
 		onError(
-			new Error(`telegram: message ${message.message_id} has no text, so soma took nothing from it; its keys: ${keys}`),
+			new Error(
+				`telegram: message ${message.message_id} has no text, so soma took nothing from it; its keys: ${keys.join(", ")}`,
+			),
 		);
 		const thread = message.is_topic_message === true ? message.message_thread_id : undefined;
 		send(NO_TEXT, undefined, { replyTo: message.message_id, thread });
@@ -1874,8 +1902,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 						);
 					else if (message?.text !== undefined && message.chat.id === chatId)
 						await input({ ...message, text: message.text });
-					else if (message?.chat.id === chatId && !Object.keys(message).some((key) => SERVICE_FIELDS.has(key)))
-						untexted(message);
+					else if (message?.chat.id === chatId) untexted(message);
 					// A press delivered again after a restart is safe: once its answer went through, the fingerprint no longer matches.
 					if (callback_query?.message?.chat.id === chatId) await answerPress(callback_query, callback_query.message);
 					if (stopped?.chat.id === chatId) await stopPress(stopped.draft_id);

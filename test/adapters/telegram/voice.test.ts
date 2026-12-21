@@ -306,8 +306,11 @@ describe("the script a model writes for a voice", () => {
 		const { system, user } = speechPrompt(content);
 		expect(system).toContain("Traditional Chinese (繁體中文)");
 		expect(system).toMatch(/one or two short sentences/);
-		expect(system).toMatch(/who is waiting on the human/);
-		expect(system).toMatch(/recommendation/);
+		expect(system).toMatch(/Say only what the notice says/);
+		expect(system).toMatch(/Add nothing of your own: no wait, decision, request, recommendation, reason or fact/);
+		expect(system).toMatch(/When it asks\s+nothing, tell it as news/);
+		expect(system).toMatch(/when it gives a recommendation, say it too/);
+		expect(system).not.toMatch(/waiting on/);
 		expect(system).toMatch(
 			/Never say an id, a hash, .*branch.*a file path, code, .*a URL, or the list of options or buttons/s,
 		);
@@ -328,7 +331,9 @@ describe("the script a model writes for a voice", () => {
 		const screen = screenBlock("Do you want to proceed?\n❯ 1. Yes");
 		const { system, user } = speechPrompt([`a 在等你批准\n\n${screen}`, "b 問你選 A 還是 B"]);
 		expect(system).toMatch(/one short sentence for each notice/);
-		expect(system).toMatch(/who is waiting on the human/);
+		expect(system).toMatch(/Add nothing of your own/);
+		// A count-line summary can count reports, so the notices are not said to wait on the human.
+		expect(system).not.toMatch(/waiting on/);
 		expect(system).toMatch(/Never say an id, a hash/);
 		expect(user).toBe("The notices:\n<<<\na 在等你批准\n>>>\n<<<\nb 問你選 A 還是 B\n>>>");
 		// One notice is asked for as it always was.

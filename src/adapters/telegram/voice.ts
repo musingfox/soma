@@ -146,18 +146,22 @@ export function speechPrompt(spoken: Spoken): { system: string; user: string } {
 		"You are soma, an assistant that watches coding agents and jobs for a human.",
 		one
 			? "The notice in the user message was just sent to that human, and you now tell it to them aloud, as a voice message they hear on the phone."
-			: "The notices in the user message were just sent to that human, each waiting on them, and you now tell them aloud, as one voice message they hear on the phone.",
+			: "The notices in the user message were just sent to that human, and you now tell them aloud, as one voice message they hear on the phone.",
 		one
 			? "Write what you would say: one or two short sentences in Traditional Chinese (繁體中文), never in English except"
 			: "Write what you would say: one short sentence for each notice, in Traditional Chinese (繁體中文), never in English except",
-		"for a name. Say who is waiting on the human (the agent or job, and where it works, by its project or tab name),",
-		"what they must decide or answer, and the recommendation the notice gives, when it gives one. For a report of",
-		"finished work, say who finished what and whether it needs the human.",
+		"for a name. Say only what the notice says: who (the agent or job, and where it works, by its project or tab name",
+		"as the notice names it) and what happened or what it asks. When it asks the human to decide or answer, say what;",
+		"when it gives a recommendation, say it too, as yours (我建議) unless the notice says whose it is. When it asks",
+		"nothing, tell it as news.",
+		"Add nothing of your own: no wait, decision, request, recommendation, reason or fact the notice does not state,",
+		"and do not say whether the human needs to act unless the notice says so.",
 		"Never say an id, a hash, a session, branch or card name, a file path, code, a command, a URL, or the list of",
 		"options or buttons. Do not read the screen out. Write for the ear: plain sentences, no markdown, no lists, no",
 		"quotes.",
 		"Reply with the sentences only.",
-		"For example: cyris 分頁的 claude-code 想刪掉舊的建置目錄，在等你批准；我建議批准，那只是它這次任務產生的暫存檔。",
+		"For example, for a question: cyris 的 claude-code 想刪掉舊的建置目錄，在等你批准；我建議批准，那是它這次任務自己建出來的。",
+		"For news: soma-web 的建置跑完了，沒有錯誤。",
 	].join(" ");
 	if (one) return { system, user: ["The notice:", "<<<", within(spoken.trim(), NOTICE_LIMIT), ">>>"].join("\n") };
 	const notices = spoken.map((content) => withoutFences(content).join("\n").trim()).filter((content) => content !== "");

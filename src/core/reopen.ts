@@ -7,7 +7,7 @@ import { reopenKey } from "./domain/defer.ts";
 import type { Job } from "./domain/dispatch.ts";
 import { Deferrals } from "./extensions/defer/deferrals.ts";
 import { Dispatches } from "./extensions/dispatch/index.ts";
-import { noticeEntry } from "./notice.ts";
+import { aboutJob, cardJob, noticeEntry } from "./notice.ts";
 
 const named = ({ agent, card }: Pick<Job, "agent" | "card">) => `hand-off job ${agent}（卡片 ${card}）`;
 const notReopened = (job: Pick<Job, "agent" | "card">, why: string) =>
@@ -32,8 +32,11 @@ export interface ReopenerOptions {
  * interface pressed on.
  */
 export function reopener({ root, context, agents, liveSession = async () => undefined }: ReopenerOptions) {
-	const tell = (tx: Tx, kind: string, content: string) =>
-		tx.appendEntry(root.id, noticeEntry("report", "outcome", content, undefined, undefined, [kind]));
+	const tell = (tx: Tx, kind: string, job: Pick<Job, "card">, content: string) =>
+		tx.appendEntry(
+			root.id,
+			aboutJob(noticeEntry("report", "outcome", content, undefined, undefined, [kind]), cardJob(job.card)),
+		);
 
 	/** Why the job's session is not to be opened now, its record and its deferrals read in `tx`; none when it is. */
 	async function held(tx: Tx, job: Job): Promise<string | undefined> {
@@ -68,7 +71,7 @@ export function reopener({ root, context, agents, liveSession = async () => unde
 			if (job.reopened === turn) return { outcome: { opened: false, refusal: "settled" } };
 			const why = await held(tx, job);
 			if (why !== undefined) {
-				await tell(tx, kind, notReopened(job, why));
+				await tell(tx, kind, job, notReopened(job, why));
 				return { outcome: { opened: false, refusal: "refused", reason: why } };
 			}
 			if (claim) doc.jobs[index] = { ...job, reopened: turn };
@@ -77,7 +80,7 @@ export function reopener({ root, context, agents, liveSession = async () => unde
 		}, context);
 
 	const refuse = async (job: Job, kind: string, why: string): Promise<ReopenedOutcome> => {
-		await root.commit((tx) => tell(tx, kind, notReopened(job, why)), context);
+		await root.commit((tx) => tell(tx, kind, job, notReopened(job, why)), context);
 		return { opened: false, refusal: "refused", reason: why };
 	};
 
@@ -96,7 +99,7 @@ export function reopener({ root, context, agents, liveSession = async () => unde
 					? `${named(job)} 的 session 已在 rex 重新打開：視窗 ${outcome.window}，在 session ${outcome.session}，你可以在那裡看它、打字給它。它在同一段對話裡繼續，之後的每一輪照樣回報。` +
 						(outcome.ready ? "" : "claude 還沒在視窗裡回報自己起來了，請看一下視窗。")
 					: `${named(job)} 的 session 可能已在 rex 重新打開，也可能沒有：${outcome.reason}。這個 session 從現在起歸 rex，soma 不會再用 ACP 恢復它；${look(job)}`;
-			await tell(tx, kind, content);
+			await tell(tx, kind, job, content);
 		}, context);
 
 	return async function reopen(turn: string, { entry }: Pick<HumanInput, "entry">): Promise<ReopenedOutcome> {
@@ -135,6 +138,7 @@ export function reopener({ root, context, agents, liveSession = async () => unde
 					tell(
 						tx,
 						kind,
+						job,
 						`不確定有沒有在 rex 重新打開 ${named(job)} 的 session：${message}。soma 不會再打開一次；${look(job)}`,
 					),
 				context,
@@ -153,7 +157,7 @@ export function reopener({ root, context, agents, liveSession = async () => unde
 				const { reopened: _taken, ...rest } = current;
 				doc.jobs[index] = rest;
 			}
-			await tell(tx, kind, notReopened(job, reason));
+			await tell(tx, kind, job, notReopened(job, reason));
 		}, context);
 		return { opened: false, refusal: "refused", reason };
 	};

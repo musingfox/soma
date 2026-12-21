@@ -1,6 +1,7 @@
 import type { Context } from "@earendil-works/chord/context";
 import { type Conversation, defineDoc } from "@earendil-works/pi-durable";
 import type { AgentPort, AgentState, Choice, ForeignAgent, ForeignStatusEvent } from "../../../ports/agent.ts";
+import type { NoticeJob } from "../../../ports/human.ts";
 import {
 	type ForeignAction,
 	foreignKey,
@@ -19,7 +20,7 @@ import {
 	toldOf,
 } from "../../domain/foreign.ts";
 import { clip, screenBlock } from "../../domain/report.ts";
-import { noticeEntry, withDetail } from "../../notice.ts";
+import { aboutJob, noticeEntry, withDetail } from "../../notice.ts";
 import { askForForeign, closeForeign, Questions } from "../ask/index.ts";
 
 /**
@@ -39,6 +40,12 @@ export const ForeignPrompts = defineDoc<{ told: Told; asked?: Record<string, str
 type Blocked = Extract<AgentState, { state: "blocked" }>;
 
 const where = (agent: ForeignAgent) => `外部 agent ${agent.label}（session ${agent.session}）`;
+
+/**
+ * The job a foreign agent's notices are about: its pane, by the id it keeps while its label changes, named as its notices
+ * name it, by the label and session it had when the notice was told.
+ */
+const foreignJob = (agent: ForeignAgent): NoticeJob => ({ key: `foreign:${agent.id}`, name: where(agent) });
 
 const WAITS_ON: Record<Exclude<Blocked["kind"], "auth">, string> = { permission: "核准權限", question: "回答問題" };
 // What the prompt asks, past which the item's sentence is cut.
@@ -320,7 +327,7 @@ export function foreignBridge(
 					const detail = `${content}\n\n它這一輪的回覆：\n${result.text?.trim()}`;
 					await tx.appendEntry(
 						conversation.id,
-						withDetail(noticeEntry("question", "action", content, choices), detail),
+						aboutJob(withDetail(noticeEntry("question", "action", content, choices), detail), foreignJob(agent)),
 					);
 					return true;
 				}, context),
@@ -379,9 +386,12 @@ export function foreignBridge(
 				if (!answerable(status)) {
 					await tx.appendEntry(
 						conversation.id,
-						withDetail(
-							noticeEntry("question", "action", noticeContent(agent, status), undefined, foreign),
-							noticeContent(agent, status, true),
+						aboutJob(
+							withDetail(
+								noticeEntry("question", "action", noticeContent(agent, status), undefined, foreign),
+								noticeContent(agent, status, true),
+							),
+							foreignJob(agent),
 						),
 					);
 					return;
@@ -390,9 +400,12 @@ export function foreignBridge(
 				const content = itemContent(where(agent), status, recommendation);
 				await tx.appendEntry(
 					conversation.id,
-					withDetail(
-						noticeEntry("question", "action", content, itemChoices(agent, status, recommendation), foreign),
-						itemDetail(content, status, lastReply),
+					aboutJob(
+						withDetail(
+							noticeEntry("question", "action", content, itemChoices(agent, status, recommendation), foreign),
+							itemDetail(content, status, lastReply),
+						),
+						foreignJob(agent),
 					),
 				);
 			}, context),

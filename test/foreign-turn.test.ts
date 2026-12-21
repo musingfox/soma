@@ -25,7 +25,7 @@ import { openHarness } from "../src/core/harness.ts";
 import { openHumanPort } from "../src/core/human-port.ts";
 import { NOTICE } from "../src/core/notice.ts";
 import type { AgentResult, AgentState } from "../src/ports/agent.ts";
-import type { SaidChoices } from "../src/ports/human.ts";
+import type { NoticeJob, SaidChoices } from "../src/ports/human.ts";
 
 const context = BACKGROUND_CONTEXT;
 const open: Harness[] = [];
@@ -134,7 +134,7 @@ async function core(
 		notices: async () =>
 			(await root.entries({ order: "ascending" }, 1000, undefined, context)).items
 				.filter((entry) => entry.kind === NOTICE)
-				.map((entry) => entry.data as { content: string; choices?: SaidChoices; detail?: string }),
+				.map((entry) => entry.data as { content: string; choices?: SaidChoices; detail?: string; job?: NoticeJob }),
 		inputs: async () =>
 			(await root.entries({ order: "ascending" }, 1000, undefined, context)).items.filter(
 				(entry) => entry.kind !== NOTICE,
@@ -194,6 +194,8 @@ describe("a foreign agent's turn end", () => {
 			foreignAgent: foreignKey(PANE.id),
 		});
 		expect(item?.detail).toContain(REPLY);
+		// About the pane's job, named as the notice names the agent.
+		expect(item?.job).toEqual({ key: `foreign:${PANE.id}`, name: "外部 agent Window 1（session work）" });
 		expect(inputs).toEqual([{ where: "外部 agent Window 1（session work）", cwd: "/repo/one", reply: REPLY }]);
 		expect(await soma.asked()).toEqual({ [PANE.id]: item?.choices?.question });
 		expect(await soma.inputs()).toEqual([]);

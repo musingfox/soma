@@ -3,7 +3,7 @@ import type { AgentPort, AgentState } from "../../../ports/agent.ts";
 import { type Decision, type Job, leftUndecided, type Wake } from "../../domain/dispatch.ts";
 import { type Judge, offered, type Recommendation, TICKET_RULE } from "../../domain/foreign.ts";
 import { clip, screenBlock } from "../../domain/report.ts";
-import { noticeEntry, withDetail } from "../../notice.ts";
+import { aboutJob, cardJob, noticeEntry, withDetail } from "../../notice.ts";
 import { type Answerable, itemContent, itemDetail, JUDGE_MS, type Judged, judgePrompt } from "./foreign.ts";
 import { Dispatches } from "./index.ts";
 
@@ -39,7 +39,10 @@ export async function tellUnreadPrompt(
 		status.msg ? `\n畫面：\n${screenBlock(full ? status.msg : clip(status.msg))}` : "";
 	await tx.appendEntry(
 		conversationId,
-		withDetail(noticeEntry("question", "action", head + screen(false)), head + screen(true)),
+		aboutJob(
+			withDetail(noticeEntry("question", "action", head + screen(false)), head + screen(true)),
+			cardJob(job.card),
+		),
 	);
 }
 
@@ -153,7 +156,10 @@ async function tellItem(
 	};
 	await tx.appendEntry(
 		conversationId,
-		withDetail(noticeEntry("question", "action", content, choices), itemDetail(content, status, lastReply)),
+		aboutJob(
+			withDetail(noticeEntry("question", "action", content, choices), itemDetail(content, status, lastReply)),
+			cardJob(current.card),
+		),
 	);
 }
 

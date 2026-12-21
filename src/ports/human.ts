@@ -179,12 +179,22 @@ type Pushed = { readonly class: MessageClass; readonly delivery?: Readonly<Recor
 export const deliveryTo = (event: { readonly delivery?: Pushed["delivery"] }, entryKind: string): Delivery =>
 	event.delivery === undefined ? "ring" : (event.delivery[entryKind] ?? "quiet");
 
+/**
+ * The one job a notice is about, a job soma dispatched or a foreign agent, so a client can show each job's notices
+ * apart, as Telegram's topics do: `key` names the job for as long as it lives (`card:<card>`, `foreign:<agent id>`),
+ * and `name` is how the human knows it, as the notices name it.
+ */
+export type NoticeJob = { readonly key: string; readonly name: string };
+
 /** A notice the core told, with its class and what each client did with it. */
 export type NoticeEvent = {
 	readonly type: "notice";
 	readonly kind: NoticeKind;
 	readonly content: string;
 	readonly choices?: Choices;
+	// The job a job's question or report, or a foreign agent's prompt or turn end, is about; none on any other notice,
+	// a summary included, though a notice it sends again keeps its own.
+	readonly job?: NoticeJob;
 	// On a summary that is only the line counting the notices its commit sends again: their contents, in the order they
 	// follow, so a client can tell what the line counts without reading its words.
 	readonly again?: string[];

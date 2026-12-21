@@ -188,6 +188,7 @@ test("a move takes the session id the window runs, lets go of a brief it still h
 		kind: "report",
 		class: "outcome",
 		content: expect.stringContaining("its window is card-a in session soma-hangar"),
+		job: { key: "card:card-a", name: "card-a" },
 	});
 });
 

@@ -25,7 +25,7 @@ import { composeLaunchPrompt, composeTicketPrompt } from "../../domain/launch-pr
 import { cutInWindow, cutSentence, HANDOVER_CUT, turning } from "../../domain/reconcile.ts";
 import { clip, screenBlock } from "../../domain/report.ts";
 import { homeOf, homeOfCall } from "../../home.ts";
-import { FORWARDED, failureContent, failureReason, noticeEntry } from "../../notice.ts";
+import { aboutJob, cardJob, FORWARDED, failureContent, failureReason, noticeEntry } from "../../notice.ts";
 import { Questions } from "../ask/index.ts";
 import { Deferrals } from "../defer/deferrals.ts";
 import { Stops } from "../stop/index.ts";
@@ -221,7 +221,10 @@ async function escalateUndecided(
 	const screen = current.status.msg ? `\n${screenBlock(clip(current.status.msg))}` : "";
 	const model = failure === undefined ? "soma 的模型沒有決定" : `soma 的模型這一輪失敗（${failure}），沒有決定`;
 	const content = `agent ${current.agent}（卡片 ${current.card}）卡在提示上，kind=${current.status.kind}，${model}，要你決定。${screen}`;
-	await tx.appendEntry(conversationId, noticeEntry("question", "action", content, promptChoices(current)));
+	await tx.appendEntry(
+		conversationId,
+		aboutJob(noticeEntry("question", "action", content, promptChoices(current)), cardJob(current.card)),
+	);
 }
 
 /** Why the wake's round failed, or undefined when it answered or the human stopped it (`HumanPort.stop`). */
@@ -396,11 +399,14 @@ export async function commitMove(
 	}
 	await tx.appendEntry(
 		conversationId,
-		noticeEntry(
-			"report",
-			"outcome",
-			`agent ${agent} (card ${card}) moved to rex: its window is ${window} in session ${session}, ` +
-				`where you can watch it and type into it. It goes on in the same conversation.${after}${cancelled}`,
+		aboutJob(
+			noticeEntry(
+				"report",
+				"outcome",
+				`agent ${agent} (card ${card}) moved to rex: its window is ${window} in session ${session}, ` +
+					`where you can watch it and type into it. It goes on in the same conversation.${after}${cancelled}`,
+			),
+			cardJob(card),
 		),
 	);
 }
@@ -437,10 +443,13 @@ export async function commitRefusal(
 	const cut = outcome.cut === undefined ? "" : `${cutSentence(outcome.cut)} `;
 	await tx.appendEntry(
 		conversationId,
-		noticeEntry(
-			"report",
-			outcome.cut === undefined ? "outcome" : "action",
-			`agent ${job.agent} (card ${job.card}): ${cut}Its handover did not land: ${outcome.reason}`,
+		aboutJob(
+			noticeEntry(
+				"report",
+				outcome.cut === undefined ? "outcome" : "action",
+				`agent ${job.agent} (card ${job.card}): ${cut}Its handover did not land: ${outcome.reason}`,
+			),
+			cardJob(job.card),
 		),
 	);
 	if (outcome.back === undefined) return;
@@ -663,11 +672,14 @@ export function dispatchExtension(
 				};
 				await tx.appendEntry(
 					home,
-					noticeEntry(
-						"question",
-						"action",
-						`agent ${current.agent}（卡片 ${current.card}）：${args.question}`,
-						promptChoices(current),
+					aboutJob(
+						noticeEntry(
+							"question",
+							"action",
+							`agent ${current.agent}（卡片 ${current.card}）：${args.question}`,
+							promptChoices(current),
+						),
+						cardJob(current.card),
 					),
 				);
 				return true;

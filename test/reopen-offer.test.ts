@@ -224,6 +224,7 @@ test("the offer chosen once opens one rex window, the job goes on in it, and the
 	expect(core.notices()[1]).toMatchObject({
 		kind: "report",
 		content: expect.stringContaining(`已在 rex 重新打開：視窗 ${NAME}，在 session hangar`),
+		job: { key: `card:${NAME}`, name: NAME },
 	});
 	// No longer given back: the job runs in its window, as one handed over does.
 	const job = await core.job();
@@ -435,6 +436,8 @@ test("under the summary policy a report kept from the summary's model comes agai
 		kind: "report",
 		class: "outcome",
 		content: `agent ${NAME}（卡片 ${NAME}）這一輪結束了：\n${DONE}`,
+		// Sent again about its job, as it was told.
+		job: { key: `card:${NAME}`, name: NAME },
 		delivery: { [TELEGRAM]: "quiet" },
 	});
 	expect(rest).toEqual([]);

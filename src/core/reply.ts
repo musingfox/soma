@@ -23,7 +23,7 @@ import { type ForeignTurn, foreignKey } from "./domain/foreign.ts";
 import { declineOf, isNumber, namedOption } from "./domain/reply.ts";
 import { type Asked, answered, Questions } from "./extensions/ask/index.ts";
 import { answerJob, Dispatches, recordReply, replyTarget } from "./extensions/dispatch/index.ts";
-import { noticeEntry } from "./notice.ts";
+import { aboutJob, cardJob, noticeEntry } from "./notice.ts";
 
 /**
  * The text of a reply waiting, after the no, for the agent to take input: a job's, by its card, or a foreign agent's.
@@ -248,7 +248,10 @@ export function replies({
 			if (pending === undefined || !("card" in pending) || pending.text !== "") return false;
 			if (outcome.sent !== true) {
 				const job = (await tx.doc(Dispatches, root.id)).jobs.find((each) => each.card === pending.card);
-				await tx.appendEntry(root.id, noticeEntry("report", "action", unreminded(job, pending.card, outcome)));
+				await tx.appendEntry(
+					root.id,
+					aboutJob(noticeEntry("report", "action", unreminded(job, pending.card, outcome)), cardJob(pending.card)),
+				);
 			}
 			return true;
 		}, context);

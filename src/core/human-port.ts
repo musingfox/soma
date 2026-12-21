@@ -29,6 +29,7 @@ import {
 	MESSAGE_CLASSES,
 	type MessageClass,
 	type NoticeEvent,
+	type NoticeJob,
 	type NoticeKind,
 	type OpenItems,
 	PUSHED_ANSWERS,
@@ -68,7 +69,7 @@ import {
 	summaries,
 	textOf,
 } from "./hold.ts";
-import { failureContent, failureReason, isForwarded, NOTICE, noticeEntry } from "./notice.ts";
+import { aboutJob, failureContent, failureReason, isForwarded, NOTICE, noticeEntry } from "./notice.ts";
 import { reopener } from "./reopen.ts";
 import { replies } from "./reply.ts";
 
@@ -203,12 +204,13 @@ type NoticeData = {
 	replyTo?: string[];
 	detail?: string;
 	again?: string[];
+	job?: NoticeJob;
 };
 
 /** What a notice entry pushes, when the policies decide on it: an escalation and a summary carry their own delivery. */
 function pushOf(entry: EntryRecord): Push | undefined {
 	if (entry.kind !== NOTICE) return undefined;
-	const { kind, content, choices, foreign, target, delivery, replyTo, detail } = entry.data as NoticeData;
+	const { kind, content, choices, foreign, target, delivery, replyTo, detail, job } = entry.data as NoticeData;
 	if (target !== undefined || delivery !== undefined) return undefined;
 	const messageClass = classOf(entry.data as { class?: unknown });
 	return {
@@ -219,6 +221,7 @@ function pushOf(entry: EntryRecord): Push | undefined {
 		...(foreign && { foreign }),
 		...(replyTo && { replyTo }),
 		...(detail !== undefined && { detail }),
+		...(job && { job }),
 	};
 }
 
@@ -549,7 +552,7 @@ export async function openHumanPort(
 			if (forwarded) for (const requestId of placed.values()) emit({ type: "notice", kind: "forwarded", requestId });
 			if (entry.kind !== NOTICE) continue;
 			shown.entry = Math.max(shown.entry ?? 0, entry.id);
-			const { kind, content, choices, foreign, target, delivery, replyTo = [], again } = entry.data as NoticeData;
+			const { kind, content, choices, foreign, target, delivery, replyTo = [], again, job } = entry.data as NoticeData;
 			const messageClass = classOf(entry.data as { class?: unknown });
 			// The interfaces an earlier notice of this round replied to; the round starts at its run's first entry, and past a
 			// stopped round before it.
@@ -575,7 +578,7 @@ export async function openHumanPort(
 									`notice:${entry.id}`,
 									messageClass,
 									kind === "question"
-										? { kind, content, ...(choices && { choices }), ...(foreign && { foreign }) }
+										? { kind, content, ...(choices && { choices }), ...(foreign && { foreign }), ...(job && { job }) }
 										: undefined,
 								),
 								replyTo,
@@ -589,6 +592,7 @@ export async function openHumanPort(
 				content,
 				...(choices && { choices }),
 				...(again && { again }),
+				...(job && { job }),
 				...pushed,
 			};
 			const item = itemOf(choices, foreign);
@@ -771,13 +775,14 @@ export async function openHumanPort(
 	// Kept as they would have been when handled, but for which interface rang, which followed the presence then.
 	for (const { data } of caught) {
 		const messageClass = classOf(data);
-		const { kind, content, choices, foreign } = data;
+		const { kind, content, choices, foreign, job } = data;
 		remember(itemOf(choices, foreign), {
 			type: "notice",
 			kind,
 			class: messageClass,
 			content,
 			...(choices && { choices }),
+			...(job && { job }),
 			...caughtDelivery(data, messageClass),
 		});
 	}
@@ -863,8 +868,9 @@ export async function openHumanPort(
 					const verdict = escalation(pending, stored.presence, jobsNow, told, now(), escalateMs, said);
 					if (verdict === "wait") kept.push(pending);
 					if (verdict !== "due") continue;
-					const { kind, content, choices } = pending;
-					const { data } = noticeEntry(kind, messageClass, content, choices);
+					const { kind, content, choices, job } = pending;
+					const escalated = noticeEntry(kind, messageClass, content, choices);
+					const { data } = job === undefined ? escalated : aboutJob(escalated, job);
 					await tx.appendEntry(root.id, { kind: NOTICE, data: { ...data, target: defaultTarget } });
 				}
 				if (kept.length !== stored.pending.length) doc.pending = kept;

@@ -147,6 +147,7 @@ test("a wake the model's round answers with text only reaches the human as one q
 			class: "action",
 			content: expect.stringContaining("agent card-a（卡片 card-a）卡在提示上"),
 			choices: { card: "card-a", fingerprint: "f00d", options },
+			job: { key: "card:card-a", name: "card-a" },
 		},
 	]);
 	expect(notices[0]?.content).toContain("kind=permission");
@@ -165,7 +166,12 @@ test("a prompt whose screen gave no options is still handed over, as a question 
 	await soma.settle();
 
 	expect(await soma.notices()).toEqual([
-		{ kind: "question", class: "action", content: expect.stringContaining("Which branch?") },
+		{
+			kind: "question",
+			class: "action",
+			content: expect.stringContaining("Which branch?"),
+			job: { key: "card:card-a", name: "card-a" },
+		},
 	]);
 	expect((await soma.job())?.decisions).toMatchObject([{ kind: "question", action: "escalated" }]);
 });
@@ -190,6 +196,7 @@ test("a wake round that fails is handed over too, as a question offering the pro
 			class: "action",
 			content: expect.stringContaining(prompt.msg),
 			choices: { card: "card-a", fingerprint: "f00d", options },
+			job: { key: "card:card-a", name: "card-a" },
 		},
 	]);
 	expect((await soma.job())?.decisions).toMatchObject([{ action: "escalated", reason: LEFT_UNDECIDED }]);
@@ -238,6 +245,7 @@ test("a failed wake round on a job still blocked reaches the human as one messag
 				"soma 的模型這一輪失敗（模型出錯：invalid_request_error: the request was refused），沒有決定，要你決定。",
 			),
 			choices: { card: "card-a", fingerprint: "f00d", options },
+			job: { key: "card:card-a", name: "card-a" },
 		},
 		{ type: "failure", requestId: "schedule:r1:1", reason: expect.stringContaining("模型出錯"), class: "outcome" },
 	]);
@@ -369,7 +377,12 @@ test("a prompt with no fingerprint that gave way to another during the round is 
 
 	expect(await soma.wakes()).toHaveLength(2);
 	expect(await soma.notices()).toEqual([
-		{ kind: "question", class: "action", content: "agent card-a（卡片 card-a）：要改哪個檔案？" },
+		{
+			kind: "question",
+			class: "action",
+			content: "agent card-a（卡片 card-a）：要改哪個檔案？",
+			job: { key: "card:card-a", name: "card-a" },
+		},
 	]);
 	expect((await soma.job())?.decisions).toMatchObject([{ action: "escalated", reason: "畫面讀不出選項" }]);
 });
@@ -409,6 +422,7 @@ test("a round that escalates the prompt writes only its own notice, on a job sti
 			class: "action",
 			content: "agent card-a（卡片 card-a）：要刪 /tmp/claude-txf 嗎？",
 			choices: { card: "card-a", fingerprint: "f00d", options },
+			job: { key: "card:card-a", name: "card-a" },
 		},
 	]);
 	expect((await soma.job())?.decisions).toMatchObject([{ action: "escalated", reason: "rm -rf" }]);

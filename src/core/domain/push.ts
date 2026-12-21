@@ -7,6 +7,7 @@ import {
 	isSaid,
 	MESSAGE_CLASSES,
 	type MessageClass,
+	type NoticeJob,
 	type NoticeKind,
 	type OpenItems,
 } from "../../ports/human.ts";
@@ -91,6 +92,8 @@ export type PendingPush = {
 	readonly choices?: Choices;
 	/** The foreign agent and the prompt this question told the human of, as `ForeignPrompts` keeps it. */
 	readonly foreign?: { readonly id: string; readonly told: Told[string] };
+	/** The job its notice is about, which the notice pushing it again is about too. */
+	readonly job?: NoticeJob;
 };
 
 /** The interface the human typed on last within `windowMs`, else `fallback` (ARCHITECTURE.md "Whom to push to"). */

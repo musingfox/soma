@@ -16,7 +16,7 @@ import { Dispatches, dispatchExtension } from "../src/core/extensions/dispatch/i
 import { schedule } from "../src/core/extensions/schedule/index.ts";
 import { openHarness } from "../src/core/harness.ts";
 import { ItemNotices, openHumanPort, Pushes, type PushOptions } from "../src/core/human-port.ts";
-import { NOTICE, noticeEntry } from "../src/core/notice.ts";
+import { aboutJob, cardJob, NOTICE, noticeEntry } from "../src/core/notice.ts";
 import type { SomaEvent } from "../src/ports/human.ts";
 import { ringing } from "./ringing.ts";
 
@@ -449,6 +449,29 @@ describe("push target and escalation", () => {
 			["which one?", TERMINAL],
 			["all done", TERMINAL],
 			["which one?", TELEGRAM],
+		]);
+	});
+
+	test("an unheeded question about a job is pushed again about that job; one about none, about none", async () => {
+		const { root, open, notices, advance } = await pushing();
+		const { human, seen } = await open();
+		await human.submit({ content: "嗨", entry: { kind: TERMINAL }, requestId: "terminal:1" });
+		await root.waitForIdle(context);
+		const job = cardJob("card-a");
+		await root.submit(
+			{ type: "write", entry: aboutJob(noticeEntry("question", "action", "card-a waits"), job) },
+			context,
+		);
+		await human.notify("which one?", "question", "action");
+		await vi.waitFor(() => expect(notices(seen)).toHaveLength(2));
+
+		advance(16 * MIN);
+		await vi.waitFor(() => expect(notices(seen)).toHaveLength(4));
+		expect(notices(seen).map((notice) => [notice.content, ringing(notice), notice.job])).toEqual([
+			["card-a waits", TERMINAL, job],
+			["which one?", TERMINAL, undefined],
+			["card-a waits", TELEGRAM, job],
+			["which one?", TELEGRAM, undefined],
 		]);
 	});
 

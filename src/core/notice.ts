@@ -1,5 +1,5 @@
 import type { JsonObject } from "@earendil-works/pi-durable";
-import type { Choices, MessageClass, NoticeKind } from "../ports/human.ts";
+import type { Choices, MessageClass, NoticeJob, NoticeKind } from "../ports/human.ts";
 import type { PendingPush } from "./domain/push.ts";
 
 /** Entry kind of a notice to the human; HumanPort turns each one into a notice event. */
@@ -42,6 +42,17 @@ export function withDetail(entry: ReturnType<typeof noticeEntry>, detail: string
 	return detail.trim() === String(entry.data.content).trim()
 		? entry
 		: { kind: entry.kind, data: { ...entry.data, detail } };
+}
+
+/** The job a dispatched job's notices are about: its card names it, and is what the human knows it by. */
+export const cardJob = (card: string): NoticeJob => ({ key: `card:${card}`, name: card });
+
+/**
+ * A notice about one job (`NoticeEvent.job`): a job's question or report, or a foreign agent's prompt or turn end. A
+ * notice of soma's own, an ambient one or one about several jobs names none.
+ */
+export function aboutJob(entry: ReturnType<typeof noticeEntry>, job: NoticeJob) {
+	return { kind: entry.kind, data: { ...entry.data, job: { key: job.key, name: job.name } } };
 }
 
 // Durable spec 8.3: the reasons an input settles unanswered with; model_error and faulted carry the error text.

@@ -154,6 +154,12 @@ async function core(
 				.filter((entry) => !turnNotice(entry.data))
 				.map((entry) => (entry.data as { content: string }).content)
 				.filter((content) => !content.includes("soma 的模型沒有決定")),
+		/** The key of the job each of `notices` is about, in the same order. */
+		noticeJobs: async () =>
+			(await entries(NOTICE))
+				.map((entry) => entry.data as { content: string; job?: { key: string } })
+				.filter((data) => !turnNotice(data) && !data.content.includes("soma 的模型沒有決定"))
+				.map((data) => data.job?.key),
 		turnNotices: async () =>
 			(await entries(NOTICE))
 				.filter((entry) => turnNotice(entry.data))
@@ -2382,6 +2388,7 @@ test("a plain refusal gives a done job back, told by a notice in the commit of i
 	});
 	const notices = await soma.notices();
 	expect(notices).toEqual([expect.stringContaining(didNotLand)]);
+	expect(await soma.noticeJobs()).toEqual(["card:card-a"]);
 	expect(notices[0]).toContain("no window for you");
 	expect(notices[0]).not.toContain("cut");
 	const next = await again(soma);
@@ -2931,6 +2938,7 @@ test("a window that never opens, in a running soma: back on ACP at the next look
 
 	await soma.until(async () => counted(await soma.notices(), backOnAcp) === 1, "the notice of the return");
 	expect(await soma.notices()).toEqual([expect.stringContaining("agent card-a (card card-a) is back on ACP")]);
+	expect(await soma.noticeJobs()).toEqual(["card:card-a"]);
 	expect((await soma.job())?.sessionId).not.toBe(entry.acpSessionId);
 	await soma.agents.list();
 	await soma.say("回覆 card-a RECALL");

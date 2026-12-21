@@ -423,6 +423,7 @@ test("an unfinished job whose brief never ran is reported gone, as before, and n
 	expect((await second.entries(NOTICE)).map(contentOf).at(-1)).toBe(
 		"agent card-a（卡片 card-a）不見了，這件工作沒有做完。\n判斷（auth，escalated）：kind=auth 一律轉給人，事件橋沒有叫醒模型",
 	);
+	expect((await second.entries(NOTICE)).at(-1)?.data).toMatchObject({ job: { key: "card:card-a", name: "card-a" } });
 	expect(await restartNotices(second)).toEqual([]);
 	expect(second.acp.errors.map((error) => error.message)).toEqual([
 		expect.stringMatching(/^agent card-a is not listed after the restart: .* has no transcript/),

@@ -580,6 +580,7 @@ test("a 需要你 reply listing options in the launch rules' form becomes a ques
 			job: "card-a",
 		},
 		detail: "agent card-a（卡片 card-a）這一輪結束了：\n結果：需要你\n選 A 還是 B？\n選項：\n1. A\n2. B",
+		job: { key: "card:card-a", name: "card-a" },
 	});
 	// A reply the notice holds whole keeps no detail.
 	const open = (plain?.data as { choices?: { question?: string } } | undefined)?.choices?.question;
@@ -590,6 +591,7 @@ test("a 需要你 reply listing options in the launch rules' form becomes a ques
 		class: "action",
 		content: "agent card-a（卡片 card-a）這一輪結束了：\n結果：需要你\n要用哪個 server？",
 		choices: { question: open, options: [], job: "card-a" },
+		job: { key: "card:card-a", name: "card-a" },
 	});
 	const asked = (await soma.harness.snapshot(Questions, soma.root.id, context))?.questions;
 	expect(asked).toEqual({
@@ -632,19 +634,27 @@ test("every finished turn is an outcome notice, listing the judgements made on t
 
 	expect(soma.calls() - before).toBe(0);
 	// Latest first.
+	const job = { key: "card:card-a", name: "card-a" };
 	expect((await entriesOf(soma.root, NOTICE)).map((entry) => entry.data).reverse()).toEqual([
 		{
 			kind: "report",
 			class: "outcome",
 			content: "agent card-a（卡片 card-a）這一輪結束了：\n結果：完成\n判斷（permission，answered）：只讀",
+			job,
 		},
 		{
 			kind: "report",
 			class: "outcome",
 			content:
 				"agent card-a（卡片 card-a）這一輪結束了：\n結果：完成\n改好了。\n判斷（permission，answered）：跑測試 不改檔",
+			job,
 		},
-		{ kind: "report", class: "outcome", content: "agent card-a（卡片 card-a）這一輪結束了：\n結果：完成\n又改好了。" },
+		{
+			kind: "report",
+			class: "outcome",
+			content: "agent card-a（卡片 card-a）這一輪結束了：\n結果：完成\n又改好了。",
+			job,
+		},
 		{
 			kind: "question",
 			class: "action",
@@ -656,6 +666,7 @@ test("every finished turn is an outcome notice, listing the judgements made on t
 			choices: expect.objectContaining({
 				options: [expect.objectContaining({ id: "1" }), expect.objectContaining({ id: "2" })],
 			}),
+			job,
 		},
 	]);
 });

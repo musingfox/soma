@@ -306,6 +306,9 @@ test("a reminder that cannot go, its agent on another prompt, is told by a notic
 		]),
 	);
 	expect(agents.calls).toEqual(["respond card-a 3"]);
+	// About the job, as its item was.
+	const told = run.events.findLast((event) => event.type === "notice" && event.kind !== "forwarded");
+	expect(told).toMatchObject({ kind: "report", job: { key: "card:card-a", name: "card-a" } });
 	expect(await run.decisions()).not.toContainEqual(expect.objectContaining({ reason: TICKET_REMINDED }));
 	expect(run.events.filter((event) => event.type === "replied")).toEqual([]);
 });

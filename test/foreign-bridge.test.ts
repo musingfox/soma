@@ -116,6 +116,8 @@ async function entriesOf(root: Conversation, kind: string) {
 }
 
 const PANE = { id: "pane-1", session: "work", label: "Window 1" };
+// The job its notices are about: the pane, by its id, named as they name it.
+const PANE_JOB = { key: "foreign:pane-1", name: "外部 agent Window 1（session work）" };
 const bash: AgentState = {
 	state: "blocked",
 	kind: "permission",
@@ -156,6 +158,7 @@ test("a blocked foreign agent the human is away from is told once as a decision 
 			},
 			foreign: { id: "pane-1", told: { fingerprint: "f00d", msg: "approve Bash: touch probe.txt" } },
 			detail: `${ITEM}\n\n畫面全文：\n\`\`\`\napprove Bash: touch probe.txt\n\`\`\``,
+			job: PANE_JOB,
 		},
 	]);
 	expect(await soma.inputs()).toEqual([]);
@@ -495,6 +498,7 @@ test("a blocked foreign agent whose screen gave no options keeps today's notice:
 			content:
 				"要你決定：外部 agent Window 1（session work）卡住了，kind=permission，你不在它的畫面前。\n畫面：\n```\napprove?\n```",
 			foreign: { id: "pane-1", told: { fingerprint: "f00d", msg: "approve?" } },
+			job: PANE_JOB,
 		},
 	]);
 	expect(soma.calls()).toBe(0);
@@ -561,6 +565,7 @@ test("an auth prompt of a foreign agent is told to the human and never wakes the
 			class: "action",
 			content: "要你處理：外部 agent Window 1（session work）在等登入或憑證。\n畫面：\n```\nlogin\n```",
 			foreign: { id: "pane-1", told: { msg: "login" } },
+			job: PANE_JOB,
 		},
 	]);
 	expect(await soma.inputs()).toEqual([]);

@@ -192,6 +192,7 @@ test("a blocked job reaches the human as one decision item, the model's option f
 					{ id: "2", label: "Yes, and don't ask again" },
 				],
 			},
+			job: { key: "card:card-a", name: "card-a" },
 		},
 	]);
 	expect(notices[0]?.detail).toContain(prompt.msg);
@@ -293,6 +294,7 @@ test.each([
 			kind: "question",
 			class: "action",
 			content: expect.stringContaining(`要你決定：agent card-a（卡片 card-a）卡在提示上，kind=${status.kind}`),
+			job: { key: "card:card-a", name: "card-a" },
 		},
 	]);
 	expect(notices[0]?.content).toContain("Which branch should I use?");

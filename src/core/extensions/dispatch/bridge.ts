@@ -18,7 +18,7 @@ import {
 } from "../../domain/reconcile.ts";
 import { clip, judgementLines, resultDetail, resultNotice, screenBlock } from "../../domain/report.ts";
 import { dispatchSignal, reblockSignal } from "../../domain/signal.ts";
-import { noticeEntry, withDetail } from "../../notice.ts";
+import { aboutJob, cardJob, noticeEntry, withDetail } from "../../notice.ts";
 import { askForJob } from "../ask/index.ts";
 import { Deferrals } from "../defer/deferrals.ts";
 import { recordFact } from "../memory/index.ts";
@@ -166,10 +166,13 @@ export function eventBridge(conversation: Conversation, agents: AgentPort, conte
 				const msg = event.status.msg ? `\n${screenBlock(event.status.msg)}` : "";
 				await tx.appendEntry(
 					conversation.id,
-					noticeEntry(
-						"question",
-						"action",
-						`agent ${next.agent}（卡片 ${next.card}）在等登入或憑證，需要你處理。${msg}`,
+					aboutJob(
+						noticeEntry(
+							"question",
+							"action",
+							`agent ${next.agent}（卡片 ${next.card}）在等登入或憑證，需要你處理。${msg}`,
+						),
+						cardJob(next.card),
 					),
 				);
 			}
@@ -214,9 +217,12 @@ export function eventBridge(conversation: Conversation, agents: AgentPort, conte
 					const choices = await askForJob(tx, conversation.id, asked, listed.options);
 					await tx.appendEntry(
 						conversation.id,
-						withDetail(
-							noticeEntry("question", "action", resultNotice(next, listed.text) + judged, choices),
-							resultDetail(next, read ?? listed.text) + judged,
+						aboutJob(
+							withDetail(
+								noticeEntry("question", "action", resultNotice(next, listed.text) + judged, choices),
+								resultDetail(next, read ?? listed.text) + judged,
+							),
+							cardJob(next.card),
 						),
 					);
 				} else if (read !== undefined) {
@@ -232,11 +238,14 @@ export function eventBridge(conversation: Conversation, agents: AgentPort, conte
 							: undefined;
 					await tx.appendEntry(
 						conversation.id,
-						withDetail(
-							outcome === "需要你"
-								? noticeEntry("question", "action", resultNotice(next, read) + judged)
-								: noticeEntry("report", "outcome", resultNotice(next, read) + judged, offer),
-							resultDetail(next, read) + judged,
+						aboutJob(
+							withDetail(
+								outcome === "需要你"
+									? noticeEntry("question", "action", resultNotice(next, read) + judged)
+									: noticeEntry("report", "outcome", resultNotice(next, read) + judged, offer),
+								resultDetail(next, read) + judged,
+							),
+							cardJob(next.card),
 						),
 					);
 				}
@@ -290,7 +299,8 @@ export function handoverBridge(conversation: Conversation, settling: HandoverSet
 			const job = doc.jobs[index];
 			if (job === undefined) return;
 			const { agent, card } = job;
-			const report = (content: string) => tx.appendEntry(conversation.id, noticeEntry("report", "outcome", content));
+			const report = (content: string) =>
+				tx.appendEntry(conversation.id, aboutJob(noticeEntry("report", "outcome", content), cardJob(card)));
 			// Said for a `show_job` whose record failed, so it is that record as it would have landed, kept with its id.
 			if (settled.onto === "refused") {
 				if (job.toldRefusal === settled.id) return;
@@ -387,7 +397,10 @@ export async function reconcileDispatches(
 			doc.jobs[index] = { ...job, toldDecisions: job.decisions.length };
 			await tx.appendEntry(
 				conversation.id,
-				noticeEntry("report", "outcome", `agent ${job.agent}（卡片 ${job.card}）不見了，這件工作沒有做完。${judged}`),
+				aboutJob(
+					noticeEntry("report", "outcome", `agent ${job.agent}（卡片 ${job.card}）不見了，這件工作沒有做完。${judged}`),
+					cardJob(job.card),
+				),
 			);
 			await tx.appendEntry(conversation.id, {
 				kind: JOB_DONE,

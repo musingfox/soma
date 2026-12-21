@@ -21,10 +21,11 @@ import { HUMAN_CHOSEN } from "../../../src/core/domain/dispatch.ts";
 import { PRESETS, type Preset } from "../../../src/core/domain/push.ts";
 import { askExtension } from "../../../src/core/extensions/ask/index.ts";
 import { eventBridge } from "../../../src/core/extensions/dispatch/bridge.ts";
+import { turnContent } from "../../../src/core/extensions/dispatch/foreign.ts";
 import { Dispatches, dispatchExtension } from "../../../src/core/extensions/dispatch/index.ts";
 import { Holds } from "../../../src/core/hold.ts";
 import { openHumanPort } from "../../../src/core/human-port.ts";
-import { aboutJob, cardJob, noticeEntry } from "../../../src/core/notice.ts";
+import { aboutJob, cardJob, noticeEntry, withDetail } from "../../../src/core/notice.ts";
 import { Outboxes, openItemMessages, openJobTopics, openOutbox } from "../../../src/core/outbox.ts";
 import type { HumanPort, SomaEvent } from "../../../src/ports/human.ts";
 import type { DeliveryRecord, Outbox } from "../../../src/ports/outbox.ts";
@@ -2251,6 +2252,69 @@ test("with topics, a message typed in a job's topic reaches the root model as ab
 		true,
 	);
 	expect(api.reactions.map(({ emoji }) => emoji)).toEqual(["👀", "👍"]);
+	expect(onError).not.toHaveBeenCalled();
+});
+
+test("with topics, the entries of 2026-12-21 rebuilt: 說明PR內容 typed in a foreign agent's topic reaches the root with its id and the PR's link from the notice's detail", async () => {
+	const storage = new MemoryStorage();
+	const registry = createRegistry();
+	registry.install(askExtension({ storage, interfaces: [TELEGRAM] }));
+	const { faux, root, human } = await core(registry, storage);
+	const { api, apiBase } = await bot();
+	api.hasTopics = true;
+	const { onError } = start(human, apiBase, vi.fn(), {
+		topics: true,
+		jobTopics: openJobTopics(root, TELEGRAM, context),
+		items: openItemMessages(root, TELEGRAM, context),
+	});
+	// Entry 7134, as the foreign bridge writes a turn-end question, rebuilt: its words are not in this repo, its shape is.
+	// Its content is two lines; its detail, the agent's whole turn reply, is 1803 characters and holds the PR's link past
+	// the 1000 a topic kept before.
+	const id = "block:01a29247-289d-7710-9343-3313023f2f1c";
+	const pane = { key: `foreign:${id}`, name: "外部 agent Window 92bd988e（session work）" };
+	const link = "https://github.com/musingfox/soma/pull/346";
+	const content = turnContent(pane.name, {
+		question: "要合併 PR #346 嗎？",
+		options: ["合併", "先不要"],
+		answer: "合併",
+		reason: "測試都通過",
+	});
+	const reply = [
+		"PR #346 已開好，CI 全綠。",
+		...Array.from({ length: 40 }, (_, at) => `- 第 ${at + 1} 項：改了一個檔案，測試也一起補上。`),
+		`PR：${link}`,
+		"要合併嗎？",
+	].join("\n");
+	const head = `${content}\n\n它這一輪的回覆：\n`;
+	const detail = `${head}${reply}${"。".repeat(1803 - head.length - reply.length)}`;
+	expect(detail).toHaveLength(1803);
+	expect(detail.indexOf(link)).toBeGreaterThan(1000);
+	await root.submit(
+		{ type: "write", entry: aboutJob(withDetail(noticeEntry("question", "action", content), detail), pane) },
+		context,
+	);
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	const thread = api.topics[0]?.message_thread_id ?? 0;
+	expect(api.sent[0]?.thread).toBe(thread);
+
+	// Entry 7141: what the human typed there.
+	const seenByModel: string[] = [];
+	faux.setResponses([
+		(request: { messages: { role: string; content: unknown }[] }) => {
+			seenByModel.push(JSON.stringify(request.messages.at(-1)?.content));
+			return fauxAssistantMessage("PR #346 改了四十項。");
+		},
+	]);
+	api.deliver("說明PR內容", CHAT, undefined, thread);
+	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
+	await pause();
+
+	expect(seenByModel).toHaveLength(1);
+	const input = JSON.parse(`"${seenByModel[0]?.slice(1, -1) ?? ""}"`) as string;
+	expect(input).toContain(`id「${id}」`);
+	expect(input).toContain(link);
+	expect(input).toContain(`<<<\n${detail}\n>>>\n\n說明PR內容`);
+	expect(api.sent[1]).toMatchObject({ text: "PR #346 改了四十項。", thread });
 	expect(onError).not.toHaveBeenCalled();
 });
 

@@ -17,4 +17,4 @@ if [ "${1-}" = notify ]; then
 	shift
 	exec "${SOMA_NODE:-node}" "$root/src/notify-cli.ts" "$@"
 fi
-cd "$root" && exec node src/main.ts
+cd "$root" && exec node "$root/src/main.ts"

@@ -75,7 +75,9 @@ type Stored = { requestId: string; declined?: string; pending?: Pending; sending
  * The replies to items, by the requestId of the message that carried each: claimed before anything goes to an agent;
  * with the option that says no and the text still to send, `pending`, in the commit after the no went; `sending` while
  * the text may be going; and the outcome once known. The texts typed for a job (`HumanPort.prompt`) are claimed here
- * too, and keep only their outcome. The newest `REPLIES_KEPT` are kept.
+ * too, and keep only their outcome. The newest `REPLIES_KEPT` are kept. Every reply writes at least two changes, so a
+ * base is stored every `CHECKPOINT_DELTAS` changes, as for `Outboxes`, and the list is changed in place (`remember`), so
+ * a change stores the reply it adds or drops and not the whole list.
  */
 export const Replies = defineDoc<{ replies: Stored[] }>({
 	kind: "soma.replies",
@@ -84,11 +86,19 @@ export const Replies = defineDoc<{ replies: Stored[] }>({
 	history: "latest",
 	fork: "initial",
 	initial: () => ({ replies: [] }),
-	checkpointWhen: () => false,
+	checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= CHECKPOINT_DELTAS,
 });
 
 /** An update is delivered again only while it is among the last few unconfirmed; these many replies are far more. */
 export const REPLIES_KEPT = 200;
+/** Changes stored as deltas before the next one is stored as a whole base, which drops the deltas before it. */
+const CHECKPOINT_DELTAS = 64;
+
+/** Adds `record` to the end of the list in place, and drops the oldest past `REPLIES_KEPT` off its front. */
+function remember(replies: Stored[], record: Stored): void {
+	replies.push(record);
+	if (replies.length > REPLIES_KEPT) replies.splice(0, replies.length - REPLIES_KEPT);
+}
 /** How often a text waiting after the no looks whether its agent takes input. */
 const REPLY_POLL_MS = 1_000;
 /** How much of a reply's text the `said` event settles a question's buttons with. */
@@ -421,7 +431,7 @@ export function replies({
 				reminder = `remind:${card}:${answer.fingerprint}:${decision}`;
 				const pending: Pending = { card, fingerprint: answer.fingerprint, text: "", remind: true };
 				const doc = await tx.doc(Replies, root.id);
-				doc.replies = [...doc.replies.slice(-(REPLIES_KEPT - 1)), { requestId: reminder, declined: no.label, pending }];
+				remember(doc.replies, { requestId: reminder, declined: no.label, pending });
 			},
 		});
 		if (reminder !== undefined) void deliver(reminder);
@@ -511,7 +521,7 @@ export function replies({
 			const doc = await tx.doc(Replies, root.id);
 			const found = doc.replies.find((each) => each.requestId === requestId);
 			if (found !== undefined) return copy(found);
-			doc.replies = [...doc.replies.slice(-(REPLIES_KEPT - 1)), { requestId }];
+			remember(doc.replies, { requestId });
 			return undefined;
 		}, context);
 

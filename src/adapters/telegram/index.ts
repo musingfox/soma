@@ -27,6 +27,7 @@ import {
 import type { ItemMessage, ItemMessages } from "../../ports/item-messages.ts";
 import type { JobTopic, JobTopics } from "../../ports/job-topics.ts";
 import type { Outbox } from "../../ports/outbox.ts";
+import { errorForLog } from "./error-line.ts";
 import { escapeHtml, htmlToPlain, markdownToHtml, splitHtml } from "./html.ts";
 import { renderWithSay, type SpeechWriter, type Spoken, speechText, type VoiceRenderer } from "./voice.ts";
 
@@ -683,7 +684,7 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
  */
 export async function runTelegram(options: TelegramOptions): Promise<void> {
 	const { human, chatId, signal } = options;
-	const onError = options.onError ?? ((error) => console.error("[soma] telegram:", error));
+	const onError = options.onError ?? ((error) => console.error("[soma] telegram:", errorForLog(error)));
 	// A FormData body goes as multipart, which fetch labels itself, boundary included.
 	const call = async (method: string, body: object | FormData, callSignal = signal): Promise<unknown> => {
 		const response = await fetch(`${options.apiBase}/bot${options.token}/${method}`, {

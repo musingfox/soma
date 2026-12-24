@@ -3,11 +3,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
-import { type Conversation, MemoryStorage } from "@earendil-works/pi-durable";
+import type { JsonValue } from "@earendil-works/chord/json";
+import { type Conversation, defineDoc, MemoryStorage } from "@earendil-works/pi-durable";
 import { afterEach, expect, test } from "vitest";
 import { runMultipartRecoverySmoke } from "../smoke/telegram-multipart-recovery.ts";
 import { openHarness } from "../src/core/harness.ts";
-import { JobTopicsDoc, NOTICE_KEPT, Outboxes, openJobTopics, openOutbox, TOPICS_KEPT } from "../src/core/outbox.ts";
+import {
+	ITEMS_KEPT,
+	ItemMessagesDoc,
+	JobTopicsDoc,
+	NOTICE_KEPT,
+	Outboxes,
+	openItemMessages,
+	openJobTopics,
+	openOutbox,
+	TOPICS_KEPT,
+} from "../src/core/outbox.ts";
 
 const context = BACKGROUND_CONTEXT;
 const cleanup: (() => Promise<unknown>)[] = [];
@@ -291,6 +302,93 @@ test("200 messages of 2 KB queued at once, then delivered, leave the stored doc 
 	sqlite.close();
 	expect(kept.revisions).toBeLessThanOrEqual(65);
 	expect(kept.bytes).toBeLessThan(64_000);
+});
+
+test("1000 item messages recorded and settled leave the stored doc under 65 revisions and 64 KB", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "soma-items-"));
+	cleanup.push(() => rm(directory, { recursive: true, force: true }));
+	const db = join(directory, "soma.sqlite");
+	const harness = await openHarness(db, [], context);
+	const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
+	const telegram = openItemMessages(root, "chat.telegram", context);
+	const target = (at: number) => ({ question: `question-${at}-${"x".repeat(100)}` });
+	for (let at = 0; at < 1000; at++) {
+		await telegram.record([2 * at + 1, 2 * at + 2], { target: target(at), buttons: 2 * at + 2 });
+		await telegram.settle(2 * at + 2);
+	}
+	expect(await telegram.find(2000)).toEqual({ target: target(999), buttons: 2000 });
+	expect(await telegram.find(2 * (1000 - ITEMS_KEPT))).toBeUndefined();
+	expect(await telegram.unsettled()).toEqual([]);
+	await harness.close(context);
+
+	// What pi-durable keeps of the doc: the newest base and the deltas after it. Without a base every change stayed, 2000
+	// revisions and 35.8 MB here, and with the list reassigned at each record each delta held every message kept.
+	const sqlite = new DatabaseSync(db, { readOnly: true });
+	const kept = sqlite
+		.prepare(
+			"select count(*) as revisions, sum(length(r.content)) as bytes from document_revisions r join documents d on d.id = r.document_id where d.kind = ?",
+		)
+		.get("soma.items") as { revisions: number; bytes: number };
+	sqlite.close();
+	expect(kept.revisions).toBeLessThanOrEqual(65);
+	expect(kept.bytes).toBeLessThan(64_000);
+});
+
+test("a db with item messages written before the doc kept a base opens, and answers as it did", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "soma-items-"));
+	cleanup.push(() => rm(directory, { recursive: true, force: true }));
+	const db = join(directory, "soma.sqlite");
+	// The doc as it was defined: the same kind and version, never checkpointed.
+	const Before = defineDoc<{ messages: JsonValue[] }>({
+		kind: "soma.items",
+		version: 1,
+		scope: "conversation",
+		history: "latest",
+		fork: "initial",
+		initial: () => ({ messages: [] }),
+		checkpointWhen: () => false,
+	});
+	const question = { question: "which?" };
+	const written = await openHarness(db, [], context);
+	const first = await written.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
+	const rootId = first.id;
+	// The records as they were written: one with no `settled`, a settled one and an unsettled one, each by a
+	// reassignment of the whole list, as `record` did.
+	const list: JsonValue[] = [];
+	const items: JsonValue[] = [
+		{ client: "chat.telegram", messageIds: [1], target: question },
+		{ client: "chat.telegram", messageIds: [2, 3], target: question, buttons: 3, settled: true },
+		{ client: "chat.telegram", messageIds: [4], target: question, buttons: 4, settled: false },
+		{ client: "chat.other", messageIds: [5], target: question, settled: false },
+	];
+	for (const item of items) {
+		list.push(item);
+		await first.commit(async (tx) => {
+			(await tx.doc(Before, first.id)).messages = JSON.parse(JSON.stringify(list));
+		}, context);
+	}
+	await written.close(context);
+
+	const harness = await openHarness(db, [], context);
+	cleanup.push(() => harness.close(context));
+	const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
+	expect(root.id).toBe(rootId);
+	const telegram = openItemMessages(root, "chat.telegram", context);
+	expect(await telegram.find(1)).toEqual({ target: question });
+	expect(await telegram.find(3)).toEqual({ target: question, buttons: 3 });
+	expect(await telegram.find(5)).toBeUndefined();
+	expect(await telegram.unsettled()).toEqual([{ messageIds: [4], target: question, buttons: 4 }]);
+	await telegram.settle(4);
+	expect(await telegram.unsettled()).toEqual([]);
+	await telegram.record([6], { target: question });
+	expect(await telegram.unsettled()).toEqual([{ messageIds: [6], target: question }]);
+	expect((await harness.snapshot(ItemMessagesDoc, root.id, context))?.messages.map((each) => each.messageIds)).toEqual([
+		[1],
+		[2, 3],
+		[4],
+		[5],
+		[6],
+	]);
 });
 
 test("SIGKILL right after Telegram accepted part 0 of a reply leaves the rest to the next process, in order, before what it queues", {

@@ -29,6 +29,8 @@ const context = BACKGROUND_CONTEXT;
 const SESSION = "7e33597b-e33d-4c6d-a700-e21b2f54223e";
 // Its first four hex digits are SESSION's: the two sessions' names clash.
 const NEIGHBOUR = "7e33f00d-0000-4000-8000-000000000001";
+/** A time just ahead, as an absolute ISO 8601 instant: a hand-off due in 50 ms, not the one second of a PT1S duration. */
+const soon = () => new Date(Date.now() + 50).toISOString();
 const open: Harness[] = [];
 const directories: string[] = [];
 afterEach(async () => {
@@ -213,7 +215,7 @@ test("at fire time the session becomes a job, is resumed in its directory, gets 
 		await prompt(agent, text);
 	};
 
-	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(src, SESSION, soon()));
 
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	// Recorded once the resume returned, and held `sending` by the prompt's commit.
@@ -258,7 +260,7 @@ test("at fire time the session becomes a job, is resumed in its directory, gets 
 
 /** A hand-off of `src` fired and prompted, its job at work on the instruction with no reclaim. */
 async function fired(soma: Awaited<ReturnType<typeof core>>, src: string) {
-	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(src, SESSION, soon()));
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	await soma.settle();
 	expect((await soma.jobs())[0]).toMatchObject({ handoff: true, status: { state: "working" } });
@@ -389,7 +391,7 @@ test("a hand-off job at rest after 完成 whose pending hand-off ends unsent is 
 	const agents = new Refusing();
 	const soma = await core(db, agents, { tries: 1, retryMs: 10 });
 	const name = await fired(soma, src);
-	const later = id(await soma.handoff(src, SESSION, "PT1S"));
+	const later = id(await soma.handoff(src, SESSION, soon()));
 	agents.finish(name, "結果：完成");
 	await soma.settle();
 	expect(agents.stopped).toEqual([]);
@@ -413,7 +415,7 @@ test("a hand-off whose first prompt is refused leaves its job idle with no turn,
 	agents.refuse = true;
 	const soma = await core(db, agents, { tries: 1, retryMs: 10 });
 
-	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(src, SESSION, soon()));
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "failed" });
 	await until(() => agents.stopped.length > 0, "the stop");
 	expect(agents.stopped).toEqual(["soma-my-repo-7e33"]);
@@ -427,7 +429,7 @@ test("a hand-off job whose last turn asked 需要你 is not stopped when its pen
 	const agents = new Refusing();
 	const soma = await core(db, agents, { tries: 1, retryMs: 10 });
 	const name = await fired(soma, src);
-	const later = id(await soma.handoff(src, SESSION, "PT1S"));
+	const later = id(await soma.handoff(src, SESSION, soon()));
 	agents.finish(name, "結果：需要你\nWhich branch?");
 	await soma.settle();
 
@@ -443,7 +445,7 @@ test("a hand-off job in a window is not stopped when its pending hand-off ends u
 	const agents = new Refusing();
 	const soma = await core(db, agents, { tries: 1, retryMs: 10 });
 	const name = await fired(soma, src);
-	const later = id(await soma.handoff(src, SESSION, "PT1S"));
+	const later = id(await soma.handoff(src, SESSION, soon()));
 	agents.windows.add(name);
 	agents.finish(name, "結果：完成");
 	await soma.settle();
@@ -460,7 +462,7 @@ test("a hand-off that ends unsent while another of its agent is pending stops no
 	const agents = new Refusing();
 	const soma = await core(db, agents, { tries: 1, retryMs: 10 });
 	const name = await fired(soma, src);
-	const first = id(await soma.handoff(src, SESSION, "PT1S"));
+	const first = id(await soma.handoff(src, SESSION, soon()));
 	const second = id(await soma.handoff(src, SESSION, "PT1H"));
 	agents.finish(name, "結果：完成");
 	await soma.settle();
@@ -486,7 +488,7 @@ test("an agent side with no windowless look stops no hand-off job, at a turn's e
 	expect(agents.stopped).toEqual([]);
 	expect((await soma.jobs())[0]?.reclaim).toBeUndefined();
 
-	const later = id(await soma.handoff(src, SESSION, "PT1S"));
+	const later = id(await soma.handoff(src, SESSION, soon()));
 	agents.refuse = true;
 	expect(await soma.outcome(later)).toEqual({ status: "completed", result: "failed" });
 	await quiet();
@@ -509,7 +511,7 @@ test("a windowless look that fails stops no hand-off job, at a turn's end or a d
 	expect((await soma.jobs())[0]).toMatchObject({ outcome: "完成" });
 	expect((await soma.jobs())[0]?.reclaim).toBeUndefined();
 
-	const later = id(await soma.handoff(src, SESSION, "PT1S"));
+	const later = id(await soma.handoff(src, SESSION, soon()));
 	agents.refuse = true;
 	expect(await soma.outcome(later)).toEqual({ status: "completed", result: "failed" });
 	await quiet();
@@ -529,7 +531,7 @@ test("a hand-off job listed at work when its pending hand-off ends unsent is not
 	})();
 	const soma = await core(db, agents, { tries: 1, retryMs: 10 });
 	const name = await fired(soma, src);
-	const later = id(await soma.handoff(src, SESSION, "PT1S"));
+	const later = id(await soma.handoff(src, SESSION, soon()));
 	agents.finish(name, "結果：完成");
 	await soma.settle();
 
@@ -554,7 +556,7 @@ test("a hand-off job whose listing has not caught up with its pending instructio
 	})();
 	const soma = await core(db, agents);
 	const name = await fired(soma, src);
-	const later = id(await soma.handoff(src, SESSION, "PT1S"));
+	const later = id(await soma.handoff(src, SESSION, soon()));
 	agents.finish(name, "結果：完成");
 	await soma.settle();
 	expect(agents.stopped).toEqual([]);
@@ -592,7 +594,7 @@ async function early(windowed = false, reply = "結果：完成\nKUMQUAT") {
 	agents.jobs = soma.jobs;
 	agents.early = true;
 	if (windowed) agents.windows.add("soma-my-repo-7e33");
-	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(src, SESSION, soon()));
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	// The turn was recorded while the prompt still held the job, so the bridge's look then left it running.
 	expect(agents.recorded).toMatchObject({ outcome: /^結果：(\S+)/.exec(reply)?.[1], reclaim: { phase: "sending" } });
@@ -666,7 +668,7 @@ test("a dormant hand-off job whose deferral's turn is recorded 完成 before its
 	await quiet();
 	expect(agents.stopped).toEqual([]);
 
-	const later = id(await soma.handoff(src, SESSION, "PT1S"));
+	const later = id(await soma.handoff(src, SESSION, soon()));
 	agents.dormant = true;
 	agents.early = true;
 	expect(await soma.outcome(later)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
@@ -716,7 +718,7 @@ async function lateTurn(emitsWorking: boolean) {
 	agents.emitsWorking = emitsWorking;
 	const soma = await core(db, agents);
 	const name = await fired(soma, src);
-	const later = id(await soma.handoff(src, SESSION, "PT1S"));
+	const later = id(await soma.handoff(src, SESSION, soon()));
 	agents.late = async () => {
 		agents.finish(name, "結果：完成\nFIRST");
 		await soma.settle();
@@ -870,7 +872,7 @@ test("a rerun that ends a hand-off's prompt unsure stops its job when it is list
 		},
 	};
 	const first = await core(db, hanging);
-	const deferral = id(await first.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await first.handoff(src, SESSION, soon()));
 	await reached;
 	const closed = first.harness.close(context);
 	cut(new Error("soma went down"));
@@ -910,7 +912,7 @@ test("a dispatched job whose deferral ends unsent is not stopped by that ending,
 	await soma.settle();
 
 	agents.refuse = true;
-	const later = id(await soma.dispatched("card-a", "PT1S"));
+	const later = id(await soma.dispatched("card-a", soon()));
 	expect(await soma.outcome(later)).toEqual({ status: "completed", result: "failed" });
 	await quiet();
 	await soma.settle();
@@ -923,7 +925,7 @@ test("a hand-off job at rest after 失敗 whose pending hand-off ends unsent is 
 	const agents = new Refusing();
 	const soma = await core(db, agents, { tries: 1, retryMs: 10 });
 	const name = await fired(soma, src);
-	const later = id(await soma.handoff(src, SESSION, "PT1S"));
+	const later = id(await soma.handoff(src, SESSION, soon()));
 	agents.finish(name, "結果：失敗");
 	await soma.settle();
 	expect(agents.stopped).toEqual([]);
@@ -939,7 +941,7 @@ test("a hand-off job whose stop is under way as its pending hand-off ends gone k
 	const agents = new FakeAgentPort();
 	const soma = await core(db, agents);
 	const name = await fired(soma, src);
-	const later = id(await soma.handoff(src, SESSION, "PT1S"));
+	const later = id(await soma.handoff(src, SESSION, soon()));
 	agents.finish(name, "結果：完成");
 	await soma.settle();
 	// A reclaim committed `stopping` and its stop is in flight: the agent is still listed at rest.
@@ -956,7 +958,7 @@ test("a hand-off job recorded blocked, though listed at rest, is not armed when 
 	const agents = new Refusing();
 	const soma = await core(db, agents, { tries: 1, retryMs: 10 });
 	const name = await fired(soma, src);
-	const later = id(await soma.handoff(src, SESSION, "PT1S"));
+	const later = id(await soma.handoff(src, SESSION, soon()));
 	agents.finish(name, "結果：完成");
 	await soma.settle();
 	// The bridge has recorded a permission prompt the listing has not caught up with.
@@ -985,7 +987,7 @@ test("a hand-off job recorded at rest but listed blocked is not armed when its p
 	})();
 	const soma = await core(db, agents, { tries: 1, retryMs: 10 });
 	const name = await fired(soma, src);
-	const later = id(await soma.handoff(src, SESSION, "PT1S"));
+	const later = id(await soma.handoff(src, SESSION, soon()));
 	agents.finish(name, "結果：完成");
 	await soma.settle();
 
@@ -1002,7 +1004,7 @@ test("a hand-off job recorded done with no turn read is not armed when its pendi
 	const agents = new Refusing();
 	const soma = await core(db, agents, { tries: 1, retryMs: 10 });
 	const name = await fired(soma, src);
-	const later = id(await soma.handoff(src, SESSION, "PT1S"));
+	const later = id(await soma.handoff(src, SESSION, soon()));
 	agents.finish(name, "結果：完成");
 	await soma.settle();
 	// Only an idle job with no turn counts: a done one has a turn whose outcome was never read.
@@ -1042,7 +1044,7 @@ test("a hand-off job stopped after its 完成 takes a later hand-off of its sess
 	await soma.settle();
 	expect(agents.stopped).toEqual([name]);
 
-	const again = id(await soma.handoff(src, SESSION, "PT1S"));
+	const again = id(await soma.handoff(src, SESSION, soon()));
 	expect((await soma.items())[again]).toMatchObject({ agent: name });
 	expect(await soma.outcome(again)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	await soma.settle();
@@ -1074,7 +1076,7 @@ test("a session the agent side cannot resume ends gone with one notice naming it
 	const agents = new NoTranscript();
 	const soma = await core(db, agents);
 
-	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(src, SESSION, soon()));
 
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "gone" });
 	expect(agents.prompts).toEqual([]);
@@ -1119,7 +1121,7 @@ test("a rerun that finds a hand-off's prompt in flight ends unsure, naming the s
 		},
 	};
 	const first = await core(db, hanging);
-	const deferral = id(await first.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await first.handoff(src, SESSION, soon()));
 	await reached;
 	const closed = first.harness.close(context);
 	cut(new Error("soma went down"));
@@ -1166,7 +1168,7 @@ test("a hand-off whose session another job came to hold before it fell due is no
 	const { db, repo } = await tree();
 	const agents = new FakeAgentPort();
 	const soma = await core(db, agents);
-	const deferral = id(await soma.handoff(repo, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(repo, SESSION, soon()));
 	const dispatched: Job = {
 		card: "card-a",
 		agent: "card-a",
@@ -1194,7 +1196,7 @@ test("a hand-off whose session another job holds is not prompted where its own j
 	const { db, repo } = await tree();
 	const agents = new FakeAgentPort();
 	const soma = await core(db, agents);
-	const deferral = id(await soma.handoff(repo, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(repo, SESSION, soon()));
 	const own: Job = {
 		card: "soma-my-repo-7e33",
 		agent: "soma-my-repo-7e33",
@@ -1232,7 +1234,7 @@ test("a second hand-off of a session whose own job is listed goes to that job's 
 	}, context);
 	agents.emit("soma-my-repo-7e33", { state: "done" });
 
-	const deferral = id(await soma.handoff(repo, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(repo, SESSION, soon()));
 
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
 	expect(agents.resumed).toEqual([]);
@@ -1263,7 +1265,7 @@ test("a hand-off of the ACP id of a dispatched job, which accept cannot tell, is
 		(await tx.doc(Dispatches, soma.root.id)).jobs.push(dispatched);
 	}, context);
 
-	const deferral = id(await soma.handoff(repo, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(repo, SESSION, soon()));
 
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "unresumed" });
 	expect(agents.resumed).toHaveLength(1);
@@ -1307,7 +1309,7 @@ test("a crash once the resume returned records the job at the rerun, which resum
 		prompt: async () => {},
 	};
 	const first = await core(db, agents);
-	const deferral = id(await first.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await first.handoff(src, SESSION, soon()));
 	await reached;
 	expect(await first.jobs()).toEqual([]);
 	const closed = first.harness.close(context);
@@ -1335,8 +1337,8 @@ test("two hand-offs of one session falling due together resume it once, the seco
 	};
 	const soma = await core(db, agents, { retryMs: 50 });
 
-	const first = id(await soma.handoff(src, SESSION, "PT1S"));
-	const second = id(await soma.handoff(src, SESSION, "PT1S"));
+	const first = id(await soma.handoff(src, SESSION, soon()));
+	const second = id(await soma.handoff(src, SESSION, soon()));
 
 	expect(await soma.outcome(first)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	expect(await soma.outcome(second)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
@@ -1356,7 +1358,7 @@ test("a hand-off whose resume threw but whose agent is listed after it becomes t
 	const agents = new Late();
 	const soma = await core(db, agents);
 
-	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(src, SESSION, soon()));
 
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	expect(agents.prompts).toHaveLength(1);
@@ -1383,7 +1385,7 @@ test("a hand-off whose session a claude still has open is not resumed or sent, r
 		},
 	});
 
-	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(src, SESSION, soon()));
 
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "open" });
 	expect(asked).toEqual([SESSION]);
@@ -1418,7 +1420,7 @@ test("a hand-off of an open session leaves the job an earlier resume gave it as 
 		(await tx.doc(Dispatches, soma.root.id)).jobs.push(own);
 	}, context);
 
-	const deferral = id(await soma.handoff(repo, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(repo, SESSION, soon()));
 
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "open" });
 	expect(agents.resumed).toEqual([]);
@@ -1442,7 +1444,7 @@ test("a look that keeps failing ends the hand-off failed after its tries and nev
 			throw new Error("EACCES: permission denied, scandir '/Users/me/.claude/sessions'");
 		},
 	});
-	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(src, SESSION, soon()));
 
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "failed" });
 	expect(looks).toBe(3);
@@ -1463,7 +1465,7 @@ test("a look that keeps failing ends the hand-off failed after its tries and nev
 			throw new Error("EIO");
 		},
 	});
-	const later = id(await again.handoff(src, SESSION, "PT1S"));
+	const later = id(await again.handoff(src, SESSION, soon()));
 
 	expect(await again.outcome(later)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	expect(recovering.resumed).toHaveLength(1);
@@ -1493,7 +1495,7 @@ test("a deferral of an agent soma dispatched, or of a hand-off whose agent is li
 	}, context);
 	agents.emit("soma-my-repo-7e33", { state: "done" });
 
-	const deferral = id(await soma.handoff(repo, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(repo, SESSION, soon()));
 	const dispatched: Job = {
 		card: "card-a",
 		agent: "card-a",
@@ -1506,7 +1508,7 @@ test("a deferral of an agent soma dispatched, or of a hand-off whose agent is li
 	}, context);
 	// Not listed when it falls due, so it is resumed in its session as before.
 	agents.emit("card-a", { state: "working" });
-	const theirs = id(await soma.dispatched("card-a", "PT1S"));
+	const theirs = id(await soma.dispatched("card-a", soon()));
 	agents.close("card-a");
 
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "live" } });
@@ -1535,7 +1537,7 @@ test.each([{ phase: "failed", error: "rex: block.close timed out" }, { phase: "d
 		}, context);
 		const before = JSON.stringify(await soma.jobs());
 
-		const deferral = id(await soma.handoff(repo, SESSION, "PT1S"));
+		const deferral = id(await soma.handoff(repo, SESSION, soon()));
 
 		expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "open" });
 		expect(JSON.stringify(await soma.jobs())).toBe(before);
@@ -1561,7 +1563,7 @@ test("a hand-off whose session is open in a rex pane is typed into it once, with
 	// The pane's claude has a pid file too: the look for the pane comes first, so this never ends it.
 	const soma = await core(db, agents, { liveSession: async () => ({ pid: 4242 }) });
 
-	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(src, SESSION, soon()));
 
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "typed" } });
 	expect(agents.foreignSessionLooks).toEqual([SESSION]);
@@ -1591,7 +1593,7 @@ test("a pane that refuses the instruction twice and is then closed is looked for
 	};
 	const soma = await core(db, agents, { retryMs: 20 });
 
-	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(src, SESSION, soon()));
 
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: { ending: "sent", via: "resumed" } });
 	expect(refusals).toBe(2);
@@ -1613,7 +1615,7 @@ test("a pane that keeps refusing ends the hand-off failed after its tries, and n
 	agents.emitForeign(PANE, { state: "working" }, 2);
 	const soma = await core(db, agents, { retryMs: 20, tries: 3 });
 
-	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(src, SESSION, soon()));
 
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "failed" });
 	expect([agents.foreignPrompts, agents.resumed, agents.prompts]).toEqual([[], [], []]);
@@ -1638,7 +1640,7 @@ test("a look for the pane that keeps failing ends the hand-off failed after its 
 		},
 	});
 
-	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(src, SESSION, soon()));
 
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "failed" });
 	expect(agents.foreignSessionLooks).toHaveLength(3);
@@ -1657,7 +1659,7 @@ test("typing that fails once it may have begun ends unsure, with one notice, and
 	};
 	const soma = await core(db, agents, { retryMs: 20 });
 
-	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(src, SESSION, soon()));
 
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "unsure" });
 	expect(typed).toBe(1);
@@ -1696,7 +1698,7 @@ test("a rerun that finds the typing in flight ends unsure and types nothing more
 		},
 	};
 	const first = await core(db, agents);
-	const deferral = id(await first.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await first.handoff(src, SESSION, soon()));
 	await reaching;
 	const closed = first.harness.close(context);
 	cut(new Error("soma went down"));
@@ -1735,7 +1737,7 @@ test("a pane whose claude's pid file is under a child that cannot be listed is n
 	});
 	const soma = await core(db, agents, { liveSession: async () => ({ pid: 602, cwd: src }) });
 
-	const deferral = id(await soma.handoff(src, SESSION, "PT1S"));
+	const deferral = id(await soma.handoff(src, SESSION, soon()));
 
 	expect(await soma.outcome(deferral)).toEqual({ status: "completed", result: "open" });
 	expect(fake.methods().filter((method) => method === "block.event")).toEqual([]);

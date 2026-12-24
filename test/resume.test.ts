@@ -13,6 +13,8 @@ const session: ResumeRequest = { name: "card-a", card: "card-a", sessionId: "s-c
 const resumed = { status: "completed", result: { ending: "sent", via: "resumed" } };
 const live = { status: "completed", result: { ending: "sent", via: "live" } };
 const unknown = { status: "completed", result: { ending: "sent", via: "unknown" } };
+/** A time `ms` ahead, as an absolute ISO 8601 instant: a deferral due that soon, not the one second of a PT1S duration. */
+const soon = (ms: number) => new Date(Date.now() + ms).toISOString();
 const instruction = (id: string) => ({
 	agent: "card-a",
 	text: expect.stringMatching(new RegExp(`^\\[soma deferred instruction ${id}\\] .*: run the tests$`)),
@@ -58,7 +60,7 @@ test("a reclaimed agent is resumed at fire time in its stored session, and gets 
 	const agents = new FakeAgentPort();
 	agents.emit("card-a", { state: "idle" });
 	const soma = await core(db, agents);
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 	expect(agents.stopped).toEqual(["card-a"]);
 	expect(await soma.job("card-a")).toMatchObject({ reclaim: { phase: "stopped" } });
 
@@ -84,7 +86,7 @@ test("an agent closed by hand, never reclaimed, is resumed the same way", { time
 	const agents = new FakeAgentPort();
 	agents.emit("card-a", { state: "working" });
 	const soma = await core(await database(), agents);
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 	expect(await soma.job("card-a")).toMatchObject({ reclaim: { phase: "due" } });
 	agents.close("card-a");
 
@@ -104,7 +106,7 @@ test("a hangar whose cap is full does not hold the resume back", { timeout: 20_0
 	})();
 	agents.emit("card-a", { state: "idle" });
 	const soma = await core(await database(), agents);
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 
 	expect(await soma.outcome(id)).toEqual(resumed);
 	expect(agents.started).toEqual([]);
@@ -121,7 +123,7 @@ test("the bridge takes the resumed window's statuses: its turn is recorded, thou
 	// Its launch turn ends on record, as a dispatched agent's does, and it defers at rest, so it is stopped at once.
 	agents.finish("card-a", "結果：完成");
 	await soma.settle();
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 	expect(agents.stopped).toEqual(["card-a"]);
 	expect(await soma.outcome(id)).toEqual(resumed);
 	await soma.settle();
@@ -142,7 +144,7 @@ test("a resumed agent that defers again is reclaimed again once its turn ends", 
 	const agents = new FakeAgentPort();
 	agents.emit("card-a", { state: "idle" });
 	const soma = await core(await database(), agents);
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 	expect(await soma.outcome(id)).toEqual(resumed);
 	expect(agents.stopped).toEqual(["card-a"]);
 
@@ -161,8 +163,8 @@ test("two deferrals that fall due together each send their instruction once, the
 	const agents = new FakeAgentPort();
 	agents.emit("card-a", { state: "idle" });
 	const soma = await core(await database(), agents, { retryMs: 300 });
-	const first = await accepted(await soma.defer("PT1S"));
-	const second = await accepted(await soma.defer("PT1S"));
+	const first = await accepted(await soma.defer(soon(250)));
+	const second = await accepted(await soma.defer(soon(250)));
 
 	expect([await soma.outcome(first), await soma.outcome(second)]).toEqual([resumed, live]);
 	// No second start while the first holds the job. One start in all only because this agent never ends the turn the
@@ -188,7 +190,7 @@ test("a crash in the start, before its window was made, starts the agent once at
 	})();
 	dead.emit("card-a", { state: "idle" });
 	const first = await core(db, dead);
-	const id = await accepted(await first.defer("PT1S"));
+	const id = await accepted(await first.defer(soon(250)));
 	await death.reached;
 	expect(await first.job("card-a")).toMatchObject({ reclaim: { phase: "resuming" } });
 	await crash(first, death);
@@ -223,7 +225,7 @@ test("a crash in the start, after its window was made, starts nothing at restart
 	})();
 	dead.emit("card-a", { state: "idle" });
 	const first = await core(db, dead);
-	const id = await accepted(await first.defer("PT1S"));
+	const id = await accepted(await first.defer(soon(250)));
 	await death.reached;
 	await crash(first, death);
 
@@ -256,7 +258,7 @@ test("a deferral that faulted while it held its job resuming holds back no later
 	})();
 	dead.emit("card-a", { state: "idle" });
 	const first = await core(db, dead);
-	const faulted = await accepted(await first.defer("PT1S"));
+	const faulted = await accepted(await first.defer(soon(250)));
 	await death.reached;
 	await crash(first, death);
 
@@ -282,7 +284,7 @@ test("a deferral that faulted while it held its job resuming holds back no later
 	const agents = new FakeAgentPort();
 	const soma = await core(db, agents, { retryMs: 100, tries: 3 });
 	expect(await soma.job("card-a")).toMatchObject({ reclaim: { phase: "resuming" } });
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 	expect(await soma.outcome(id)).toEqual(resumed);
 	expect(agents.resumed).toEqual([session]);
 	expect(agents.prompts).toEqual([instruction(id)]);
@@ -305,7 +307,7 @@ test("a reclaimed agent whose resume faulted after its window was made is reclai
 	})();
 	dead.emit("card-a", { state: "idle" });
 	const first = await core(db, dead);
-	const faulted = await accepted(await first.defer("PT1S"));
+	const faulted = await accepted(await first.defer(soon(250)));
 	expect(await first.job("card-a")).toMatchObject({ reclaim: { phase: "stopped" } });
 	await death.reached;
 	await crash(first, death);
@@ -354,7 +356,7 @@ test("a crash while the resumed agent is not ready yet starts nothing at restart
 	})();
 	dead.emit("card-a", { state: "idle" });
 	const first = await core(db, dead, { pollMs: 50 });
-	const id = await accepted(await first.defer("PT1S"));
+	const id = await accepted(await first.defer(soon(250)));
 	await reaches(first, id, "ready");
 	await new Promise((resolve) => setTimeout(resolve, 200));
 	await first.close();
@@ -389,7 +391,7 @@ test("a crash while the instruction goes to the resumed agent sends nothing more
 	})();
 	dead.emit("card-a", { state: "idle" });
 	const first = await core(db, dead);
-	const id = await accepted(await first.defer("PT1S"));
+	const id = await accepted(await first.defer(soon(250)));
 	await death.reached;
 	expect(await first.job("card-a")).toMatchObject({ reclaim: { phase: "sending" } });
 	await crash(first, death);
@@ -432,7 +434,7 @@ test.each([
 		})();
 		agents.emit("card-a", { state: "idle" });
 		const soma = await core(db, agents);
-		const id = await accepted(await soma.defer("PT1S"));
+		const id = await accepted(await soma.defer(soon(250)));
 
 		expect(await soma.outcome(id)).toEqual({ status: "completed", result: "unresumed" });
 		expect(agents.resumed).toEqual([session]);
@@ -467,7 +469,7 @@ test("an agent closed by hand that cannot be started again is no longer due, and
 	})();
 	agents.emit("card-a", { state: "working" });
 	const soma = await core(await database(), agents);
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 	expect(await soma.job("card-a")).toMatchObject({ reclaim: { phase: "due" } });
 	agents.close("card-a");
 
@@ -499,7 +501,7 @@ test.each([
 		})();
 		agents.emit("card-a", { state: state as "idle" | "working" });
 		const soma = await core(await database(), agents);
-		const id = await accepted(await soma.defer("PT1S"));
+		const id = await accepted(await soma.defer(soon(250)));
 		agents.close("card-a");
 
 		expect(await soma.outcome(id)).toEqual({ status: "completed", result: "gone" });
@@ -533,7 +535,7 @@ test("a start that made the window and lost its connection, the listing after it
 	})();
 	agents.emit("card-a", { state: "idle" });
 	const soma = await core(await database(), agents, { pollMs: 50 });
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 
 	expect(await soma.outcome(id)).toEqual(resumed);
 	expect(agents.resumed).toEqual([session]);
@@ -562,7 +564,7 @@ test("listings that fail past the start's deadline do not take an open window fo
 	})();
 	agents.emit("card-a", { state: "idle" });
 	const soma = await core(await database(), agents, { readyMs: 400, pollMs: 50 });
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 
 	expect(await soma.outcome(id)).toEqual(live);
 	expect(agents.resumed).toEqual([]);
@@ -577,7 +579,7 @@ test("a window of the agent's name the human reopened is prompted in place, and 
 	const agents = new FakeAgentPort();
 	agents.emit("card-a", { state: "idle" });
 	const soma = await core(await database(), agents);
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 	expect(agents.stopped).toEqual(["card-a"]);
 	agents.emit("card-a", { state: "idle" });
 
@@ -605,7 +607,7 @@ test("a window of the agent's name opened while the start was under way is promp
 	})();
 	agents.emit("card-a", { state: "idle" });
 	const soma = await core(await database(), agents);
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 
 	expect(await soma.outcome(id)).toEqual(resumed);
 	expect(agents.resumed).toEqual([session]);
@@ -624,7 +626,7 @@ test("a resumed agent not ready in time is left open, not prompted, and the huma
 	})();
 	agents.emit("card-a", { state: "idle" });
 	const soma = await core(await database(), agents, { readyMs: 500, pollMs: 50 });
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 
 	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "failed" });
 	expect(agents.prompts).toEqual([]);
@@ -654,7 +656,7 @@ test("listings that fail until past the ready deadline decide nothing: the first
 	})();
 	agents.emit("card-a", { state: "idle" });
 	const soma = await core(await database(), agents, { readyMs: 300, pollMs: 50 });
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 
 	expect(await soma.outcome(id)).toEqual(resumed);
 	expect(agents.resumed).toEqual([session]);
@@ -681,7 +683,7 @@ test("listings that keep failing once the resumed window is up end the deferral 
 	})();
 	agents.emit("card-a", { state: "idle" });
 	const soma = await core(await database(), agents, { readyMs: 300, pollMs: 50, retryMs: 100, tries: 50 });
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 	const later = await accepted(await soma.defer("PT2S"));
 
 	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "failed" });
@@ -717,7 +719,7 @@ test("an agent never started again, as listings failed past the start's deadline
 	})();
 	agents.emit("card-a", { state: "idle" });
 	const soma = await core(await database(), agents, { readyMs: 300, pollMs: 50 });
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 
 	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "gone" });
 	expect(agents.resumed).toEqual([]);
@@ -742,7 +744,7 @@ test("a resumed window that closes before the instruction goes is not prompted, 
 	})();
 	agents.emit("card-a", { state: "idle" });
 	const soma = await core(await database(), agents, { pollMs: 50 });
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 
 	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "gone" });
 	expect(agents.prompts).toEqual([]);
@@ -764,7 +766,7 @@ test("an agent whose start timed out but whose window came up after is reclaimed
 	})();
 	agents.emit("card-a", { state: "idle" });
 	const soma = await core(await database(), agents);
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "unresumed" });
 	expect(await soma.job("card-a")).toMatchObject({ reclaim: { phase: "stopped" } });
 
@@ -797,7 +799,7 @@ test("an agent whose window the human reopened after a deferral ended gone is re
 	})();
 	agents.emit("card-a", { state: "idle" });
 	const soma = await core(await database(), agents, { pollMs: 50 });
-	const id = await accepted(await soma.defer("PT1S"));
+	const id = await accepted(await soma.defer(soon(250)));
 	expect(await soma.outcome(id)).toEqual({ status: "completed", result: "gone" });
 	expect(await soma.job("card-a")).toMatchObject({ reclaim: { phase: "stopped" } });
 

@@ -217,9 +217,16 @@ export async function appendJournal(access: VaultAccess, content: string): Promi
 	if (nothing) return nothing;
 	try {
 		await access.journalAppend(content);
-		return { text: `Appended to today's journal, ${await access.journalPath()}.`, isError: false };
 	} catch (error) {
 		return failure(error);
+	}
+	try {
+		return { text: `Appended to today's journal, ${await access.journalPath()}.`, isError: false };
+	} catch (error) {
+		return {
+			text: `Appended to today's journal, but its path could not be read: ${failure(error).text}`,
+			isError: false,
+		};
 	}
 }
 

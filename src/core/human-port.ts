@@ -88,6 +88,9 @@ function classOf(data: { class?: unknown; content?: unknown }): MessageClass {
 const pendingClass = (pending: PendingPush): MessageClass =>
 	pending.class ?? (pending.kind === "question" ? "action" : "outcome");
 
+/** Changes stored as deltas before the next one is stored as a whole base, which drops the deltas before it. */
+const PUSH_CHECKPOINT_DELTAS = 64;
+
 /** When the human last typed on each interface, and the pushes waiting to be pushed to the default interface too. */
 export const Pushes = defineDoc<{ presence: Presence; pending: PendingPush[] }>({
 	kind: "soma.push",
@@ -96,11 +99,14 @@ export const Pushes = defineDoc<{ presence: Presence; pending: PendingPush[] }>(
 	history: "latest",
 	fork: "initial",
 	initial: () => ({ presence: {}, pending: [] }),
-	checkpointWhen: () => false,
+	checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= PUSH_CHECKPOINT_DELTAS,
 });
 
 /** A notice as `ItemNotices` keeps it, with the item it tells of. */
 type ItemNotice = { readonly target: ReplyTarget; readonly notice: NoticeEvent };
+
+/** Changes stored as deltas before the next one is stored as a whole base, which drops the deltas before it. */
+const ITEM_NOTICES_CHECKPOINT_DELTAS = 64;
 
 /**
  * The last notice told of each item still waiting, as it was emitted, its delivery the widest of the notices told of
@@ -116,7 +122,7 @@ export const ItemNotices = defineDoc<{ notices: ItemNotice[]; entry?: number }>(
 	history: "latest",
 	fork: "initial",
 	initial: () => ({ notices: [] }),
-	checkpointWhen: () => false,
+	checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= ITEM_NOTICES_CHECKPOINT_DELTAS,
 });
 
 const DELIVERY_RANK: Record<Delivery, number> = { log: 0, quiet: 1, ring: 2 };

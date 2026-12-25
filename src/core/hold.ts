@@ -68,6 +68,9 @@ type HoldState = {
 	begun?: number;
 };
 
+/** Changes stored as deltas before the next one is stored as a whole base, which drops the deltas before it. */
+const HOLD_CHECKPOINT_DELTAS = 64;
+
 /** The pushes interfaces hold for their next summary (ARCHITECTURE.md "Whom to push to"). */
 export const Holds = defineDoc<HoldState>({
 	kind: "soma.hold",
@@ -76,7 +79,7 @@ export const Holds = defineDoc<HoldState>({
 	history: "latest",
 	fork: "initial",
 	initial: () => ({ held: [] }),
-	checkpointWhen: () => false,
+	checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= HOLD_CHECKPOINT_DELTAS,
 });
 
 /** A round whose failure or answer may be pushed, so its settling must be handled. */

@@ -50,6 +50,8 @@ export interface TelegramOptions extends TelegramConfig {
 	readonly human: HumanPort;
 	readonly signal: AbortSignal;
 	readonly pollTimeoutSeconds?: number;
+	/** How long past `pollTimeoutSeconds` a getUpdates may stay unanswered before it is given up and asked again; 15 s by default. */
+	readonly pollGraceMs?: number;
 	readonly retryMs?: number;
 	readonly draftRefreshMs?: number;
 	readonly draftLimitMs?: number;
@@ -235,6 +237,8 @@ const RESEND_MS = 1_000;
 const RESEND_MAX_MS = 60_000;
 // Decided by the human on 2026-11-24: a shorter outage tells nothing, on either channel.
 const OUTAGE_ALERT_MS = 10 * 60_000;
+// How long past its own seconds a long poll may stay unanswered; undici would wait 300 s for a stalled one.
+const POLL_GRACE_MS = 15_000;
 
 // The fields only a service message has, which no one wrote, such as the opening message of a topic or a pin, in the
 // order of the Message object of the Bot API reference, https://core.telegram.org/bots/api#message, at Bot API 10.5
@@ -1856,11 +1860,15 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 				const sent = now();
 				polling = sent;
 				const batch = BatchSchema.safeParse(
-					await call("getUpdates", {
-						offset,
-						timeout,
-						allowed_updates: ["message", "callback_query", "stopped_message_generation"],
-					}).catch((error: unknown) => {
+					await call(
+						"getUpdates",
+						{
+							offset,
+							timeout,
+							allowed_updates: ["message", "callback_query", "stopped_message_generation"],
+						},
+						AbortSignal.any([signal, AbortSignal.timeout(timeout * 1000 + (options.pollGraceMs ?? POLL_GRACE_MS))]),
+					).catch((error: unknown) => {
 						pollFailed();
 						throw error;
 					}),

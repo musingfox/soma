@@ -283,6 +283,8 @@ export class FakeBotApi {
 	readonly answering = new Map<string, unknown[]>();
 	/** The update ids each getUpdates answered with, in the order they came. */
 	readonly batches: (readonly number[])[] = [];
+	/** The `offset` each getUpdates asked with, in the order they came, held ones included; undefined when it sent none. */
+	readonly offsets: (number | undefined)[] = [];
 	/** Methods whose calls wait unanswered until `release`, as a slow network looks to the client. */
 	readonly stalling = new Set<string>();
 	/** Each held call whose client closed the connection before `release`, by method; it is never handled. */
@@ -369,6 +371,7 @@ export class FakeBotApi {
 				unknown
 			>;
 			if (method !== undefined && method !== "getUpdates") this.methods.push(method);
+			if (method === "getUpdates") this.offsets.push(typeof params.offset === "number" ? params.offset : undefined);
 			if (method !== undefined && this.dropping.has(method)) return void response.destroy();
 			const cuts = method === undefined ? undefined : this.cutting.get(method);
 			if (method !== undefined && cuts !== undefined) {

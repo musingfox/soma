@@ -606,6 +606,18 @@ describe("answering a foreign agent's turn end", () => {
 });
 
 describe("the turn-end judgement", () => {
+	test("parseTurn reads the first JSON object whatever follows it", () => {
+		expect(parseTurn(`${NOTHING}\n說明 {x}`)).toBe("none");
+		expect(parseTurn(`${ASKS} ${NOTHING}`)).toEqual(parseTurn(ASKS));
+		expect(parseTurn(`${NOTHING} ${ASKS}`)).toBe("none");
+		expect(
+			parseTurn(JSON.stringify({ asks: true, question: "要用 } 嗎？", answer: "1", reason: "需要確認。" })),
+		).toMatchObject({
+			question: "要用 } 嗎？",
+		});
+		expect(parseTurn("說明 {x} 與 {y}")).toBeUndefined();
+	});
+
 	test("parseTurn reads asks nothing, a question, and refuses anything else", () => {
 		expect(parseTurn(NOTHING)).toBe("none");
 		expect(parseTurn(`好的：${ASKS}`)).toEqual({

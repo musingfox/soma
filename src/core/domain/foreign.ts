@@ -130,20 +130,27 @@ export function judgementPrompt({ where, cwd, repo, rule, kind, screen, options,
 }
 
 /**
+ * The first JSON value the text holds from its first `{`: the shortest piece from there up to a `}` that parses, so
+ * words after the object, braces included, or a second object do not spoil it. Undefined when no piece parses.
+ */
+function firstJsonObject(text: string): unknown {
+	const start = text.indexOf("{");
+	if (start === -1) return undefined;
+	for (let end = text.indexOf("}", start); end !== -1; end = text.indexOf("}", end + 1)) {
+		try {
+			return JSON.parse(text.slice(start, end + 1));
+		} catch {}
+	}
+	return undefined;
+}
+
+/**
  * The recommendation the model's text gives: the first JSON object in it, naming one of `options` by its id and a
  * reason in Chinese of at most `REASON_LIMIT` characters, its whitespace collapsed to single spaces. Anything else is
  * no recommendation.
  */
 export function parseJudgement(text: string, options: readonly Choice[]): Recommendation | undefined {
-	const start = text.indexOf("{");
-	const end = text.lastIndexOf("}");
-	if (start === -1 || end < start) return undefined;
-	let value: unknown;
-	try {
-		value = JSON.parse(text.slice(start, end + 1));
-	} catch {
-		return undefined;
-	}
+	const value = firstJsonObject(text);
 	if (typeof value !== "object" || value === null) return undefined;
 	const { option, reason } = value as Record<string, unknown>;
 	const id = typeof option === "number" ? String(option) : option;
@@ -236,15 +243,7 @@ const oneLine = (text: string) => text.replace(/\s+/g, " ").trim();
  * dropped, leaving the question with none.
  */
 export function parseTurn(text: string): TurnQuestion | "none" | undefined {
-	const start = text.indexOf("{");
-	const end = text.lastIndexOf("}");
-	if (start === -1 || end < start) return undefined;
-	let value: unknown;
-	try {
-		value = JSON.parse(text.slice(start, end + 1));
-	} catch {
-		return undefined;
-	}
+	const value = firstJsonObject(text);
 	if (typeof value !== "object" || value === null) return undefined;
 	const { asks, question, answer, reason, options } = value as Record<string, unknown>;
 	if (asks === false) return "none";

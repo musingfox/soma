@@ -89,6 +89,15 @@ test("a defer at or after now: an offset date-time or a duration; anything else 
 	expect(() => deferAt("2026-11-04T09:59:00Z", now)).toThrow(/past/);
 });
 
+test("a defer refuses a date that does not exist and a duration too large for a Date", () => {
+	const now = Date.parse("2026-11-04T10:00:00Z");
+	expect(() => deferAt("2026-11-31T09:00:00+08:00", now)).toThrow(/does not exist/);
+	expect(() => deferAt("2027-02-30T09:00:00+08:00", now)).toThrow(/does not exist/);
+	expect(() => deferAt("P999999999D", now)).toThrow(/too far/);
+	expect(deferAt("2028-02-29T09:00:00+08:00", now)).toBe(Date.parse("2028-02-29T01:00:00Z"));
+	expect(deferAt("2026-11-05T24:00:00+0800", now)).toBe(Date.parse("2026-11-05T16:00:00Z"));
+});
+
 test("the deferred prompt says it comes from soma and carries the instruction", () => {
 	const text = deferredPrompt("7", { agent: "a", card: "a", instruction: "run the tests", at: 0, setAt: 0 });
 	expect(text).toBe(

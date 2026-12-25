@@ -1,6 +1,6 @@
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { int, obj, opt, str } from "@earendil-works/pi-schema";
-import { FENCE_CLOSE, FENCE_OPEN } from "../../domain/memory.ts";
+import { FENCE_CLOSE, FENCE_OPEN, unfenced } from "../../domain/memory.ts";
 
 export const NOTE_MAX_CHARS = 20_000;
 export const SEARCH_DEFAULT_FILES = 10;
@@ -42,12 +42,7 @@ const failure = (error: unknown): Result => ({
  * none is left, since dropping one can join the halves around it into another.
  */
 function fenced(body: string): string {
-	let text = body;
-	for (let last = ""; last !== text; ) {
-		last = text;
-		text = text.replaceAll(FENCE_OPEN, "").replaceAll(FENCE_CLOSE, "");
-	}
-	return `${FENCE_OPEN}\n${text}\n${FENCE_CLOSE}`;
+	return `${FENCE_OPEN}\n${unfenced(body)}\n${FENCE_CLOSE}`;
 }
 
 const cut = (text: string, max: number) => {

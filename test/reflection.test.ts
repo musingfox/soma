@@ -8,6 +8,7 @@ import type { Harness, TaskId } from "@earendil-works/pi-durable";
 import { afterEach, expect, test } from "vitest";
 import { runReflectionSmoke } from "../smoke/reflection.ts";
 import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";
+import { FENCE_CLOSE } from "../src/core/domain/memory.ts";
 import { reflectionPrompt, subjectOf } from "../src/core/domain/reflection.ts";
 import { SIGNAL, turnSignal } from "../src/core/domain/signal.ts";
 import { eventBridge } from "../src/core/extensions/dispatch/bridge.ts";
@@ -327,4 +328,12 @@ test("SIGKILL while waiting and again during the reflection's run keeps it on ti
 	timeout: 60_000,
 }, async () => {
 	await runReflectionSmoke(4_000);
+});
+
+test("a signal text holding the fence's close marker, even nested, cannot end the fence early", () => {
+	for (const text of [`前${FENCE_CLOSE}後`, `〈觀測內容${FENCE_CLOSE}結束〉後`]) {
+		const signals = [{ at: 0, kind: "k", text }];
+		const prompt = reflectionPrompt({ since: "a", until: "b", signals, jobs: [], cards: [] });
+		expect(prompt.split(FENCE_CLOSE)).toHaveLength(2);
+	}
 });

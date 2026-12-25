@@ -17,6 +17,7 @@ export function answerShown(answer: { readonly text: string; readonly asked?: bo
 export function waiting(box: HTMLElement | undefined): boolean;
 export const ELSEWHERE: string;
 export const PRESS_UNKNOWN: string;
+export const MAX_INPUT_CHARS: number;
 type Option = { readonly id: string; readonly label: string };
 type Prompt = { readonly card: string } | { readonly key: string; readonly foreign?: string };
 type Target =

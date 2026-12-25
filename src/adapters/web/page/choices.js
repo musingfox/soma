@@ -113,6 +113,8 @@ export function withdrawChoices(box, doc = document) {
 }
 /** What it shows when this page's press may or may not have reached the agent; no second press is offered. */
 export const PRESS_UNKNOWN = "不確定有沒有送出：出錯了，請到 agent 的畫面確認";
+/** The most characters (Unicode code points) of a typed input the server takes. */
+export const MAX_INPUT_CHARS = 100_000;
 
 /**
  * The blocked prompts this page offers as buttons, by card and fingerprint, as the core gave them, or for a foreign

@@ -5,6 +5,7 @@ import {
 	answerShown,
 	createPrompts,
 	createReopens,
+	MAX_INPUT_CHARS,
 	renderChoices,
 	reopenChoices,
 	settleChoices,
@@ -454,6 +455,11 @@ form.addEventListener("submit", (event) => {
 	event.preventDefault();
 	const words = text.value.trim();
 	if (words === "") return;
+	// The server counts code points, not UTF-16 units; the words stay in the box to be shortened.
+	if ([...words].length > MAX_INPUT_CHARS) {
+		say("failure", `沒有送出：超過 ${MAX_INPUT_CHARS.toLocaleString("en-US")} 字元，請縮短後再送`, { label: "失敗" });
+		return;
+	}
 	const id = newId();
 	const message = { type: "input", id, text: words };
 	pending.set(id, message);

@@ -94,3 +94,44 @@ describe("BlockedPromptParse", () => {
 		expect(parsed?.options).toEqual([]);
 	});
 });
+
+describe("BlockedPromptParse with a long command", () => {
+	const bashPrompt302 = readFileSync(join(FIXTURES, "claude-bash-prompt-2.1.302.txt"), "utf8");
+	const extra = Array.from({ length: 14 }, (_, i) => `echo step-${i + 1}`);
+
+	// Each variant swaps the fixture's one-line command for a 15-line one.
+	const variants = [
+		{
+			name: "older screen",
+			screen: (first: string) =>
+				bashPrompt.replace(
+					"   touch /private/tmp/wk-0802-JmBO/probe/cwd/canary2.txt",
+					[first, ...extra].map((line) => `   ${line}`).join("\n"),
+				),
+			first: "touch /private/tmp/wk-0802-JmBO/probe/cwd/canary2.txt",
+		},
+		{
+			name: "2.1.302 screen",
+			screen: (first: string) =>
+				bashPrompt302.replace("\n touch canary.txt\n", `\n${[first, ...extra].map((line) => ` ${line}`).join("\n")}\n`),
+			first: "touch canary.txt",
+		},
+	];
+
+	for (const { name, screen, first } of variants) {
+		test(`${name}: the tool name and every command line survive`, () => {
+			const parsed = parseBlockedPrompt({ text: screen(first) });
+
+			expect(parsed?.toolLabel).toBe("Bash command");
+			for (const line of [first, ...extra]) expect(parsed?.argumentText).toContain(line);
+		});
+
+		test(`${name}: changing only the first command line changes the fingerprint`, () => {
+			const original = parseBlockedPrompt({ text: screen(first) });
+			const swapped = parseBlockedPrompt({ text: screen("rm -rf /tmp/other") });
+
+			expect(original?.fingerprint).toBeDefined();
+			expect(swapped?.fingerprint).not.toBe(original?.fingerprint);
+		});
+	}
+});

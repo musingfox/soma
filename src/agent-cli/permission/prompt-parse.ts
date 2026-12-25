@@ -89,7 +89,12 @@ const TIP = /^Tip:/;
 /** `❯ 1. Yes` / `   3. No` — the cursor caret is optional. */
 const OPTION_LINE = /^\s*(?:[❯>]\s*)?(\d+)\.\s+(\S.*?)\s*$/;
 
-/** How far back to look for the prompt region when no rule precedes the marker. */
+/**
+ * How far back to take the prompt region when no rule precedes the marker at
+ * all. A rule that is found is used however far up it sits: a long command
+ * pushes the box top past any fixed window, and a header cut short shows and
+ * fingerprints only the tail of the command.
+ */
 const MAX_HEADER_LOOKBACK = 12;
 
 /**
@@ -153,9 +158,8 @@ export function parseBlockedPrompt(input: { text: string }): ParsedPrompt | null
 
 	// ── header: between the rule that opens the prompt box and the marker ──────
 	let start = markerIndex - 1;
-	const floor = Math.max(0, markerIndex - MAX_HEADER_LOOKBACK);
-	while (start >= floor && !RULE.test(lines[start] ?? "")) start -= 1;
-	const headerFrom = start >= floor ? start + 1 : floor;
+	while (start >= 0 && !RULE.test(lines[start] ?? "")) start -= 1;
+	const headerFrom = start >= 0 ? start + 1 : Math.max(0, markerIndex - MAX_HEADER_LOOKBACK);
 
 	const header = lines
 		.slice(headerFrom, markerIndex)

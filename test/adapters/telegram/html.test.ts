@@ -74,6 +74,25 @@ test("lists become • lines, numbers stay, nesting indents, and tasks show thei
 	expect(markdownToHtml("- a\n\n  more\n- b")).toBe("• a\n  more\n• b");
 });
 
+test("code in a list item keeps its own lines unindented after the first", () => {
+	expect(markdownToHtml("- step\n\n  ```py\n  if x:\n      y()\n  ```\n- next")).toBe(
+		'• step\n  <pre><code class="language-py">if x:\n    y()</code></pre>\n• next',
+	);
+	expect(markdownToHtml("1. step\n\n   ```\n   a\n   b\n   ```")).toBe("1. step\n   <pre>a\nb</pre>");
+});
+
+test("code in a nested list item keeps its own lines unindented after the first", () => {
+	expect(markdownToHtml("- a\n  - b\n\n    ```\n    x\n    y\n    ```\n  - c")).toBe(
+		"• a\n  • b\n    <pre>x\ny</pre>\n  • c",
+	);
+});
+
+test("a table in a list item keeps its columns aligned", () => {
+	expect(markdownToHtml("- t\n\n  | a | b |\n  |---|---|\n  | 1 | 2 |")).toBe(
+		["• t", "  <pre>a | b", "--+--", "1 | 2</pre>"].join("\n"),
+	);
+});
+
 test("a table becomes aligned lines in a pre block, with the header marked off", () => {
 	const table = "| name | qty |\n|:-----|----:|\n| apple | 3 |\n| **fig** | 12 |";
 	expect(markdownToHtml(table)).toBe(

@@ -112,13 +112,21 @@ function table({ header, rows }: Tokens.Table): string {
 	return `<pre>${[line(head), rule, ...body.map(line)].join("\n")}</pre>`;
 }
 
+/** Indents every line after the first, except lines inside a <pre>: its text is copied as it is. */
+function indentOutsidePre(html: string, indent: string): string {
+	return html
+		.split(/(<pre>[\s\S]*?<\/pre>)/)
+		.map((part, index) => (index % 2 === 1 ? part : part.replaceAll("\n", `\n${indent}`)))
+		.join("");
+}
+
 function list({ items, ordered, start }: Tokens.List, context: Context): string {
 	return items
 		.map((item, index) => {
 			const marker = item.task ? (item.checked ? "☑" : "☐") : ordered ? `${(start || 1) + index}.` : "•";
 			const indent = " ".repeat(ordered && !item.task ? marker.length + 1 : 2);
 			const body = blocks(item.tokens, context).join("\n");
-			return `${marker} ${body.replaceAll("\n", `\n${indent}`)}`;
+			return `${marker} ${indentOutsidePre(body, indent)}`;
 		})
 		.join("\n");
 }

@@ -27,7 +27,8 @@ function withoutFences(markdown: string): string[] {
 			if (closing.test(line)) closing = undefined;
 			continue;
 		}
-		const open = /^ {0,3}(`{3,}|~{3,})/.exec(line);
+		// A backtick fence's info string holds no backtick: ```a``` on one line is inline code.
+		const open = /^ {0,3}(`{3,}(?=[^`]*$)|~{3,})/.exec(line);
 		if (open?.[1] === undefined) {
 			kept.push(line);
 			continue;

@@ -5,7 +5,7 @@ const run = promisify(execFile);
 
 type NoteMatch = { file: string; matches: { line: number; text: string }[] };
 
-const VAULT_TIMEOUT_MS = 15_000;
+export const VAULT_TIMEOUT_MS = 15_000;
 
 /**
  * The CLI turns these two-character sequences in a value into a line break and a tab, and has no escape for them

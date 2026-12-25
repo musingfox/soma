@@ -105,6 +105,8 @@ export interface TelegramOptions extends TelegramConfig {
 	 * `RESEND_MAX_MS`; `RESEND_MS` by default.
 	 */
 	readonly resendMs?: number;
+	/** How long a call that brings no signal of its own may stay unanswered before it is aborted; `CALL_MS` by default. */
+	readonly callMs?: number;
 }
 
 /**
@@ -239,6 +241,8 @@ const RESEND_MAX_MS = 60_000;
 const OUTAGE_ALERT_MS = 10 * 60_000;
 // How long past its own seconds a long poll may stay unanswered; undici would wait 300 s for a stalled one.
 const POLL_GRACE_MS = 15_000;
+/** How long a call with no signal of its own may stay unanswered; undici would wait 300 s. */
+const CALL_MS = 30_000;
 
 // The fields only a service message has, which no one wrote, such as the opening message of a topic or a pin, in the
 // order of the Message object of the Bot API reference, https://core.telegram.org/bots/api#message, at Bot API 10.5
@@ -688,14 +692,18 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
 export async function runTelegram(options: TelegramOptions): Promise<void> {
 	const { human, chatId, signal } = options;
 	const onError = options.onError ?? ((error) => console.error("[soma] telegram:", error));
-	// A FormData body goes as multipart, which fetch labels itself, boundary included.
-	const call = async (method: string, body: object | FormData, callSignal = signal): Promise<unknown> => {
+	// A FormData body goes as multipart, which fetch labels itself, boundary included. A call that passes no signal of
+	// its own is aborted after `callMs`; one that does (getUpdates, the drafts) keeps its own bound, or none, and so does
+	// a FormData upload (a voice message), which has no bound but `signal`.
+	const call = async (method: string, body: object | FormData, callSignal?: AbortSignal): Promise<unknown> => {
 		const response = await fetch(`${options.apiBase}/bot${options.token}/${method}`, {
 			method: "POST",
 			...(body instanceof FormData
 				? { body }
 				: { headers: { "content-type": "application/json" }, body: JSON.stringify(body) }),
-			signal: callSignal,
+			signal:
+				callSignal ??
+				(body instanceof FormData ? signal : AbortSignal.any([signal, AbortSignal.timeout(options.callMs ?? CALL_MS)])),
 		});
 		let answer: unknown;
 		try {

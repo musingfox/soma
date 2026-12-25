@@ -1108,6 +1108,22 @@ test("an ok answer without a result has the shape of a response, and to getUpdat
 	});
 });
 
+test("a send that stalls is aborted and goes again, and the next message arrives after it in order", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	api.stalling.add("sendRichMessage");
+	const { onError } = start(human, apiBase, vi.fn(), { callMs: 100 });
+
+	human.emit({ type: "answer", requestId: "telegram:1", content: "one" });
+	human.emit({ type: "answer", requestId: "telegram:2", content: "two" });
+	await vi.waitFor(() => expect(api.aborted).toContain("sendRichMessage"));
+	api.stalling.delete("sendRichMessage");
+	await vi.waitFor(() => expect(api.sent.map((message) => message.text)).toEqual(["one", "two"]));
+	expect(onError).toHaveBeenCalledWith(
+		expect.objectContaining({ message: expect.stringContaining("sendRichMessage goes again until Telegram answers") }),
+	);
+});
+
 test("a stalled poll is given up after the poll seconds and the grace, and asked again with the same offset", async () => {
 	const human = new FakeHumanPort();
 	const { api, apiBase } = await bot();

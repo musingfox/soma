@@ -30,11 +30,35 @@ export function screenBlock(screen: string): string {
 }
 
 /**
+ * The closing fence a clipped text needs, or "" when it ends outside every code block. A fence opens and closes by the
+ * rules in voice.ts's `withoutFences`, except that a backtick fence's own line holds no other backtick (markdown reads
+ * "```npm test``` ok" as inline code). The closing fence has the opening one's indent, so a fence under a list item
+ * stays in the item.
+ */
+function closingFence(text: string): string {
+	let open: { indent: string; mark: string; length: number } | undefined;
+	for (const line of text.split(/\r?\n/)) {
+		if (open !== undefined) {
+			if (new RegExp(`^ {0,3}\\${open.mark}{${open.length},}\\s*$`).test(line)) open = undefined;
+			continue;
+		}
+		const found = /^( {0,3})(`{3,}|~{3,})(.*)$/.exec(line);
+		if (found?.[2] === undefined || (found[2].startsWith("`") && (found[3] ?? "").includes("`"))) continue;
+		open = { indent: found[1] ?? "", mark: found[2].charAt(0), length: found[2].length };
+	}
+	return open === undefined ? "" : `\n${open.indent}${open.mark.repeat(open.length)}`;
+}
+
+/**
  * The notice of a finished turn whose reply was read. It carries the worker's own reply, result line first, so the human
  * can answer it directly.
  */
 export function resultNotice(job: { card: string; agent: string }, reply: string): string {
-	return `agent ${job.agent}（卡片 ${job.card}）這一輪結束了：\n${clip(reply.trim())}`;
+	const text = reply.trim();
+	const clipped = clip(text);
+	// A cut inside a code block would leave it open, and what a caller appends (judgements) would fall inside it.
+	const fence = clipped === text ? "" : closingFence(clipped.slice(0, -1));
+	return `agent ${job.agent}（卡片 ${job.card}）這一輪結束了：\n${clipped}${fence}`;
 }
 
 /** The result notice's full material, the worker's whole reply, which a summary reads in place of the clipped notice. */

@@ -19,6 +19,26 @@ test("a past date-time or an unparsable value is rejected", () => {
 	expect(() => resolveAt("PT", now)).toThrow(/ISO 8601/);
 });
 
+test("a date that does not exist is rejected, a leap day is accepted", () => {
+	expect(() => resolveAt("2026-11-31", now)).toThrow(/2026-11-31 does not exist/);
+	expect(() => resolveAt("2027-02-30T09:00:00+08:00", now)).toThrow(/2027-02-30 does not exist/);
+	expect(() => resolveAt("2027-02-29T09:00:00Z", now)).toThrow(/does not exist/);
+	expect(() => resolveAt("2026-13-01T09:00:00Z", now)).toThrow(/does not exist/);
+	expect(() => resolveAt("2026-00-10T09:00:00Z", now)).toThrow(/does not exist/);
+	expect(resolveAt("2028-02-29T09:00:00+08:00", now)).toBe(Date.parse("2028-02-29T01:00:00Z"));
+	expect(resolveAt("2028-02-29", now)).toBe(Date.parse("2028-02-29"));
+});
+
+test("24:00:00 and a +0800 offset keep working", () => {
+	expect(resolveAt("2026-11-05T24:00:00Z", now)).toBe(Date.parse("2026-11-06T00:00:00Z"));
+	expect(resolveAt("2026-11-05T09:00:00+0800", now)).toBe(Date.parse("2026-11-05T01:00:00Z"));
+});
+
+test("a duration past the largest Date is rejected", () => {
+	expect(() => resolveAt("P999999999D", now)).toThrow(/too far/);
+	expect(resolveAt("P365D", now)).toBe(now + 365 * 86_400_000);
+});
+
 // Built with local fields, so each expectation holds in whatever zone the machine is in.
 const at = (y: number, m: number, d: number, h = 0, min = 0) => new Date(y, m - 1, d, h, min).getTime();
 

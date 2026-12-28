@@ -1,5 +1,19 @@
 const DURATION = /^P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?$/;
 
+const DATE_PREFIX = /^(\d{4})-(\d{2})-(\d{2})/;
+// The largest time a Date holds, in epoch ms.
+const MAX_TIME = 8.64e15;
+
+/** `Date.parse` rolls 2026-11-31 over to 12-01, so a date's day is checked against its month here. */
+function checkDate(at: string): void {
+	const match = DATE_PREFIX.exec(at);
+	if (match === null) return;
+	const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])];
+	const leap = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+	const days = [31, leap ? 29 : 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31][month - 1];
+	if (days === undefined || day < 1 || day > days) throw new RangeError(`${match[0]} does not exist`);
+}
+
 /**
  * When `at` falls, in epoch ms: an ISO 8601 date-time, or an ISO 8601 duration from `now` such as `PT2M`.
  * A model cannot turn "in two minutes" into a date-time without knowing the clock, so durations are accepted too.
@@ -8,8 +22,12 @@ export function resolveAt(at: string, now: number): number {
 	const duration = DURATION.exec(at);
 	if (duration !== null && at !== "P" && !at.endsWith("T")) {
 		const [days = 0, hours = 0, minutes = 0, seconds = 0] = duration.slice(1).map((part) => Number(part ?? 0));
-		return now + (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
+		const time = now + (((days * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
+		if (!(time <= MAX_TIME))
+			throw new RangeError(`at "${at}" is too far ahead: it passes the largest date a Date holds`);
+		return time;
 	}
+	checkDate(at);
 	const time = Date.parse(at);
 	if (Number.isNaN(time)) throw new RangeError(`at must be an ISO 8601 date-time or duration, got "${at}"`);
 	if (time <= now) throw new RangeError(`at is in the past: ${new Date(time).toISOString()}`);

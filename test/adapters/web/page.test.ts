@@ -632,3 +632,35 @@ test("a refused reopen takes a press again, and so does one whose socket closed 
 	press(0);
 	expect(socket().sent).toEqual([REOPEN]);
 });
+
+const submitInput = (words: string) => {
+	(document.getElementById("text") as HTMLTextAreaElement).value = words;
+	document
+		.getElementById("say")
+		?.dispatchEvent(new (document.defaultView as unknown as typeof globalThis).Event("submit", { cancelable: true }));
+};
+
+test("words over the input limit are not sent or kept to resend: a failure bubble says why and the text stays", () => {
+	socket().open();
+	const words = "a".repeat(100_001);
+	submitInput(words);
+	expect(socket().sent).toEqual([]);
+	expect((document.getElementById("text") as HTMLTextAreaElement).value).toBe(words);
+	expect(document.getElementById("bubble")?.className).toBe("bubble failure");
+	expect(document.getElementById("bubble")?.dataset.head).toBe("失敗");
+	vi.advanceTimersByTime(5000);
+	expect(bubbleWords()).toBe("沒有送出：超過 100,000 字元，請縮短後再送");
+	reconnect();
+	expect(socket().sent).toEqual([]);
+});
+
+test("words of exactly the input limit are sent, counted in code points, after the trim", () => {
+	socket().open();
+	const words = "a".repeat(100_000);
+	submitInput(` ${words} `);
+	expect(socket().sent).toEqual([{ type: "input", id: expect.stringMatching(/^[0-9a-f]{32}$/), text: words }]);
+	const emoji = "😀".repeat(100_000);
+	submitInput(emoji);
+	expect(socket().sent).toHaveLength(2);
+	expect((socket().sent[1] as { text: string }).text).toBe(emoji);
+});

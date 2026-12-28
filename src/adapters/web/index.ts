@@ -22,7 +22,7 @@ import {
 	type SomaEvent,
 } from "../../ports/human.ts";
 import { readableFailure } from "./failure.ts";
-import { PRESS_UNKNOWN } from "./page/choices.js";
+import { MAX_INPUT_CHARS, PRESS_UNKNOWN } from "./page/choices.js";
 
 /** Serve mode: soma is behind `tailscale serve`, which terminates HTTPS and says who the caller is. */
 export interface ServeConfig {
@@ -126,7 +126,7 @@ const FILES = new Map<string, StaticFile>([
 // The page names each message with 128 random bits in hex; a resend keeps the id, so the core admits it once.
 const MessageId = z.string().regex(/^[0-9a-f]{32}$/);
 const InputSchema = z
-	.object({ type: z.literal("input"), id: MessageId, text: z.string().min(1).max(100_000) })
+	.object({ type: z.literal("input"), id: MessageId, text: z.string().min(1).max(MAX_INPUT_CHARS) })
 	.strict();
 // A press on an option of a question soma asked; the core knows the question and its labels.
 const SaySchema = z

@@ -33,6 +33,9 @@ import { Stops } from "../stop/index.ts";
 /** Entry kind of a turn the bridge recorded as finished; it carries no model message. */
 export const JOB_DONE = "soma.dispatch.done";
 
+/** Changes stored as deltas before the next one is stored as a whole base, which drops the deltas before it. */
+const DISPATCH_CHECKPOINT_DELTAS = 64;
+
 /** Every job dispatched from this conversation and the ones it is home of; one per card. */
 export const Dispatches = defineDoc<{ jobs: Job[] }>({
 	kind: "soma.dispatch.jobs",
@@ -41,7 +44,7 @@ export const Dispatches = defineDoc<{ jobs: Job[] }>({
 	history: "latest",
 	fork: "initial",
 	initial: () => ({ jobs: [] }),
-	checkpointWhen: () => false,
+	checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= DISPATCH_CHECKPOINT_DELTAS,
 });
 
 const text = (value: unknown) => ({ output: [{ type: "text" as const, text: JSON.stringify(value) }] });

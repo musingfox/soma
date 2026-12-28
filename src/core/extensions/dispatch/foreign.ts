@@ -23,6 +23,9 @@ import { clip, screenBlock } from "../../domain/report.ts";
 import { aboutJob, noticeEntry, withDetail } from "../../notice.ts";
 import { askForForeign, closeForeign, Questions } from "../ask/index.ts";
 
+/** Changes stored as deltas before the next one is stored as a whole base, which drops the deltas before it. */
+const FOREIGN_CHECKPOINT_DELTAS = 64;
+
 /**
  * By foreign agent id, the prompt last told to the human (see `observeForeign`), and in `asked` the question its turn
  * end asked the human, while it is open: until the agent ends another turn, works, stops on a prompt or is gone.
@@ -34,7 +37,7 @@ export const ForeignPrompts = defineDoc<{ told: Told; asked?: Record<string, str
 	history: "latest",
 	fork: "initial",
 	initial: () => ({ told: {} }),
-	checkpointWhen: () => false,
+	checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= FOREIGN_CHECKPOINT_DELTAS,
 });
 
 type Blocked = Extract<AgentState, { state: "blocked" }>;

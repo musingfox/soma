@@ -147,6 +147,18 @@ test("parseJudgement takes the first JSON object naming an offered option with a
 	expect(parseJudgement("press Yes", OPTIONS)).toBeUndefined();
 });
 
+test("parseJudgement reads the first JSON object whatever follows it", () => {
+	const first = '{"option": "1", "reason": "可以。"}';
+	const expected = { option: "1", reason: "可以。" };
+	expect(parseJudgement(`${first}\n說明 {x}`, OPTIONS)).toEqual(expected);
+	expect(parseJudgement(`${first} {"option": "2", "reason": "先不要。"}`, OPTIONS)).toEqual(expected);
+	expect(parseJudgement('{"option": "1", "reason": "可以 } 的。"}', OPTIONS)).toEqual({
+		option: "1",
+		reason: "可以 } 的。",
+	});
+	expect(parseJudgement("說明 {x} 與 {y}", OPTIONS)).toBeUndefined();
+});
+
 test("judgementPrompt says an unreadable last reply and cuts a long screen at its start", () => {
 	const { system, user } = judgementPrompt({ ...INPUT, lastReply: undefined, screen: `${"x".repeat(5_000)}END` });
 	expect(system).toContain("Traditional Chinese");

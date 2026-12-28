@@ -83,4 +83,49 @@ describe("readBlockedScreen", () => {
 		expect(answerKeys(prompt, "9")).toBeUndefined();
 		expect(answerKeys(prompt, "2")).toEqual(["2"]);
 	});
+
+	describe("an answered prompt still in the scrollback above the live screen", () => {
+		const rule = "─".repeat(40);
+		const stale = ["Bash command", "", "  ls", "", "Do you want to proceed?", "❯ 1. Yes", "  2. No", ""].join("\n");
+		const staleScreen = `${rule}\n${stale}\n`;
+
+		test("does not turn an AskUserQuestion into a Yes/No permission", () => {
+			const screen = readBlockedScreen(staleScreen + fixture("claude-ask-user-question-2.1.302.txt"));
+			expect(screen.kind).toBe("question");
+			expect(screen.prompt?.options.map((option) => option.label)).toEqual(["A", "B"]);
+		});
+
+		test("does not replace the options of the folder trust dialog", () => {
+			const prompt = readBlockedScreen(staleScreen + fixture("claude-trust-dialog-2.1.302.txt")).prompt;
+			expect(prompt?.options.map((option) => option.label)).toEqual(["No, exit", "Yes, I trust this folder"]);
+		});
+
+		test("does not turn the custom API key dialog into a permission", () => {
+			const screen = readBlockedScreen(staleScreen + fixture("claude-custom-api-key-2.1.302.txt"));
+			expect(screen.kind).toBe("auth");
+		});
+
+		test("offers no buttons for an edit confirmation it cannot parse", () => {
+			const edit = [
+				rule,
+				" Edit file",
+				" src/a.ts",
+				"   1 -old",
+				"   1 +new",
+				" Do you want to make this edit to a.ts?",
+				" ❯ 1. Yes",
+				"   2. No",
+				"",
+			].join("\n");
+			const screen = readBlockedScreen(staleScreen + edit);
+			expect(screen.prompt).toBeUndefined();
+		});
+
+		test("still parses a live Bash permission prompt below it", () => {
+			const screen = readBlockedScreen(staleScreen + fixture("claude-bash-prompt-2.1.302.txt"));
+			expect(screen.kind).toBe("permission");
+			expect(screen.prompt?.toolLabel).toBe("Bash command");
+			expect(screen.prompt?.argumentText).toBe("touch canary.txt");
+		});
+	});
 });

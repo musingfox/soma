@@ -143,6 +143,14 @@ export function parseBlockedPrompt(input: { text: string }): ParsedPrompt | null
 			break;
 		}
 	}
+	// A marker followed by a rule and then more content belongs to a box that has
+	// since been closed: the live screen is drawn below it, so treat it as no marker.
+	if (markerIndex !== -1) {
+		const nextRule = lines.findIndex((line, i) => i > markerIndex && RULE.test(line));
+		if (nextRule !== -1 && lines.slice(nextRule + 1).some((line) => line.trim() !== "" && !RULE.test(line))) {
+			markerIndex = -1;
+		}
+	}
 	// Not claude's permission prompt. It may still be claude's *question* screen
 	// or omp's prompt, each of which shares nothing with this one but the
 	// terminal it is drawn on — so they get the same screen in turn rather than

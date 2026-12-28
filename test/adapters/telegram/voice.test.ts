@@ -81,6 +81,15 @@ describe("what is spoken", () => {
 		);
 	});
 
+	test("inline triple backticks at the start of a line are inline code, not a fence", () => {
+		const text = "```npm test``` 失敗了\n要你決定要不要重跑";
+		expect(speechText(text)).toBe("npm test 失敗了\n要你決定要不要重跑");
+		expect(speechText(`前言\n${text}`)).toBe("前言\nnpm test 失敗了\n要你決定要不要重跑");
+		expect(speechPrompt([text]).user).toContain("要你決定要不要重跑");
+		// A real fence, with a language name and several lines, is still skipped whole.
+		expect(speechText("before\n```ts\nconst a = 1;\nconst b = 2;\n```\nafter")).toBe("before\nafter");
+	});
+
 	test("nothing is left of a notice that is only a code block or only markup", () => {
 		expect(speechText(screenBlock("a screen"))).toBe("");
 		expect(speechText("   \n\n")).toBe("");

@@ -298,6 +298,17 @@ test("a write that landed says so even when its journal line did not", async () 
 	expect(notes["notes/fox.md"]).toBe("x");
 });
 
+test("a journal write that landed says so even when its path could not be read", async () => {
+	const vault = fakeVault({});
+	vault.journalPath = async () => {
+		throw new Error("Error: daily notes are off");
+	};
+	const result = await appendJournal(vault, "- buy cat food");
+	expect(result.isError).toBe(false);
+	expect(result.text).toContain("path could not be read");
+	expect(vault.writes).toEqual([`journal ${TODAY}`]);
+});
+
 test("empty content and an empty path are refused without a write", async () => {
 	const vault = fakeVault({ "notes/fox.md": "x" });
 	expect((await createNote(vault, deny, "notes/new.md", "  \n", "s")).isError).toBe(true);

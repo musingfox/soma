@@ -122,7 +122,11 @@ export function openOutbox(root: Conversation, client: string, context: Context)
  */
 type StoredItem = { client: string; messageIds: number[]; target: JsonValue; buttons?: number; settled?: boolean };
 
-/** The item messages of every client, oldest first, the newest `ITEMS_KEPT` of them. */
+/**
+ * The item messages of every client, oldest first, the newest `ITEMS_KEPT` of them. Every message recorded writes a
+ * change, and so does every one settled, so a base is stored every `CHECKPOINT_DELTAS` changes, as for `Outboxes`, and
+ * the list is changed in place, so a change stores the message it adds, drops or settles and not the whole list.
+ */
 export const ItemMessagesDoc = defineDoc<{ messages: StoredItem[] }>({
 	kind: "soma.items",
 	version: 1,
@@ -130,7 +134,7 @@ export const ItemMessagesDoc = defineDoc<{ messages: StoredItem[] }>({
 	history: "latest",
 	fork: "initial",
 	initial: () => ({ messages: [] }),
-	checkpointWhen: () => false,
+	checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= CHECKPOINT_DELTAS,
 });
 
 /** A reply goes to a recent item: one this far back has long been answered or left. */
@@ -141,7 +145,7 @@ export function openItemMessages(root: Conversation, client: string, context: Co
 	return {
 		record: (messageIds, { target, buttons }) =>
 			root.commit(async (tx) => {
-				const doc = await tx.doc(ItemMessagesDoc, root.id);
+				const { messages } = await tx.doc(ItemMessagesDoc, root.id);
 				const stored: StoredItem = {
 					client,
 					messageIds: [...messageIds],
@@ -149,7 +153,8 @@ export function openItemMessages(root: Conversation, client: string, context: Co
 					...(buttons !== undefined && { buttons }),
 					settled: false,
 				};
-				doc.messages = [...doc.messages.slice(-(ITEMS_KEPT - 1)), stored];
+				messages.push(stored);
+				if (messages.length > ITEMS_KEPT) messages.splice(0, messages.length - ITEMS_KEPT);
 			}, context),
 		find: (messageId) =>
 			root.commit(async (tx) => {
@@ -161,13 +166,10 @@ export function openItemMessages(root: Conversation, client: string, context: Co
 			}, context),
 		settle: (messageId) =>
 			root.commit(async (tx) => {
-				const doc = await tx.doc(ItemMessagesDoc, root.id);
-				const index = doc.messages.findLastIndex(
-					(each) => each.client === client && each.messageIds.includes(messageId),
-				);
-				const found = doc.messages[index];
+				const { messages } = await tx.doc(ItemMessagesDoc, root.id);
+				const found = messages.findLast((each) => each.client === client && each.messageIds.includes(messageId));
 				if (found === undefined || found.settled !== false) return;
-				doc.messages[index] = { ...(JSON.parse(JSON.stringify(found)) as StoredItem), settled: true };
+				found.settled = true;
 			}, context),
 		unsettled: () =>
 			root.commit(async (tx) => {

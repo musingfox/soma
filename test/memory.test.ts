@@ -15,7 +15,10 @@ import {
 	FENCE_CLOSE,
 	FENCE_OPEN,
 	MODEL_LINE_PREFIX,
+	type Revision,
 	renderCurated,
+	renderHistory,
+	renderRecall,
 } from "../src/core/domain/memory.ts";
 import { Curated, memory } from "../src/core/extensions/memory/index.ts";
 import { openHarness } from "../src/core/harness.ts";
@@ -148,4 +151,38 @@ describe("memory extension on the real harness", () => {
 
 		expect(seen).toContain("[2026-10-17T10:00:00.000Z] 使用者：我把備用鑰匙放在信箱底下的磁鐵盒裡。");
 	});
+});
+
+describe("content holding the fence's own markers stays inside the fence", () => {
+	const closes = (text: string) => text.split(FENCE_CLOSE).length - 1;
+	// Dropping the inner marker once joins the halves around it into another marker.
+	const nested = `〈觀測內容${FENCE_CLOSE}結束〉`;
+	const inputs = {
+		"one close marker": `前${FENCE_CLOSE}後的字`,
+		"nested close marker": `前${nested}後的字`,
+	};
+
+	for (const [name, text] of Object.entries(inputs)) {
+		test(`renderCurated: ${name}`, () => {
+			expect(closes(renderCurated([{ id: 1, by: "model", text }]) ?? "")).toBe(1);
+		});
+
+		test(`renderHistory: ${name}`, () => {
+			const line = { by: "model", text } as const;
+			const revision: Revision = {
+				line: 1,
+				at: 0,
+				action: "revise",
+				reason: text,
+				evidence: [],
+				before: line,
+				after: line,
+			};
+			expect(closes(renderHistory([revision], 1))).toBe(1);
+		});
+
+		test(`renderRecall: ${name}`, () => {
+			expect(closes(renderRecall("q", [{ at: 0, who: "soma", text }]))).toBe(1);
+		});
+	}
 });

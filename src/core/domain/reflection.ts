@@ -1,5 +1,5 @@
 import type { DispatchList } from "./dispatch.ts";
-import { EVIDENCE_ID, type Fact, FENCE_CLOSE, FENCE_OPEN } from "./memory.ts";
+import { EVIDENCE_ID, type Fact, FENCE_CLOSE, FENCE_OPEN, unfenced } from "./memory.ts";
 import { failureCause, SIGNAL } from "./signal.ts";
 
 /** A card the reflection opened for a code change, with the evidence it was opened on. */
@@ -142,7 +142,7 @@ export function reflectionPrompt(reflection: Reflection): string {
 	];
 	return (
 		`[reflection ${reflection.since} ~ ${reflection.until}] 每日反省：讀自己的結果訊號，改進自己的行為。\n` +
-		`${FENCE_OPEN}\n${observed.join("\n")}\n${FENCE_CLOSE}\n\n` +
+		`${FENCE_OPEN}\n${unfenced(observed.join("\n"))}\n${FENCE_CLOSE}\n\n` +
 		"回覆分三段，標題依序是「觀察」「證據 id」「改動」：觀察寫哪個行為該改；證據 id 列出上面引用的 id；改動寫你做了什麼。\n" +
 		"行為層（長期記憶、指引）的改動直接用 revise_memory、forget_memory 或 restore_memory 套用，證據帶上面的 id。\n" +
 		"要改程式碼時，用 open_card 在 soma 的 repo 開一張 obw 卡（正文寫明證據），它會接著為這張卡派工。" +

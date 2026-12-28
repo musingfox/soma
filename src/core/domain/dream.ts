@@ -1,5 +1,5 @@
 import { stripVTControlCharacters } from "node:util";
-import { type Fact, FENCE_CLOSE, FENCE_OPEN, type StoredLine } from "./memory.ts";
+import { type Fact, FENCE_CLOSE, FENCE_OPEN, type StoredLine, unfenced } from "./memory.ts";
 import { evidenceOf, isSignal } from "./reflection.ts";
 
 /**
@@ -88,16 +88,6 @@ export function redact(text: string): string {
 export function cut(text: string, n: number): string {
 	const flat = redact(text).replace(/\s+/g, " ").trim();
 	return flat.length > n ? `${flat.slice(0, n)}…(+${flat.length - n})` : flat;
-}
-
-/** `text` with no fence marker left, so it cannot end the fence early; one pass would let nested markers rebuild one. */
-function unfenced(text: string): string {
-	let last: string;
-	do {
-		last = text;
-		text = text.replaceAll(FENCE_OPEN, "").replaceAll(FENCE_CLOSE, "");
-	} while (text !== last);
-	return text;
 }
 
 const textOf = (content: unknown): string =>

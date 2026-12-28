@@ -1108,6 +1108,43 @@ test("an ok answer without a result has the shape of a response, and to getUpdat
 	});
 });
 
+test("a stalled poll is given up after the poll seconds and the grace, and asked again with the same offset", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	api.stalling.add("getUpdates");
+	const { onError } = start(human, apiBase, vi.fn(), { pollTimeoutSeconds: 1, pollGraceMs: 50, retryMs: 10 });
+	await vi.waitFor(() => expect(api.offsets.length).toBeGreaterThanOrEqual(1));
+
+	// The poll in flight is held; it brings the first message once released, and the next poll is held too.
+	api.deliver("before the stall", CHAT);
+	api.release();
+	await vi.waitFor(() => expect(human.inputs.map((input) => input.content)).toContain("before the stall"));
+	await vi.waitFor(() => expect(api.holding).toBe(1));
+	const stuck = api.offsets.length - 1;
+	expect(api.offsets[stuck]).toBeDefined();
+
+	api.stalling.delete("getUpdates");
+	api.deliver("after the stall", CHAT);
+	// The stalled poll is given up only after its 1 s and the grace, longer than waitFor's default second.
+	await vi.waitFor(() => expect(human.inputs.map((input) => input.content)).toContain("after the stall"), {
+		timeout: 3000,
+	});
+	expect(api.aborted).toContain("getUpdates");
+	expect(api.offsets[stuck + 1]).toBe(api.offsets[stuck]);
+	expect(onError).toHaveBeenCalledOnce();
+});
+
+test("stopping while a poll is stalled records no error", async () => {
+	const human = new FakeHumanPort();
+	const { api, apiBase } = await bot();
+	api.stalling.add("getUpdates");
+	const { stop, onError } = start(human, apiBase, vi.fn(), { pollTimeoutSeconds: 1, pollGraceMs: 50, retryMs: 10 });
+	await vi.waitFor(() => expect(api.holding).toBe(1));
+
+	await stop();
+	expect(onError).not.toHaveBeenCalled();
+});
+
 // 2026-11-19 08:59 in Taipei, when the outage of that day began.
 const OUTAGE_START = Date.UTC(2026, 10, 19, 0, 59);
 

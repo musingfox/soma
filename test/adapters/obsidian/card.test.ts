@@ -2,7 +2,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, wr
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { createCard } from "../../../src/adapters/obsidian/card.ts";
+import { createCard, readCard } from "../../../src/adapters/obsidian/card.ts";
 
 const dir = mkdtempSync(join(tmpdir(), "soma-card-"));
 const repo = join(dir, "repo");
@@ -26,6 +26,8 @@ beforeAll(() => {
 		bin,
 		`#!/bin/sh
 echo call >> "${state}/calls"
+if [ -f "${state}/hang" ]; then exec sleep 5; fi
+if [ -f "${state}/silent" ]; then exit 0; fi
 case "$2" in
   read)
     if [ -f "${state}/card" ]; then cat "${state}/card"; else printf 'Error: File not found.'; fi ;;
@@ -45,7 +47,7 @@ afterAll(() => {
 });
 
 const reset = () => {
-	for (const f of ["card", "calls", "content"]) rmSync(join(state, f), { force: true });
+	for (const f of ["card", "calls", "content", "hang", "silent"]) rmSync(join(state, f), { force: true });
 };
 const calls = () =>
 	existsSync(join(state, "calls")) ? readFileSync(join(state, "calls"), "utf8").split("\n").length - 1 : 0;
@@ -66,4 +68,18 @@ test.each([
 	reset();
 	await expect(createCard(repo, "fox", card)).rejects.toThrow("backslash followed by n or t");
 	expect(calls()).toBe(0);
+});
+
+test("a read the CLI never answers is refused at the timeout", async () => {
+	reset();
+	writeFileSync(join(state, "hang"), "");
+	const started = Date.now();
+	await expect(readCard(repo, "fox", 200)).rejects.toThrow();
+	expect(Date.now() - started).toBeLessThan(3000);
+});
+
+test("a read the CLI answers with nothing is refused as no answer", async () => {
+	reset();
+	writeFileSync(join(state, "silent"), "");
+	await expect(readCard(repo, "fox")).rejects.toThrow("obsidian read: no answer");
 });

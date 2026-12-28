@@ -2,6 +2,7 @@ import { execFile } from "node:child_process";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { writable } from "./vault.ts";
 
 const run = promisify(execFile);
 
@@ -37,6 +38,9 @@ export async function createCard(
 	card: string,
 	{ title, body }: { title: string; body: string },
 ): Promise<boolean> {
+	// Refused before any CLI call, with the error the vault tools give, so the model rewrites the text and retries.
+	writable(title);
+	writable(body);
 	const { obsidian, project, path } = await locate(repo, card);
 	if (!(await obsidian("read", `path=${path}`)).startsWith("Error:")) return false;
 	const created = checked(await obsidian("create", `path=${path}`, "template=task"));
@@ -50,7 +54,8 @@ export async function createCard(
 	// The template ignores create's content, so the body is written over the filled template.
 	const filled = checked(await obsidian("read", `path=${path}`)).replace(
 		/^## Description\n+/m,
-		`## Description\n\n${body.trim()}\n\n`,
+		// A function, so `$$`, `$&` and `$'` in the body are not read as replacement patterns.
+		() => `## Description\n\n${body.trim()}\n\n`,
 	);
 	checked(await obsidian("create", `path=${path}`, `content=${filled}`, "overwrite"));
 	return true;

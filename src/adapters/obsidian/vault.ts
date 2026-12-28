@@ -13,7 +13,7 @@ const VAULT_TIMEOUT_MS = 15_000;
  */
 const CLI_ESCAPES = /\\[nt]/;
 
-function writable(text: string): string {
+export function writable(text: string): string {
 	if (CLI_ESCAPES.test(text)) {
 		throw new Error(
 			"The obsidian CLI would turn a backslash followed by n or t into a line break or a tab. Write the text without those sequences, using real line breaks, or spell them out.",

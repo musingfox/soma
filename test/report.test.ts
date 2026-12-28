@@ -1,5 +1,6 @@
 import { marked } from "marked";
 import { expect, test } from "vitest";
+import { markdownToHtml } from "../src/adapters/telegram/html.ts";
 import { judgementLines, outcomeOf, resultNotice, screenBlock, withCardLines } from "../src/core/domain/report.ts";
 
 test.each([
@@ -70,4 +71,37 @@ test.each([
 
 	expect(tokens.map((token) => token.type)).toEqual(["paragraph", "code"]);
 	expect(tokens[1]).toMatchObject({ type: "code", text: screen });
+});
+
+const JOB = { card: "c", agent: "c" };
+const JUDGED = "判斷（question，answered）：只讀";
+// The part of the html outside every <pre> block.
+const outsidePre = (html: string) => html.replace(/<pre[\s\S]*?<\/pre>/g, "");
+
+test.each([
+	["backtick", "```ts", "```", "", ""],
+	["tilde", "~~~", "~~~", "", ""],
+	["a longer fence", "`````", "`````", "", ""],
+	["a fence under a numbered item", "```", "```", "   ", "1. 步驟\n"],
+	["a fence under a bullet", "~~~", "~~~", "  ", "- 步驟\n"],
+])("a reply clipped inside a code block gets its fence closed (%s)", (_name, open, close, indent, item) => {
+	const reply = `結果：完成\n${item}${indent}${open}\n${indent}${"x".repeat(700)}`;
+	const notice = resultNotice(JOB, reply);
+
+	expect(notice).toMatch(new RegExp(`…\\n${indent}${close}$`));
+	const html = markdownToHtml(`${notice}\n${JUDGED}`);
+	expect(html).toContain(JUDGED);
+	expect(outsidePre(html)).toContain(JUDGED);
+});
+
+test("a reply clipped after its fence closed, or not clipped, is unchanged", () => {
+	const closed = `結果：完成\n\`\`\`\nls\n\`\`\`\n${"x".repeat(700)}`;
+	expect(resultNotice(JOB, closed)).toBe(`agent c（卡片 c）這一輪結束了：\n${closed.slice(0, 600)}…`);
+	const short = "結果：完成\n```\nls";
+	expect(resultNotice(JOB, short)).toBe(`agent c（卡片 c）這一輪結束了：\n${short}`);
+});
+
+test("a line opening with inline code in triple backticks is not a fence, so none is added", () => {
+	const reply = `結果：完成\n\`\`\`npm test\`\`\` 通過\n${"x".repeat(700)}`;
+	expect(resultNotice(JOB, reply)).toBe(`agent c（卡片 c）這一輪結束了：\n${reply.trim().slice(0, 600)}…`);
 });

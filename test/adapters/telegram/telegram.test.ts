@@ -1688,8 +1688,11 @@ test("a question soma asks arrives with a button per option; a press is the huma
 			stopReason: "toolUse",
 		}),
 		fauxAssistantMessage("先停在這。"),
-		(request) => {
+		async (request) => {
 			heard = JSON.stringify(request.messages.at(-1));
+			// The answer ends the round, which aborts its draft call: a call not yet written never reaches the Bot API.
+			const pressed = press.callback_query.message.message_id;
+			await vi.waitFor(() => expect(api.drafts.map(({ draft_id }) => draft_id)).toContain(pressed));
 			return fauxAssistantMessage("好，十分鐘後再試。");
 		},
 		fauxAssistantMessage("不該有第三輪"),
@@ -2329,8 +2332,10 @@ test("with topics, a message typed in a job's topic that starts with /soma reach
 
 	const seenByModel: string[] = [];
 	faux.setResponses([
-		(request: { messages: { role: string; content: unknown }[] }) => {
+		async (request: { messages: { role: string; content: unknown }[] }) => {
 			seenByModel.push(JSON.stringify(request.messages.at(-1)?.content));
+			// The round's answer aborts its draft call: a call not yet written never reaches the Bot API.
+			await vi.waitFor(() => expect(api.drafts.length).toBeGreaterThan(0));
 			return fauxAssistantMessage([fauxToolCall("ask", { question: "要我看 diff 嗎？", options: ["要", "不用"] })], {
 				stopReason: "toolUse",
 			});

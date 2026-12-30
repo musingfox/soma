@@ -6,11 +6,14 @@ import type { Api, AuthContext, Model } from "@earendil-works/pi-ai";
 import { createModels, type MutableModels, type Provider } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";
 import {
+	AgentDoc,
 	type CompactionSettings,
+	type Conversation,
 	createRegistry,
 	type Extension,
 	Harness,
 	type HarnessOptions,
+	type ModelRef,
 	type Storage,
 } from "@earendil-works/pi-durable";
 // Published 1.3.0 still ships the node:sqlite driver here; pi c268154 moves it to
@@ -118,6 +121,24 @@ export function rootCompaction(
 			},
 		},
 	};
+}
+
+/**
+ * Moves `root` to `model` when its `pi.agent` names another, in one commit of pi-durable's `configure` that changes the
+ * model alone, and logs the move; when they are equal it commits nothing. pi-durable's `harness.root` applies its
+ * `agent` only to a root it makes, so without this a root kept the model it was made with after the config's changed,
+ * and the compaction entry, keyed by the config's model, matched nothing. Called before any input reaches the root.
+ */
+export async function followConfigModel(
+	harness: Pick<Harness, "snapshot">,
+	root: Pick<Conversation, "id" | "configure">,
+	model: ModelRef,
+	context: Context,
+): Promise<void> {
+	const stored = (await harness.snapshot(AgentDoc, root.id, context))?.model;
+	if (stored?.provider === model.provider && stored.modelId === model.modelId) return;
+	await root.configure({ model }, context);
+	console.error(`[soma] root model changed from ${stored?.modelId ?? "none"} to ${model.modelId}`);
 }
 
 /** `storage` is a path, or storage opened with `openStorage` that an extension also reads. */

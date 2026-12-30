@@ -9,6 +9,7 @@ import type { TelegramConfig } from "./adapters/telegram/index.ts";
 import { SERVE_HOST, type WebConfig } from "./adapters/web/index.ts";
 import { POLICIES, type PolicyTable, PRESETS } from "./core/domain/push.ts";
 import { MESSAGE_CLASSES } from "./ports/human.ts";
+import { TRIGGER_NAME } from "./ports/trigger.ts";
 
 /** The canonical form of a BCP 47 language tag, or undefined when it is not one. */
 function canonicalLanguage(tag: string): string | undefined {
@@ -105,6 +106,20 @@ const RexFileConfig = z
 	.partial()
 	.strict();
 
+// A name no trigger can have is refused at startup, not left for `soma trigger` to find unreachable.
+// Checked apart from the record: zod 4 reports a key its key schema refuses only as "Invalid key in record".
+const TriggersFileConfig = z
+	.record(
+		z.string(),
+		z.object({ instruction: z.string().refine((text) => text.trim() !== "", "Expected an instruction") }).strict(),
+	)
+	.superRefine((triggers, ctx) => {
+		for (const name of Object.keys(triggers)) {
+			if (TRIGGER_NAME.test(name)) continue;
+			ctx.addIssue({ code: "custom", path: [name], message: `Expected a name matching ${TRIGGER_NAME.source}` });
+		}
+	});
+
 const FileConfig = z
 	.object({
 		mcpConfig: z.string().min(1),
@@ -157,6 +172,7 @@ const FileConfig = z
 			.partial()
 			.strict(),
 		skillsDir: z.string().min(1),
+		triggers: TriggersFileConfig,
 	})
 	.partial()
 	.strict();
@@ -210,6 +226,8 @@ export interface Config {
 	readonly push: Readonly<Record<Interface, PolicyTable>>;
 	/** `push.summary.idleMinutes` in ms: how long the human types nowhere before what is held is summarized. */
 	readonly summaryIdleMs: number;
+	/** What `soma trigger <name>` has soma do, by name; file only. Unset, every `soma trigger` is refused. */
+	readonly triggers?: Readonly<Record<string, { readonly instruction: string }>>;
 }
 
 export interface VaultConfig {
@@ -391,6 +409,7 @@ export function resolveConfig(file: FileConfig | undefined, env: Env, home: stri
 		skillsDir: resolve(fromEnv("SOMA_SKILLS_DIR") ?? file?.skillsDir ?? join(home, ".config/soma/skills")),
 		push: resolvePush(file?.push, path),
 		summaryIdleMs: resolveSummaryIdle(file?.push, path) * 60_000,
+		...(file?.triggers !== undefined && { triggers: file.triggers }),
 	};
 }
 

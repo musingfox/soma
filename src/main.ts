@@ -60,6 +60,7 @@ import { SUMMARY_TOKENS } from "./core/hold.ts";
 import { openHumanPort } from "./core/human-port.ts";
 import { openItemMessages, openJobTopics, openOutbox } from "./core/outbox.ts";
 import { startCore } from "./core/startup.ts";
+import { triggerer } from "./core/trigger.ts";
 import { dreamWiring } from "./dream.ts";
 import { installErrorPrinting } from "./error-printing.ts";
 import { installTimestamps, runningFrom, startedLine } from "./log-lines.ts";
@@ -245,13 +246,15 @@ const unlistenForeign = foreignBridge(root, agents, context, {
 }).listen((error) => console.error("[soma] foreign bridge:", error));
 // Served after the reconcile, so a defer is checked against a dispatch list caught up with the hangar, and a dispatch
 // finds an agent the hangar runs already recorded. A socket that cannot be served leaves soma running without
-// `soma defer`, `soma dispatch` and `soma notify`, as the web page does.
+// `soma defer`, `soma dispatch`, `soma notify` and `soma trigger`, as the web page does.
 const dispatchFromHost = hostDispatcher(agents, readCard, repoUnder(config.reposDir));
+const trigger = triggerer(config.triggers);
 const deferServer = await serveDefer({
 	path: config.deferSocket,
 	defer: (request) => defers.defer(root, request, context),
 	dispatch: (request) => dispatchFromHost(root, request, context),
 	notify: ({ content, noticeKind, class: messageClass }) => human.notify(content, noticeKind, messageClass),
+	trigger: (request) => trigger(root, request, context),
 }).catch((error: unknown) => {
 	console.error("[soma] soma defer not served:", error);
 	return undefined;

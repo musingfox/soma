@@ -6,11 +6,12 @@ import type { DeferReply, DeferRequest } from "../../ports/defer.ts";
 import { type DispatchReply, type DispatchRequest, refusedForAgent } from "../../ports/dispatch.ts";
 import { MESSAGE_CLASSES } from "../../ports/human.ts";
 import type { NotifyReply, NotifyRequest } from "../../ports/notify.ts";
+import { TRIGGER_NAME, type TriggerReply, type TriggerRequest, triggerRefusedForAgent } from "../../ports/trigger.ts";
 
 // One request per connection: a JSON line from the CLI, a JSON line back, then the server ends the connection. A
-// request with `kind: "dispatch"` is `soma dispatch`'s, one with `kind: "notify"` is `soma notify`'s; any other is `soma defer`'s, whose CLI, in the shell of an agent
-// an older release started, sends no kind. A dispatch request carries the caller's SOMA_AGENT when it had one, and the
-// CLI of an older release sends none. A defer names the agent soma dispatched, or, from a Claude Code session soma did
+// request with `kind: "dispatch"` is `soma dispatch`'s, one with `kind: "notify"` is `soma notify`'s, one with `kind: "trigger"` is `soma trigger`'s; any other is `soma defer`'s, whose CLI, in the shell of an agent
+// an older release started, sends no kind. A dispatch or trigger request carries the caller's SOMA_AGENT when it had
+// one, and the CLI of an older release sends none. A defer names the agent soma dispatched, or, from a Claude Code session soma did
 // not dispatch, the session and its directory: a request with either of those two keys is read as that one's.
 const RequestSchema = z.object({ agent: z.string().min(1), at: z.string(), instruction: z.string() }).strict();
 const HandoffSchema = z
@@ -39,6 +40,20 @@ const NotifyRequestSchema = z
 		content: z.string().refine((content) => content.trim() !== "", "empty"),
 	})
 	.strict();
+const TriggerRequestSchema = z
+	.object({
+		kind: z.literal("trigger"),
+		name: z.string().regex(TRIGGER_NAME),
+		// Any 8-4-4-4-12 hex id, as the handoff's session: the CLI makes it with randomUUID.
+		id: z.guid(),
+		payload: z.string(),
+		agent: z.string().optional(),
+	})
+	.strict();
+const TriggerReplySchema = z.union([
+	z.object({ accepted: z.literal(true), id: z.string() }),
+	z.object({ accepted: z.literal(false), reason: z.string() }),
+]);
 const NotifyReplySchema = z.union([
 	z.object({ accepted: z.literal(true) }),
 	z.object({ accepted: z.literal(false), reason: z.string() }),
@@ -103,7 +118,7 @@ function listen(server: Server, path: string): Promise<void> {
 }
 
 /**
- * Serves `soma defer`, and `soma dispatch` and `soma notify` when given `dispatch` and `notify`, on the unix socket `path`, mode 0600, so only the user
+ * Serves `soma defer`, and `soma dispatch`, `soma notify` and `soma trigger` when given `dispatch`, `notify` and `trigger`, on the unix socket `path`, mode 0600, so only the user
  * soma runs as can connect. A socket file nobody answers on, as a killed soma leaves, is replaced; one another process
  * serves, or any file not a socket, is not.
  */
@@ -113,11 +128,16 @@ export async function serveDefer(options: {
 	readonly dispatch?: (request: DispatchRequest) => Promise<DispatchReply>;
 	/** Pushes a notice for `soma notify`; resolves once it is written. A server without it refuses `soma notify`. */
 	readonly notify?: (request: NotifyRequest) => Promise<void>;
+	/**
+	 * Admits a `soma trigger` request's root input, or says why not; never given the caller's agent, which is refused
+	 * here. A server without it refuses `soma trigger`.
+	 */
+	readonly trigger?: (request: TriggerRequest) => Promise<TriggerReply>;
 	readonly onError?: (error: Error) => void;
 	/** How long a connection may sit idle, before its request or after its reply, before it is dropped. */
 	readonly readTimeoutMs?: number;
 }): Promise<DeferServer> {
-	const { path, defer, dispatch, notify } = options;
+	const { path, defer, dispatch, notify, trigger } = options;
 	const onError = options.onError ?? ((error: Error) => console.error(`[soma] defer socket: ${error.message}`));
 	const readTimeoutMs = options.readTimeoutMs ?? READ_TIMEOUT_MS;
 	// Connections whose request is not read yet, which close drops; one being answered ends with its reply.
@@ -126,7 +146,7 @@ export async function serveDefer(options: {
 		let buffered = "";
 		// The timeout is off only while the core records the request; a client that never closes after the reply is
 		// dropped as one that never sends is.
-		const reply = (value: DeferReply | DispatchReply | NotifyReply) => {
+		const reply = (value: DeferReply | DispatchReply | NotifyReply | TriggerReply) => {
 			socket.setTimeout(readTimeoutMs);
 			socket.end(`${JSON.stringify(value)}\n`);
 		};
@@ -190,6 +210,21 @@ export async function serveDefer(options: {
 				);
 				return;
 			}
+			if ((json as { kind?: unknown } | null)?.kind === "trigger") {
+				const request = TriggerRequestSchema.safeParse(json);
+				if (!request.success) {
+					return reply({ accepted: false, reason: `the request is malformed at ${fields(request.error)}` });
+				}
+				if (trigger === undefined) return reply({ accepted: false, reason: "this soma does not serve soma trigger" });
+				const agent = request.data.agent?.trim();
+				if (agent) return reply({ accepted: false, reason: triggerRefusedForAgent(agent) });
+				const { name, id, payload } = request.data;
+				trigger({ name, id, payload }).then(reply, (error: Error) => {
+					onError(error);
+					reply({ accepted: false, reason: `soma failed to admit it: ${error.message}` });
+				});
+				return;
+			}
 			const request = (handingOff(json) ? HandoffSchema : RequestSchema).safeParse(json);
 			if (!request.success) {
 				return reply({ accepted: false, reason: `the request is malformed at ${fields(request.error)}` });
@@ -225,8 +260,8 @@ export async function serveDefer(options: {
 }
 
 /**
- * What `requestDefer`, `requestDispatch` and `requestNotify` reject with when they could not connect: the request never
- * went out, so nothing was deferred, dispatched or pushed.
+ * What `requestDefer`, `requestDispatch`, `requestNotify` and `requestTrigger` reject with when they could not connect:
+ * the request never went out, so nothing was deferred, dispatched, pushed or triggered.
  */
 export class DeferUnreachable extends Error {}
 
@@ -252,6 +287,15 @@ export function requestDispatch(path: string, request: DispatchRequest, timeoutM
  */
 export function requestNotify(path: string, request: NotifyRequest, timeoutMs = 10_000): Promise<NotifyReply> {
 	return send(path, { kind: "notify", ...request }, NotifyReplySchema, "soma notify", timeoutMs);
+}
+
+/**
+ * Sends one `soma trigger` request to the soma serving `path`, as `requestDefer` sends a defer. A rejection that is not
+ * a DeferUnreachable came after the request went out, so the input may already have been admitted; the same request
+ * sent again is admitted once.
+ */
+export function requestTrigger(path: string, request: TriggerRequest, timeoutMs = 10_000): Promise<TriggerReply> {
+	return send(path, { kind: "trigger", ...request }, TriggerReplySchema, "soma trigger", timeoutMs);
 }
 
 function send<T>(path: string, request: object, schema: z.ZodType<T>, command: string, timeoutMs: number): Promise<T> {

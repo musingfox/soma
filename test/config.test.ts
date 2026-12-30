@@ -513,6 +513,36 @@ describe("dream", () => {
 	});
 });
 
+describe("triggers", () => {
+	test("absent, there are none; present, each name's instruction is kept as written", () => {
+		expect(resolveConfig(undefined, {}, HOME).triggers).toBeUndefined();
+		expect(resolveConfig({}, {}, HOME).triggers).toBeUndefined();
+		const path = write(
+			JSON.stringify({
+				triggers: { "ci-failed": { instruction: "Summarise it." }, ["a".repeat(40)]: { instruction: "x" } },
+			}),
+		);
+		expect(loadConfig(path, {}, HOME).triggers).toEqual({
+			"ci-failed": { instruction: "Summarise it." },
+			["a".repeat(40)]: { instruction: "x" },
+		});
+	});
+	test.each([
+		[{ CI: { instruction: "x" } }, "triggers.CI: Expected a name matching ^[a-z0-9][a-z0-9-]{0,39}$"],
+		[{ "-ci": { instruction: "x" } }, "triggers.-ci: Expected a name matching"],
+		[{ ["a".repeat(41)]: { instruction: "x" } }, `triggers.${"a".repeat(41)}: Expected a name matching`],
+		[{ ci: { instruction: " " } }, "triggers.ci.instruction: Expected an instruction"],
+		[{ ci: {} }, "triggers.ci.instruction:"],
+		[{ ci: { instruction: "x", model: "y" } }, 'triggers.ci.model: Unrecognized key: "model"'],
+		[{ ci: "x" }, "triggers.ci: Invalid input: expected object"],
+		[[], "triggers: Invalid input: expected record"],
+	])("triggers of %j throw with the path and the field", (triggers, message) => {
+		const path = write(JSON.stringify({ triggers }));
+		expect(() => loadConfig(path, {}, HOME)).toThrow(ConfigError);
+		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: ${message}`);
+	});
+});
+
 describe("the agent-side adapter", () => {
 	test("unset, it is acp, alone or with a hangar session named", () => {
 		const config = resolveConfig(undefined, {}, HOME);

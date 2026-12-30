@@ -15,6 +15,7 @@ import { openHarness, openStorage } from "../src/core/harness.ts";
 import { openHumanPort } from "../src/core/human-port.ts";
 import { NOTICE } from "../src/core/notice.ts";
 import type { SomaEvent } from "../src/ports/human.ts";
+import { CHECK_MODEL, openCore, slots } from "./checkin-core.ts";
 
 const context = BACKGROUND_CONTEXT;
 const cleanup: (() => Promise<unknown>)[] = [];
@@ -465,6 +466,53 @@ test("a result the tool marks isError is told as the tool's error", async () => 
 	expect((await soma.notices()).at(-1)?.data).toMatchObject({
 		content: "`files_append` 執行了一次，但出錯：\n```\nquota exceeded\n```",
 	});
+});
+
+test("a tool under both approve and checkin.tools does not run in a check: its approval reaches the human on the root, and runs on a press", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "soma-approval-checkin-"));
+	cleanup.push(() => rm(directory, { recursive: true, force: true }));
+	const fake = fakeClient();
+	// The real check-in, offered the gated tool: its model calls each tool it is offered once, with no arguments.
+	const soma = await openCore({
+		db: join(directory, "soma.sqlite"),
+		servers: async (storage) => [
+			await mcpExtension("files", fake.client, { approve: APPROVE, storage, interfaces: INTERFACES }),
+		],
+		checkin: { tools: ["files_append"], nextTime: slots({ "08:00": Date.now() + 500 }) },
+		tools: mcpTools([{ name: "files", client: fake.client }]),
+	});
+	cleanup.push(() => soma.close());
+
+	await vi.waitFor(async () => expect(await soma.checks()).toHaveLength(1), { timeout: 10_000 });
+
+	expect(fake.calls).toEqual([]);
+	// The check's model read that the call waits and has not run.
+	const toolResults = soma.requests
+		.filter((request) => request.model === CHECK_MODEL)
+		.flatMap((request) => request.context.messages.filter((message) => message.role === "toolResult"));
+	expect(JSON.stringify(toolResults.at(-1))).toContain('\\"ran\\":false');
+	// The approval is the root's, as any is: stored there, told there, and among the items a client is offered.
+	const { questions } = (await soma.harness.snapshot(Questions, soma.root.id, context)) ?? { questions: {} };
+	const [question, ...more] = Object.keys(questions);
+	expect(more).toEqual([]);
+	expect(questions[question ?? ""]).toMatchObject({ approval: { name: "files_append", args: {} } });
+	expect(soma.events).toContainEqual(
+		expect.objectContaining({
+			type: "notice",
+			kind: "question",
+			class: "action",
+			content: approvalText("files_append", {}),
+			choices: expect.objectContaining({ question, approval: "files_append" }),
+		}),
+	);
+	expect(soma.events.findLast((event) => event.type === "items")).toMatchObject({ open: { questions: [question] } });
+
+	expect(await soma.human.say(question ?? "", "1", web("web:press"))).toEqual({ said: true, label: "允許" });
+
+	await vi.waitFor(() => expect(fake.calls).toEqual([{ tool: "append", args: {} }]));
+	await vi.waitFor(() =>
+		expect(soma.events).toContainEqual(expect.objectContaining({ type: "answer", requestId: "web:press" })),
+	);
 });
 
 test("an unlisted tool runs in the model's turn as before, with no item", async () => {

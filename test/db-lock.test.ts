@@ -6,8 +6,8 @@ import { expect, test, vi } from "vitest";
 import { acquireDbLock, DB_LOCK_TAKE_MS, DbLockedError } from "../src/core/harness.ts";
 
 // Every read of the lock in this process says free, as one made before another start took it does.
-vi.mock("@earendil-works/chord/workers/child", async (importOriginal) => ({
-	...(await importOriginal<typeof import("@earendil-works/chord/workers/child")>()),
+vi.mock("@earendil-works/chord/workers", async (importOriginal) => ({
+	...(await importOriginal<typeof import("@earendil-works/chord/workers")>()),
 	processLockState: async () => "free",
 }));
 

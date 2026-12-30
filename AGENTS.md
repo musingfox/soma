@@ -5,7 +5,7 @@
 
 ## prod runs from a release
 
-- The launchd agent `dev.musingfox.soma` runs `~/.local/share/soma/releases/current`, not this checkout: an edit reaches prod only through `scripts/release.sh` and a restart. Read that script's header before proposing a release or a rollback; a rollback past cde5668 also needs a db backup put back (ARCHITECTURE.md, "Release").
+- The launchd agent `dev.musingfox.soma` runs `~/.local/share/soma/releases/current`, not this checkout: an edit reaches prod only through `scripts/release.sh` and a restart. Read that script's header before proposing a release or a rollback; a rollback past cde5668 also needs a db backup put back, and one past ed79b41 does too unless the db holds no unfinished tool call (ARCHITECTURE.md, "Release").
 - Do not run `release.sh`, restart or unload prod, or open its db `~/.local/share/soma/soma.sqlite` without asking. Its log is `~/Library/Logs/soma.log`.
 - Installing or reloading the LaunchAgent (`launchctl bootstrap`) is an ask rule in `.claude/settings.json`: run it yourself once the prompt is approved.
 

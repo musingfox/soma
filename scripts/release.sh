@@ -3,8 +3,9 @@
 # Refuses, before and again just before moving `current`, when the commit `current` points at is not an ancestor of
 # (or the same as) the one being released, or cannot be resolved to a commit, because another session may have
 # released something newer. --rollback allows it, and releasing an already unpacked commit then only moves `current`,
-# except across a db schema migration: a rollback past cde5668 (schema 3) needs the db backup taken before the first
-# start on it. A first install, with no `current`, is not checked.
+# except across a db change an older release cannot run: a rollback past cde5668 (schema 3) needs the db backup taken
+# before the first start on it, and one past ed79b41 (schema 3 still, pi.tool tasks version 5) needs it too unless the
+# db holds no unfinished pi.tool task (ARCHITECTURE.md, "Release"). A first install, with no `current`, is not checked.
 #   scripts/release.sh [--rollback] [ref=HEAD]
 set -eu
 

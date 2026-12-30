@@ -170,15 +170,18 @@ export type ReopenedOutcome =
 
 /**
  * requestId prefixes of rounds the core starts itself whose failure no client owns, so every client pushes it:
- * schedule, and the foreign bridge's wake, which it no longer starts (2026-12-13) but a db from before may still hold.
- * The event bridge's wake for a blocked job (`agent:`) is not among them: the task that looks at the
+ * schedule, `soma trigger`, and the foreign bridge's wake, which it no longer starts (2026-12-13) but a db from before
+ * may still hold. The event bridge's wake for a blocked job (`agent:`) is not among them: the task that looks at the
  * prompt once that round is over tells its failure, in the question it hands the prompt over with when the job still
  * waits on it, so the human gets one message.
  */
-export const PUSHED_FAILURES = ["schedule:", "foreign:"] as const;
+export const PUSHED_FAILURES = ["schedule:", "trigger:", "foreign:"] as const;
 
-/** requestId prefixes of rounds the core starts itself whose answer no client asked for, so it is pushed. */
-export const PUSHED_ANSWERS = ["schedule:"] as const;
+/**
+ * requestId prefixes of rounds the core starts itself whose answer no client asked for, so it is pushed: schedule, and
+ * `soma trigger`, whose caller is a program, not an interface.
+ */
+export const PUSHED_ANSWERS = ["schedule:", "trigger:"] as const;
 
 /**
  * On a push the core starts itself: its class, and by entry kind what each client does with it, which the core decides

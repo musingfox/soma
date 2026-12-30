@@ -3,7 +3,8 @@
 # `soma defer ...` is what a dispatched agent runs; SOMA_NODE, which soma sets for its agents, is the node soma runs
 # on, since the node on the agent's PATH may be one its project pins. `soma dispatch ...` is what the human, or a
 # program of theirs such as the agent-tree dashboard, runs to have soma start a job. `soma notify ...` is what any
-# program, such as a watcher script, runs to have soma push a notice to the human.
+# program, such as a watcher script, runs to have soma push a notice to the human. `soma trigger ...` is what any
+# program of the user's, such as cron, a git hook or a CI step, runs to have soma's model handle a named trigger.
 root=$(cd "$(dirname "$0")/.." && pwd)
 if [ "${1-}" = defer ]; then
 	shift
@@ -16,5 +17,9 @@ fi
 if [ "${1-}" = notify ]; then
 	shift
 	exec "${SOMA_NODE:-node}" "$root/src/notify-cli.ts" "$@"
+fi
+if [ "${1-}" = trigger ]; then
+	shift
+	exec "${SOMA_NODE:-node}" "$root/src/trigger-cli.ts" "$@"
 fi
 cd "$root" && exec node "$root/src/main.ts"

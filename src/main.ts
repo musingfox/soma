@@ -23,6 +23,7 @@ import {
 import { SERVE_HOST, startWeb, ABILITIES as WEB_ABILITIES, ENTRY_KIND as WEB_KIND } from "./adapters/web/index.ts";
 import { liveSession } from "./agent-cli/process-session.ts";
 import { dispatchOver, openAgentPort } from "./agent-side.ts";
+import { checkinWiring } from "./checkin.ts";
 import { anthropicAuthContext, type Config, ConfigError, configPath, loadConfig } from "./config.ts";
 import { directModel } from "./core/direct-model.ts";
 import { askExtension } from "./core/extensions/ask/index.ts";
@@ -132,8 +133,13 @@ const mcpClients = (
 		),
 	)
 ).flat();
+const mcpExtensions = await Promise.all(mcpClients.map(({ name, client }) => mcpExtension(name, client)));
 const storage = await openStorage(config.db);
 const dreams = dreamWiring(config, storage);
+const checkins = checkinWiring(
+	config,
+	mcpExtensions.flatMap((extension) => (extension.tools ?? []).map((tool) => tool.name)),
+);
 // The entry kinds of the interfaces serving the human now: a round no interface started is told what each can show.
 // Telegram is on from the start when configured, so a round the resumed tasks or the reconcile start before it polls
 // is told of it. With nothing on, the section still shows its fixed line, so it never goes away and comes back,
@@ -153,6 +159,7 @@ const extensions = [
 	defers.extension,
 	...(config.reflection ? [reflections.extension] : []),
 	...dreams.extensions,
+	...checkins.extensions,
 	inspectExtension(storage),
 	web({ exaApiKey: config.exaApiKey }),
 	...vaultExtensions(config.vault),
@@ -214,6 +221,7 @@ const human = await startCore(
 	[
 		...(config.reflection ? [() => reflections.startReflection(root, REFLECTION_PERIOD_MS, context)] : []),
 		() => dreams.start(root, context),
+		() => checkins.start(root, context),
 	],
 );
 // Next to the db, as the other sidecars are: the dispatch list for programs on this machine, rewritten now from the

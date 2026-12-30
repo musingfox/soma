@@ -4,6 +4,7 @@
 			"Bash(*scripts/release.sh*)",
 			"Bash(launchctl kickstart *)",
 			"Bash(launchctl bootout *)",
+			"Bash(launchctl bootstrap *)",
 			"Read(~/.local/share/soma/soma.sqlite*)",
 			"Bash(*.local/share/soma/soma.sqlite*)"
 		]

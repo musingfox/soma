@@ -1,7 +1,7 @@
 import { mkdirSync, realpathSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { BACKGROUND_CONTEXT, type Context, withAbortSignal } from "@earendil-works/chord/context";
-import { processLock, processLockState } from "@earendil-works/chord/workers/child";
+import { processLock, processLockState } from "@earendil-works/chord/workers";
 import type { Api, AuthContext, Model } from "@earendil-works/pi-ai";
 import { createModels, type MutableModels, type Provider } from "@earendil-works/pi-ai/models";
 import { anthropicProvider } from "@earendil-works/pi-ai/providers/anthropic";

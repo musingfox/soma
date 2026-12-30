@@ -51,6 +51,7 @@ import {
 	acquireDbLock,
 	anthropicModels,
 	DbLockedError,
+	followConfigModel,
 	openHarness,
 	openStorage,
 	rootCompaction,
@@ -178,9 +179,10 @@ const harness: Harness = await openHarness(storage, extensions, context, {
 	models,
 	...(compaction !== undefined && { settings: { compaction } }),
 });
-const root = await harness.root(context, {
-	agent: { model: { provider: "anthropic", modelId: config.model } },
-});
+const rootModelRef = { provider: "anthropic", modelId: config.model };
+const root = await harness.root(context, { agent: { model: rootModelRef } });
+// A root made before the config's `model` changed still names the old one; moved before any input reaches it.
+await followConfigModel(harness, root, rootModelRef, context);
 // Opened before the tasks resume and before the reconcile, either of which may tell the human of an agent gone while
 // soma was down: the HumanPort passes on only the notices appended after it began to watch. Telegram polls after the
 // reconcile, so no message queued while soma was down dispatches a job the reconcile's listing has not seen.

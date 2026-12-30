@@ -3,7 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { defineExtension, defineTool, type Extension, type JsonObject, type Storage } from "@earendil-works/pi-durable";
 import { type CallToolResult, McpClient, StdioTransport, toLlmContent } from "@earendil-works/pi-mcp";
 import { z } from "zod";
-import { APPROVAL_OPTIONS, approvalText, type McpTools, type ToolOutcome } from "../../approval.ts";
+import { APPROVAL_CHARS, APPROVAL_OPTIONS, approvalText, type McpTools, type ToolOutcome } from "../../approval.ts";
 import { homeOf } from "../../home.ts";
 import { noticeEntry } from "../../notice.ts";
 import { Questions } from "../ask/index.ts";
@@ -109,15 +109,26 @@ export async function mcpExtension(server: string, client: ToolClient, approval?
 		const { storage, interfaces } = approval;
 		return defineTool({
 			name,
-			description: `${description}\n\n${WAITS}`,
+			description:
+				`${description}\n\n${WAITS} Arguments longer than ${APPROVAL_CHARS} characters as JSON cannot be shown to ` +
+				"the human whole, so such a call is refused and nothing runs.",
 			parameters,
 			// Only stores the call: a rerun finds the approval its first run stored by call id instead of storing another.
 			replay: "safe",
 			execute: async (args, api, context) => {
+				const stored = JSON.parse(JSON.stringify(args ?? {})) as JsonObject;
+				// Arguments too long to show whole are refused before anything is stored: no field goes unseen.
+				const content = approvalText(name, stored);
+				if (content === undefined) {
+					const note =
+						`The arguments are too long to be shown to the human for approval (more than ${APPROVAL_CHARS} ` +
+						"characters as JSON), so no approval was asked and nothing ran. Call it again with shorter arguments, or " +
+						"tell the human it cannot be done this way.";
+					return { output: [{ type: "text", text: JSON.stringify({ ran: false, note }) }], isError: true };
+				}
 				const question = createHash("sha256").update(`approval\n${api.callId}`).digest("hex").slice(0, 16);
 				const kinds = await inputKinds(storage, api, api.conversationId, context);
 				const replyTo = interfaces.filter((kind) => kinds.includes(kind));
-				const stored = JSON.parse(JSON.stringify(args ?? {})) as JsonObject;
 				await api.commit(async (tx) => {
 					const home = await homeOf(tx, api.conversationId);
 					const doc = await tx.doc(Questions, home);
@@ -127,7 +138,6 @@ export async function mcpExtension(server: string, client: ToolClient, approval?
 						approval: { server, tool: tool.name, name, args: stored },
 					};
 					const choices = { question, options: APPROVAL_OPTIONS, approval: name };
-					const content = approvalText(name, stored);
 					await tx.appendEntry(home, noticeEntry("question", "action", content, choices, undefined, replyTo));
 				}, context);
 				const note = `${WAITS} It went to the human as its own message, the item ${question}.`;

@@ -33,21 +33,55 @@ export const APPROVAL_OPTIONS: Choice[] = [
 	{ id: DENY, label: "拒絕" },
 ];
 
-/** The most characters of the arguments an approval shows, and of a result the human is told; past it, it says so. */
+/**
+ * The most characters (code points) of the arguments an approval shows. A call whose shown arguments are longer is
+ * refused before anything is stored: the human never allows a field they cannot see. A result the human is told is
+ * cut past it, saying so; the model gets it whole.
+ */
 export const APPROVAL_CHARS = 3000;
 
-/** `text` up to `APPROVAL_CHARS` code points, and past them, the cut said in words. */
-export function cut(text: string): string {
-	const chars = [...text];
-	if (chars.length <= APPROVAL_CHARS) return text;
-	return `${chars.slice(0, APPROVAL_CHARS).join("")}\n…（共 ${chars.length} 字，只顯示前 ${APPROVAL_CHARS} 字）`;
+// Shown as escapes: invisible format characters (bidi overrides and isolates, zero widths, the soft hyphen), controls
+// JSON leaves raw (U+007F to U+009F), and the line and paragraph separators, which break a line where none shows.
+const HIDDEN = /[\p{Cf}\p{Cc}\p{Zl}\p{Zp}]/gu;
+
+/**
+ * The arguments as the human is shown them: indented JSON, each invisible character among `HIDDEN` written as its
+ * `\uXXXX` escape (each UTF-16 unit of one past U+FFFF), so the text still parses to the very arguments stored, but for
+ * the newlines of JSON's own indentation. The arguments stored and run are not touched.
+ */
+export function shownArgs(args: JsonObject): string {
+	return JSON.stringify(args, null, 2).replace(HIDDEN, (char) =>
+		char === "\n"
+			? char
+			: [...Array(char.length).keys()]
+					.map((at) => `\\u${char.charCodeAt(at).toString(16).toUpperCase().padStart(4, "0")}`)
+					.join(""),
+	);
 }
 
-/** The decision item's words: the tool, and its arguments in full up to the stated length. */
-export const approvalText = (name: string, args: JsonObject) =>
-	`要你核准：soma 想呼叫工具 ${name}，參數如下，按「允許」才會照這些參數執行一次，按「拒絕」不執行：\n${cut(
-		JSON.stringify(args, null, 2),
-	)}`;
+/** `text` as a fenced code block, its fence longer than any run of backticks in it, so every renderer shows it as is. */
+export function fenced(text: string, info = ""): string {
+	const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+	const fence = "`".repeat(Math.max(3, longest + 1));
+	return `${fence}${info}\n${text}\n${fence}`;
+}
+
+/**
+ * The decision item's words: the tool, as a code span (its name holds only `[A-Za-z0-9_-]`), and its arguments whole,
+ * in a code block; none when they are longer than `APPROVAL_CHARS`, and the call is then refused.
+ */
+export function approvalText(name: string, args: JsonObject): string | undefined {
+	const shown = shownArgs(args);
+	if ([...shown].length > APPROVAL_CHARS) return undefined;
+	return `要你核准：soma 想呼叫工具 \`${name}\`，參數如下，按「允許」才會照這些參數執行一次，按「拒絕」不執行：\n${fenced(shown, "json")}`;
+}
+
+/** A result as the human is told it: in a code block, cut past `APPROVAL_CHARS`, saying so. */
+function shownResult(text: string): string {
+	const chars = [...text];
+	if (chars.length <= APPROVAL_CHARS) return fenced(text);
+	return `${fenced(chars.slice(0, APPROVAL_CHARS).join(""))}\n（共 ${chars.length} 字，只顯示前 ${APPROVAL_CHARS} 字）`;
+}
 
 /** What an MCP call gave back: its content as text, and whether the tool, or the call, failed. */
 export type ToolOutcome = { readonly text: string; readonly isError: boolean };
@@ -63,31 +97,44 @@ type Told = { readonly model: string; readonly human?: string };
 
 const head = (question: string, { name }: ToolCall) => `[approval ${question}] The call of ${name} (item ${question})`;
 
-function told(question: string, call: ToolCall, how: "denied" | "absent" | "unknown" | ToolOutcome): Told {
+/**
+ * How an approval ended: refused, allowed with no client, allowed and cut short by a restart, allowed and the call threw
+ * (`thrown`, its message), or its result.
+ */
+type How = "denied" | "absent" | "restarted" | { readonly thrown: string } | ToolOutcome;
+
+function told(question: string, call: ToolCall, how: How): Told {
 	const named = head(question, call);
+	const tool = `\`${call.name}\``;
 	if (how === "denied") return { model: `${named} was refused by the human; it did not run.` };
 	if (how === "absent") {
 		const error = `MCP server ${call.server} is not connected`;
 		return {
 			model: `${named} was allowed by the human, but did not run: ${error}. The approval is used up. Tool error: ${error}.`,
-			human: `${call.name} 沒有執行：MCP 伺服器 ${call.server} 沒有連上，這次核准已用掉。`,
+			human: `${tool} 沒有執行：MCP 伺服器 ${call.server} 沒有連上，這次核准已用掉。`,
 		};
 	}
-	if (how === "unknown")
+	if (how === "restarted" || "thrown" in how) {
+		// Either may have reached the server before it ended: the outcome is unknown, as for a non-rerunnable tool.
+		const why =
+			how === "restarted"
+				? { model: "soma restarted while it ran", human: "執行到一半 soma 重新啟動了" }
+				: { model: `the call ended without a result (${how.thrown})`, human: `的呼叫沒有拿到結果（${how.thrown}）` };
 		return {
 			model:
-				`${named} was allowed by the human and started, but soma restarted while it ran: whether it took effect is ` +
-				"unknown, and it is not run again.",
-			human: `${call.name} 執行到一半 soma 重新啟動了，不知道有沒有完成；不會再執行一次。`,
+				`${named} was allowed by the human and started, but ${why.model}: whether it took effect is unknown, ` +
+				"and it is not run again.",
+			human: `${tool} ${why.human}，不知道有沒有完成；不會再執行一次。`,
 		};
+	}
 	return how.isError
 		? {
 				model: `${named} was allowed by the human and ran once with the arguments they saw; the tool reported an error:\n${how.text}`,
-				human: `${call.name} 執行了一次，但出錯：\n${cut(how.text)}`,
+				human: `${tool} 執行了一次，但出錯：\n${shownResult(how.text)}`,
 			}
 		: {
 				model: `${named} was allowed by the human and ran once with the arguments they saw. Its result:\n${how.text}`,
-				human: `${call.name} 已執行一次，結果：\n${cut(how.text)}`,
+				human: `${tool} 已執行一次，結果：\n${shownResult(how.text)}`,
 			};
 }
 
@@ -110,7 +157,7 @@ export interface ApprovalsOptions {
  */
 export function approvals({ root, context, tools }: ApprovalsOptions) {
 	/** Tells the model and the human how the approval ended, in `tx`, and marks it done. */
-	async function tell(tx: Tx, question: string, call: ToolCall, how: Parameters<typeof told>[2]) {
+	async function tell(tx: Tx, question: string, call: ToolCall, how: How) {
 		const doc = await tx.doc(Questions, root.id);
 		const asked = doc.questions[question] as Asked;
 		doc.questions[question] = { ...copy(asked), approval: { ...copy(call), ran: "done" } };
@@ -159,11 +206,14 @@ export function approvals({ root, context, tools }: ApprovalsOptions) {
 		return undefined;
 	}
 
-	/** Runs an allowed call once, as stored, and tells its outcome; a call that throws is told as the tool's error. */
+	/**
+	 * Runs an allowed call once, as stored, and tells its outcome. Only a result the tool marked `isError` is the tool's
+	 * error; a call that throws (a timeout, a lost connection, an abort) may have gone through, so its outcome is unknown.
+	 */
 	async function run(question: string, call: ToolCall): Promise<void> {
 		const outcome = await (tools as McpTools)
 			.call(call.server, call.tool, call.args)
-			.catch((error: unknown): ToolOutcome => ({ text: (error as Error).message ?? String(error), isError: true }));
+			.catch((error: unknown): How => ({ thrown: error instanceof Error ? error.message : String(error) }));
 		await root.commit((tx) => tell(tx, question, call, outcome), context);
 	}
 
@@ -174,7 +224,7 @@ export function approvals({ root, context, tools }: ApprovalsOptions) {
 			if (asked.approval?.ran !== "started") continue;
 			await root.commit(async (tx) => {
 				const now = (await tx.doc(Questions, root.id)).questions[question];
-				if (now?.approval?.ran === "started") await tell(tx, question, copy(now.approval), "unknown");
+				if (now?.approval?.ran === "started") await tell(tx, question, copy(now.approval), "restarted");
 			}, context);
 		}
 	}

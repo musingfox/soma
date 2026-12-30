@@ -8,7 +8,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import type { Harness, JsonObject } from "@earendil-works/pi-durable";
 import { afterEach, expect, test, vi } from "vitest";
 import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";
-import { APPROVAL_CHARS, approvalText } from "../src/core/approval.ts";
+import { APPROVAL_CHARS, approvalText, shownArgs } from "../src/core/approval.ts";
 import { Questions } from "../src/core/extensions/ask/index.ts";
 import { connectStdio, mcpExtension, mcpTools, type ToolClient, unprovided } from "../src/core/extensions/mcp/index.ts";
 import { openHarness, openStorage } from "../src/core/harness.ts";
@@ -27,9 +27,11 @@ const INTERFACES = ["chat.telegram", "chat.terminal", "chat.web"];
 
 /**
  * A fake MCP client of a server `files` with a write tool `append` and a read-only one `count`, recording each call.
- * With `hang`, a call never returns, as one a crash cuts short; `running` resolves once a call reached it.
+ * With `hang`, a call never returns, as one a crash cuts short; with `throws`, it throws that message, as a timeout or a
+ * lost connection does; with `fails`, the tool returns that text marked `isError`. `running` resolves once a call
+ * reached it.
  */
-function fakeClient({ hang = false } = {}) {
+function fakeClient({ hang = false, throws = "", fails = "" } = {}) {
 	const calls: { tool: string; args: unknown }[] = [];
 	let reached = () => {};
 	const running = new Promise<void>((resolve) => {
@@ -50,6 +52,8 @@ function fakeClient({ hang = false } = {}) {
 			calls.push({ tool, args: JSON.parse(JSON.stringify(args)) });
 			reached();
 			if (hang) return new Promise(() => {});
+			if (throws !== "") throw new Error(throws);
+			if (fails !== "") return { content: [{ type: "text", text: fails }], isError: true };
 			return { content: [{ type: "text", text: tool === "append" ? "appended; 1 line" : "3 lines" }] };
 		},
 	};
@@ -194,17 +198,26 @@ test("a listed tool does not run in the model's turn: the model reads that it wa
 	);
 });
 
-test("the item shows the arguments whole up to the stated length, and past it says they were cut", () => {
-	const short = approvalText("files_append", { line: "x".repeat(100) });
-	expect(short).toContain(JSON.stringify({ line: "x".repeat(100) }, null, 2));
-	expect(short).not.toContain("只顯示");
+test("a call whose shown arguments are longer than the limit is refused: nothing stored, nothing asked, nothing ran", async () => {
+	const fake = fakeClient();
+	const soma = await one(fake.client);
+	// `{\n  "line": ""\n}` is 16 characters: a line of LIMIT - 16 shows exactly at the limit, one more is past it.
+	const at = { line: "x".repeat(APPROVAL_CHARS - 16) };
+	expect([...shownArgs(at)]).toHaveLength(APPROVAL_CHARS);
+	expect(approvalText("files_append", at)).toBeDefined();
 
-	const args = { line: "y".repeat(APPROVAL_CHARS + 500) };
-	const long = approvalText("files_append", args);
-	const whole = JSON.stringify(args, null, 2);
-	expect(long).toContain(whole.slice(0, APPROVAL_CHARS));
-	expect(long).not.toContain(whole);
-	expect(long).toContain(`共 ${whole.length} 字，只顯示前 ${APPROVAL_CHARS} 字`);
+	const result = JSON.parse(await soma.call("files_append", { line: "x".repeat(APPROVAL_CHARS - 15) }));
+
+	expect(result.isError).toBe(true);
+	const body = JSON.parse(result.content[0].text);
+	expect(body.ran).toBe(false);
+	expect(body.note).toMatch(/too long to be shown to the human for approval/);
+	expect(body.note).toMatch(/no approval was asked and nothing ran/);
+	expect(fake.calls).toEqual([]);
+	expect(await soma.notices()).toEqual([]);
+	expect(await soma.questions()).toEqual({});
+	const description = soma.extension.tools?.find((tool) => tool.name === "files_append")?.description ?? "";
+	expect(description).toContain(`Arguments longer than ${APPROVAL_CHARS} characters as JSON cannot be shown`);
 });
 
 test("allow runs the stored call once with those arguments; the result reaches the model as an input naming the tool and the item, and the human", async () => {
@@ -233,7 +246,7 @@ test("allow runs the stored call once with those arguments; the result reaches t
 	expect(told.at(-1)).toEqual({
 		kind: "report",
 		class: "outcome",
-		content: "files_append 已執行一次，結果：\nappended; 1 line",
+		content: "`files_append` 已執行一次，結果：\n```\nappended; 1 line\n```",
 		replyTo: ["chat.web"],
 	});
 	expect((await soma.questions())[question]).toMatchObject({ said: "1", approval: { ran: "done" } });
@@ -329,7 +342,7 @@ test("a press that finds no client for the call runs nothing, uses the approval 
 	expect(heard[0]).toContain("Tool error: MCP server files is not connected");
 	expect((await soma.notices()).at(-1)?.data).toMatchObject({
 		kind: "report",
-		content: "files_append 沒有執行：MCP 伺服器 files 沒有連上，這次核准已用掉。",
+		content: "`files_append` 沒有執行：MCP 伺服器 files 沒有連上，這次核准已用掉。",
 	});
 	expect(await soma.human.say(question, "1", web("web:again"))).toMatchObject({ said: false, refusal: "settled" });
 	expect((await soma.questions())[question]).toMatchObject({ said: "1", approval: { ran: "done" } });
@@ -397,7 +410,7 @@ test("an approved call a crash cut short is not run again: the model and the hum
 	expect((await after.notices()).at(-1)?.data).toMatchObject({
 		kind: "report",
 		class: "outcome",
-		content: "files_append 執行到一半 soma 重新啟動了，不知道有沒有完成；不會再執行一次。",
+		content: "`files_append` 執行到一半 soma 重新啟動了，不知道有沒有完成；不會再執行一次。",
 	});
 	expect((await after.questions())[question]).toMatchObject({ said: "1", approval: { ran: "done" } });
 	await after.close();
@@ -411,6 +424,47 @@ test("an approved call a crash cut short is not run again: the model and the hum
 	expect(
 		(await third.notices()).filter((entry) => String((entry.data as { content: string }).content).includes("不知道")),
 	).toHaveLength(1);
+});
+
+test("a call that throws, as on a timeout or a lost connection, is told as an outcome unknown, not as the tool's error", async () => {
+	const fake = fakeClient({ throws: "Request timed out" });
+	const soma = await one(fake.client);
+	await soma.call("files_append", ARGS);
+	const question = await soma.asked();
+	const heard = soma.hear();
+
+	await soma.human.say(question, "1", web("web:press"));
+
+	await vi.waitFor(() => expect(heard).toHaveLength(1));
+	expect(fake.calls).toEqual([{ tool: "append", args: ARGS }]);
+	expect(heard[0]).toContain(
+		"was allowed by the human and started, but the call ended without a result (Request timed out): whether it took " +
+			"effect is unknown, and it is not run again.",
+	);
+	expect(heard[0]).not.toContain("reported an error");
+	expect((await soma.notices()).at(-1)?.data).toMatchObject({
+		kind: "report",
+		class: "outcome",
+		content: "`files_append` 的呼叫沒有拿到結果（Request timed out），不知道有沒有完成；不會再執行一次。",
+	});
+	expect((await soma.questions())[question]).toMatchObject({ said: "1", approval: { ran: "done" } });
+});
+
+test("a result the tool marks isError is told as the tool's error", async () => {
+	const fake = fakeClient({ fails: "quota exceeded" });
+	const soma = await one(fake.client);
+	await soma.call("files_append", ARGS);
+	const question = await soma.asked();
+	const heard = soma.hear();
+
+	await soma.human.say(question, "1", web("web:press"));
+
+	await vi.waitFor(() => expect(heard).toHaveLength(1));
+	expect(heard[0]).toContain("ran once with the arguments they saw; the tool reported an error:\\nquota exceeded");
+	expect(heard[0]).not.toContain("unknown");
+	expect((await soma.notices()).at(-1)?.data).toMatchObject({
+		content: "`files_append` 執行了一次，但出錯：\n```\nquota exceeded\n```",
+	});
 });
 
 test("an unlisted tool runs in the model's turn as before, with no item", async () => {

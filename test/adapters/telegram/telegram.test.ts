@@ -14,7 +14,7 @@ import { afterEach, expect, test, vi } from "vitest";
 import { FakeAgentPort } from "../../../src/adapters/fake-agent/index.ts";
 import { FakeHumanPort } from "../../../src/adapters/fake-human/index.ts";
 import { FakeBotApi, type SentMessage } from "../../../src/adapters/fake-telegram/index.ts";
-import { runTelegram, splitMessage, type TelegramOptions } from "../../../src/adapters/telegram/index.ts";
+import { replyText, runTelegram, splitMessage, type TelegramOptions } from "../../../src/adapters/telegram/index.ts";
 import { SPEECH_TOKENS, speechWriter } from "../../../src/adapters/telegram/voice.ts";
 import { directModel } from "../../../src/core/direct-model.ts";
 import { HUMAN_CHOSEN, HUMAN_TYPED, type Job } from "../../../src/core/domain/dispatch.ts";
@@ -4109,4 +4109,8 @@ test("the offer of a hand-off whose repo has a long name still arrives as a butt
 		`已在 rex 打開：視窗 ${card}`,
 		chosen(`已在 rex 打開：視窗 ${card}`),
 	]);
+});
+
+test("a reply to an approval is told that only a press decides it", () => {
+	expect(replyText({ sent: false, refusal: "press_only" })).toBe("未送出：這個核准只能按按鈕決定");
 });

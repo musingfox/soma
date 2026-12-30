@@ -408,6 +408,30 @@ test("items that leave a job's or a foreign agent's question out settle its box;
 	expect(buttons()).toEqual([["A", false]]);
 });
 
+test("an approval takes no reply, and items that leave it out settle its box", () => {
+	socket().open();
+	const options = [
+		{ id: "1", label: "允許" },
+		{ id: "2", label: "拒絕" },
+	];
+	socket().receive(waitingFor("qa"));
+	socket().receive({
+		type: "notice",
+		kind: "question",
+		text: "要你核准：soma 想呼叫工具 notes_append",
+		loud: true,
+		choices: { question: "qa", options, approval: "notes_append" },
+	});
+	expect(buttons()).toEqual([
+		["允許", false],
+		["拒絕", false],
+	]);
+	expect(replyLine()).toBeNull();
+	// Pressed on another interface, or before a restart: the items leave it out.
+	socket().receive(waitingFor());
+	expect(buttons()).toEqual([["已在別處處理", true]]);
+});
+
 test("a job's question told while it no longer waits is settled at once; one pressed here waits for its answer", () => {
 	socket().open();
 	socket().receive(waitingFor());

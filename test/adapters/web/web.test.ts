@@ -577,6 +577,10 @@ test("each outcome of a reply is told as Telegram tells it, under the page's pre
 			{ text: "沒有送出：畫面讀不出選項，或游標停不到選項上，可以再送一次", sent: false, again: true },
 		],
 		[
+			{ sent: false, refusal: "press_only" },
+			{ text: "沒有送出：這個核准只能按按鈕決定", sent: false, again: true },
+		],
+		[
 			{ sent: false, refusal: "blocked", declined: "No" },
 			{ text: "已選：No，但agent 停在另一個提示上，沒有接收輸入，你的回覆沒有送出", sent: false },
 		],

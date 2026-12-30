@@ -309,15 +309,15 @@ function asked(choices) {
 	// order, and derives none.
 	if (choices.card !== undefined || choices.key !== undefined) return prompts.offer(choices);
 	if (choices.reopen !== undefined) return reopens.offer(choices);
-	return questionBox(
-		choices.question,
-		choices.options,
-		choices.job !== undefined || choices.foreignAgent !== undefined,
-	);
+	const replies = choices.job !== undefined || choices.foreignAgent !== undefined;
+	return questionBox(choices.question, choices.options, replies, replies || choices.approval !== undefined);
 }
 
-/** The box of a question's options; a job's or a foreign agent's question, which its agent waits on, also takes a reply. */
-function questionBox(question, options, replies) {
+/**
+ * The box of a question's options; a job's or a foreign agent's question, which its agent waits on, also takes a reply.
+ * Those and an approval, which only a press answers, are followed: their box closes once they no longer wait.
+ */
+function questionBox(question, options, replies, follows = replies) {
 	const reply = (text) =>
 		replyTo({ question }, text, (message) => {
 			answerReply(box, message);
@@ -325,7 +325,7 @@ function questionBox(question, options, replies) {
 		});
 	const box = renderChoices(options, (option) => choose(question, option), document, replies ? reply : undefined);
 	questions.set(question, box);
-	if (replies) {
+	if (follows) {
 		followed.add(question);
 		if (waitingQuestions !== undefined && !waitingQuestions.includes(question)) withdrawChoices(box);
 	}

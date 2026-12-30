@@ -143,13 +143,23 @@ export function promptGone(
  * The items still waiting (`OpenItems`): each job blocked on a prompt with a fingerprint, each foreign agent's prompt
  * told with one, each job's question while the job awaits an answer to its turn (`awaitsAnswer`), and each foreign
  * agent's turn-end question not closed. A question pressed or replied to stays open until its agent moves on: the claim
- * is undone when the answer could not be sent, and the `said` event settles it with what was said.
+ * is undone when the answer could not be sent, and the `said` event settles it with what was said. An approval is open
+ * until pressed: no agent moves past it.
  */
 export function openItems(
 	jobs: readonly Job[],
 	told: Told,
 	questions: Readonly<
-		Record<string, { readonly job?: JobQuestion; readonly foreign?: ForeignTurn; readonly closed?: true }>
+		Record<
+			string,
+			{
+				readonly job?: JobQuestion;
+				readonly foreign?: ForeignTurn;
+				readonly closed?: true;
+				readonly approval?: unknown;
+				readonly said?: string;
+			}
+		>
 	>,
 ): OpenItems {
 	const prompts = jobs.flatMap(({ card, status }) =>
@@ -158,7 +168,8 @@ export function openItems(
 	const foreign = Object.entries(told).flatMap(([id, { fingerprint }]) =>
 		fingerprint === undefined ? [] : [{ key: foreignKey(id), fingerprint }],
 	);
-	const open = Object.entries(questions).flatMap(([question, { job, foreign: turn, closed }]) => {
+	const open = Object.entries(questions).flatMap(([question, { job, foreign: turn, closed, approval, said }]) => {
+		if (approval !== undefined) return said === undefined ? [question] : [];
 		if (turn !== undefined) return closed === true ? [] : [question];
 		if (job === undefined) return [];
 		return awaitsAnswer(

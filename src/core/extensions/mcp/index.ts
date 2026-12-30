@@ -1,7 +1,13 @@
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { defineExtension, defineTool, type Extension } from "@earendil-works/pi-durable";
-import { McpClient, StdioTransport, toLlmContent } from "@earendil-works/pi-mcp";
+import { defineExtension, defineTool, type Extension, type JsonObject, type Storage } from "@earendil-works/pi-durable";
+import { type CallToolResult, McpClient, StdioTransport, toLlmContent } from "@earendil-works/pi-mcp";
 import { z } from "zod";
+import { APPROVAL_OPTIONS, approvalText, type McpTools, type ToolOutcome } from "../../approval.ts";
+import { homeOf } from "../../home.ts";
+import { noticeEntry } from "../../notice.ts";
+import { Questions } from "../ask/index.ts";
+import { inputKinds } from "../interfaces/index.ts";
 
 const StdioServer = z.object({
 	command: z.string(),
@@ -28,30 +34,106 @@ export async function connectStdio(server: StdioServer): Promise<McpClient> {
 	return client;
 }
 
+/** What soma uses of a connected server's client. */
+export type ToolClient = Pick<McpClient, "listTools" | "callTool">;
+
 // Providers allow at most 64 characters of [A-Za-z0-9_-].
 const toolName = (server: string, tool: string) => `${server}_${tool}`.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 64);
 
-/** Every tool the server lists, under `<server>_<tool>`. None may rerun on recovery: sending mail cannot be replayed. */
-export async function mcpExtension(server: string, client: McpClient): Promise<Extension> {
-	const tools = (await client.listTools()).map((tool) =>
-		defineTool({
-			name: toolName(server, tool.name),
-			description: tool.description ?? tool.title ?? tool.name,
-			// Providers require an object schema, and some reject one without `properties`.
-			parameters: {
-				...tool.inputSchema,
-				type: "object",
-				properties: tool.inputSchema.properties ?? {},
+/** An MCP result as text, for an input to the model and a notice to the human: its text blocks, and the rest named. */
+function resultText(result: CallToolResult): string {
+	return toLlmContent(result)
+		.map((block) => (block.type === "text" ? block.text : `[${block.type}]`))
+		.join("\n");
+}
+
+/** Runs an approved call on the servers `clients` connected this run, by host code. */
+export function mcpTools(clients: readonly { readonly name: string; readonly client: ToolClient }[]): McpTools {
+	const of = (server: string) => clients.find((each) => each.name === server)?.client;
+	return {
+		has: (server) => of(server) !== undefined,
+		async call(server, tool, args): Promise<ToolOutcome> {
+			const client = of(server);
+			if (client === undefined) return { text: `MCP server ${server} is not connected`, isError: true };
+			const result = await client.callTool(tool, args);
+			return { text: resultText(result), isError: result.isError === true };
+		},
+	};
+}
+
+/** The names in `approve` that no tool of `extensions` has, as the startup logs them: nothing of theirs waits for a press. */
+export const unprovided = (approve: ReadonlySet<string>, extensions: readonly Extension[]): string[] =>
+	[...approve].filter((name) => !extensions.some((extension) => extension.tools?.some((tool) => tool.name === name)));
+
+/** What the model is told of a tool the human approves each call of, in its description and in its result. */
+const WAITS =
+	"This tool runs only once the human approves the call: calling it sends them the call with its arguments to allow " +
+	"or refuse, and returns at once without running it. Until the human allows it, nothing was done, so never say " +
+	"it was. If they allow it, it runs once with the same arguments and its result comes back later as a message of " +
+	"its own; if they refuse, it does not run.";
+
+export interface ApproveOptions {
+	/** The exposed names (`<server>_<tool>`) of the tools whose every call waits for the human's press. */
+	readonly approve: ReadonlySet<string>;
+	/** The Harness's own storage, where the entry kinds of the running round's inputs are looked up. */
+	readonly storage: Pick<Storage, "submission" | "entry">;
+	/** The entry kinds of the interfaces' inputs: an approval asked in a round one of them started replies to it. */
+	readonly interfaces: readonly string[];
+}
+
+/**
+ * Every tool the server lists, under `<server>_<tool>`. None may rerun on recovery: sending mail cannot be replayed. A
+ * tool named in `approve` never runs here: its call is stored with its arguments as an approval, a decision item the
+ * human allows or refuses with a press (ARCHITECTURE.md "Approving a tool call"), and host code runs it on allow.
+ */
+export async function mcpExtension(server: string, client: ToolClient, approval?: ApproveOptions): Promise<Extension> {
+	const tools = (await client.listTools()).map((tool) => {
+		const name = toolName(server, tool.name);
+		const description = tool.description ?? tool.title ?? tool.name;
+		// Providers require an object schema, and some reject one without `properties`.
+		const parameters = { ...tool.inputSchema, type: "object" as const, properties: tool.inputSchema.properties ?? {} };
+		if (approval?.approve.has(name) !== true)
+			return defineTool({
+				name,
+				description,
+				parameters,
+				replay: "unsafe",
+				execute: async (args, _api, context) => {
+					const result = await client.callTool(tool.name, args as Record<string, unknown>, {
+						signal: context.abortSignal,
+					});
+					// MCP reports tool failures in the result instead of as a protocol error.
+					return { output: toLlmContent(result), isError: result.isError === true };
+				},
+			});
+		const { storage, interfaces } = approval;
+		return defineTool({
+			name,
+			description: `${description}\n\n${WAITS}`,
+			parameters,
+			// Only stores the call: a rerun finds the approval its first run stored by call id instead of storing another.
+			replay: "safe",
+			execute: async (args, api, context) => {
+				const question = createHash("sha256").update(`approval\n${api.callId}`).digest("hex").slice(0, 16);
+				const kinds = await inputKinds(storage, api, api.conversationId, context);
+				const replyTo = interfaces.filter((kind) => kinds.includes(kind));
+				const stored = JSON.parse(JSON.stringify(args ?? {})) as JsonObject;
+				await api.commit(async (tx) => {
+					const home = await homeOf(tx, api.conversationId);
+					const doc = await tx.doc(Questions, home);
+					if (Object.hasOwn(doc.questions, question)) return;
+					doc.questions[question] = {
+						options: APPROVAL_OPTIONS,
+						approval: { server, tool: tool.name, name, args: stored },
+					};
+					const choices = { question, options: APPROVAL_OPTIONS, approval: name };
+					const content = approvalText(name, stored);
+					await tx.appendEntry(home, noticeEntry("question", "action", content, choices, undefined, replyTo));
+				}, context);
+				const note = `${WAITS} It went to the human as its own message, the item ${question}.`;
+				return { output: [{ type: "text", text: JSON.stringify({ ran: false, item: question, note }) }] };
 			},
-			replay: "unsafe",
-			execute: async (args, _api, context) => {
-				const result = await client.callTool(tool.name, args as Record<string, unknown>, {
-					signal: context.abortSignal,
-				});
-				// MCP reports tool failures in the result instead of as a protocol error.
-				return { output: toLlmContent(result), isError: result.isError === true };
-			},
-		}),
-	);
+		});
+	});
 	return defineExtension({ name: `soma.mcp.${server}`, tools });
 }

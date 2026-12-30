@@ -238,6 +238,8 @@ export function replyText(outcome: ReplyOutcome): string {
 	switch (outcome.refusal) {
 		case "not_waiting":
 			return "沒有送出：這個項目已經不在等回答了";
+		case "press_only":
+			return "沒有送出：這個核准只能按按鈕決定";
 		case "no_button":
 			return `沒有送出：這個項目只有${outcome.buttons === 1 ? " 1 號按鈕" : ` 1 到 ${outcome.buttons} 號按鈕`}`;
 		case "no_decline":
@@ -284,6 +286,7 @@ const again = (outcome: ReplyOutcome) =>
 	(outcome.refusal === "no_button" ||
 		outcome.refusal === "no_decline" ||
 		outcome.refusal === "unreadable" ||
+		outcome.refusal === "press_only" ||
 		(outcome.refusal === "unsent" && outcome.declined === undefined));
 
 /** The page's message of what became of its reply `id`. */

@@ -479,15 +479,16 @@ export function replies({
 	/**
 	 * A job's question, settled with the text in the commit that finds the job waiting on it, as a press settles it; or a
 	 * foreign agent's turn-end question, settled in the commit that finds it open, and sent while the agent still waits
-	 * on that turn.
+	 * on that turn. An approval takes no reply: only a press decides it.
 	 */
 	async function toQuestion(question: string, text: string): Promise<ReplyOutcome> {
-		type Claimed = { foreign: ForeignTurn } | { card: string; agent: string } | undefined;
+		type Claimed = { foreign: ForeignTurn } | { card: string; agent: string } | "press_only" | undefined;
 		const claimed = await root.commit(async (tx): Promise<Claimed> => {
 			const doc = await tx.doc(Questions, root.id);
 			// Own keys only: an id such as __proto__ or toString would otherwise find the prototype's.
 			const asked: Asked | undefined = Object.hasOwn(doc.questions, question) ? doc.questions[question] : undefined;
 			if (asked === undefined || answered(asked)) return undefined;
+			if (asked.approval !== undefined) return "press_only";
 			const { job, foreign } = asked;
 			if (foreign !== undefined) {
 				if (asked.closed === true) return undefined;
@@ -501,6 +502,7 @@ export function replies({
 			return { card: found.card, agent: found.agent };
 		}, context);
 		if (claimed === undefined) return { sent: false, refusal: "not_waiting" };
+		if (claimed === "press_only") return { sent: false, refusal: "press_only" };
 		const sent =
 			"foreign" in claimed
 				? await promptTurn(question, claimed.foreign, text)

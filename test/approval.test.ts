@@ -1,0 +1,468 @@
+import { existsSync, readFileSync } from "node:fs";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
+import { createModels } from "@earendil-works/pi-ai/models";
+import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai/providers/faux";
+import type { Harness, JsonObject } from "@earendil-works/pi-durable";
+import { afterEach, expect, test, vi } from "vitest";
+import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";
+import { APPROVAL_CHARS, approvalText } from "../src/core/approval.ts";
+import { Questions } from "../src/core/extensions/ask/index.ts";
+import { connectStdio, mcpExtension, mcpTools, type ToolClient, unprovided } from "../src/core/extensions/mcp/index.ts";
+import { openHarness, openStorage } from "../src/core/harness.ts";
+import { openHumanPort } from "../src/core/human-port.ts";
+import { NOTICE } from "../src/core/notice.ts";
+import type { SomaEvent } from "../src/ports/human.ts";
+
+const context = BACKGROUND_CONTEXT;
+const cleanup: (() => Promise<unknown>)[] = [];
+afterEach(async () => {
+	for (const close of cleanup.splice(0).reverse()) await close();
+});
+
+const APPROVE = new Set(["files_append"]);
+const INTERFACES = ["chat.telegram", "chat.terminal", "chat.web"];
+
+/**
+ * A fake MCP client of a server `files` with a write tool `append` and a read-only one `count`, recording each call.
+ * With `hang`, a call never returns, as one a crash cuts short; `running` resolves once a call reached it.
+ */
+function fakeClient({ hang = false } = {}) {
+	const calls: { tool: string; args: unknown }[] = [];
+	let reached = () => {};
+	const running = new Promise<void>((resolve) => {
+		reached = resolve;
+	});
+	const client: ToolClient = {
+		async listTools() {
+			return [
+				{
+					name: "append",
+					description: "Append a line.",
+					inputSchema: { type: "object" as const, properties: { line: { type: "string" } } },
+				},
+				{ name: "count", description: "Count the lines.", inputSchema: { type: "object" as const, properties: {} } },
+			];
+		},
+		async callTool(tool, args) {
+			calls.push({ tool, args: JSON.parse(JSON.stringify(args)) });
+			reached();
+			if (hang) return new Promise(() => {});
+			return { content: [{ type: "text", text: tool === "append" ? "appended; 1 line" : "3 lines" }] };
+		},
+	};
+	return { client, calls, running };
+}
+
+/**
+ * soma's processes one after another on one database, each wired as main.ts wires one: the server's tools with
+ * `files_append` listed under `approve`, and the HumanPort running an approved call through `client` unless the server
+ * is not `connected` this run. Each has its own faux model; `start` resumes the tasks, as main.ts does after the
+ * HumanPort opened.
+ */
+async function restartable() {
+	const directory = await mkdtemp(join(tmpdir(), "soma-approval-"));
+	cleanup.push(() => rm(directory, { recursive: true, force: true }));
+	const db = join(directory, "soma.sqlite");
+	return async ({ client, connected = true }: { client: ToolClient; connected?: boolean }) => {
+		const faux = fauxProvider();
+		const models = createModels();
+		models.setProvider(faux.provider);
+		const storage = await openStorage(db);
+		const extension = await mcpExtension("files", client, { approve: APPROVE, storage, interfaces: INTERFACES });
+		const harness: Harness = await openHarness(storage, [extension], context, { models });
+		const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
+		const tools = mcpTools(connected ? [{ name: "files", client }] : []);
+		const human = await openHumanPort(harness, root, new FakeAgentPort(), context, { tools });
+		const seen: SomaEvent[] = [];
+		const listen = () => human.subscribe((event) => seen.push(event));
+		let closed = false;
+		const close = async () => {
+			if (closed) return;
+			closed = true;
+			await human.close();
+			await harness.close(context);
+		};
+		cleanup.push(close);
+		const entries = async () => (await root.entries({ order: "ascending" }, 200, undefined, context)).items;
+		const notices = async () => (await entries()).filter((entry) => entry.kind === NOTICE);
+		const questions = async () => (await harness.snapshot(Questions, root.id, context))?.questions ?? {};
+
+		/** One round on the web page in which the model calls `tool` with `args`; resolves to the result it read. */
+		async function call(tool: string, args: JsonObject, requestId = "web:1") {
+			let result = "";
+			faux.setResponses([
+				fauxAssistantMessage([fauxToolCall(tool, args)], { stopReason: "toolUse" }),
+				(request) => {
+					result = JSON.stringify(request.messages.at(-1));
+					return fauxAssistantMessage("好。");
+				},
+			]);
+			await human.submit({ content: "幫我記一行", entry: { kind: "chat.web" }, requestId });
+			await root.waitForIdle(context);
+			return result;
+		}
+		/** The question of the only approval asked so far. */
+		const asked = async () => {
+			const [question, ...more] = Object.keys(await questions());
+			if (question === undefined || more.length > 0) throw new Error("not one approval");
+			return question;
+		};
+		/** The next round's input as the model reads it, once a round runs. */
+		const hear = () => {
+			const heard: string[] = [];
+			faux.setResponses([
+				(request) => {
+					heard.push(JSON.stringify(request.messages.at(-1)));
+					return fauxAssistantMessage("知道了。");
+				},
+				fauxAssistantMessage("不該有這一輪"),
+			]);
+			return heard;
+		};
+		return {
+			faux,
+			harness,
+			root,
+			human,
+			seen,
+			listen,
+			close,
+			start: () => harness.resume(),
+			notices,
+			questions,
+			call,
+			asked,
+			hear,
+			extension,
+		};
+	};
+}
+
+/** One process, started and listened to from its open. */
+async function one(client: ToolClient, connected = true) {
+	const process = await (await restartable())({ client, connected });
+	process.listen();
+	process.start();
+	return process;
+}
+
+const ARGS = { line: 'buy "milk"\tand eggs' };
+const web = (requestId: string) => ({ entry: { kind: "chat.web" }, requestId });
+
+test("a listed tool does not run in the model's turn: the model reads that it waits, and the item carries the exact arguments", async () => {
+	const fake = fakeClient();
+	const soma = await one(fake.client);
+
+	const result = await soma.call("files_append", ARGS);
+
+	expect(fake.calls).toEqual([]);
+	const body = JSON.parse(JSON.parse(result).content[0].text);
+	expect(body).toMatchObject({ ran: false, item: expect.stringMatching(/^[0-9a-f]{16}$/) });
+	expect(body.note).toMatch(/returns at once without running it/);
+	expect(body.note).toMatch(/nothing was done, so never say it was/);
+	const description = soma.extension.tools?.find((tool) => tool.name === "files_append")?.description ?? "";
+	expect(description).toMatch(/^Append a line\.\n\nThis tool runs only once the human approves the call/);
+
+	const question = await soma.asked();
+	expect(body.item).toBe(question);
+	const [notice, ...others] = await soma.notices();
+	expect(others).toEqual([]);
+	expect(notice?.data).toEqual({
+		kind: "question",
+		class: "action",
+		content: approvalText("files_append", ARGS),
+		choices: {
+			question,
+			options: [
+				{ id: "1", label: "允許" },
+				{ id: "2", label: "拒絕" },
+			],
+			approval: "files_append",
+		},
+		// Asked in a round the page started: it goes to the page at once, whatever the page's policy.
+		replyTo: ["chat.web"],
+	});
+	const content = String((notice?.data as { content?: unknown } | undefined)?.content);
+	expect(content).toContain(JSON.stringify(ARGS, null, 2));
+	expect(content).toContain("files_append");
+	// An open item: shown to a client that subscribes later, and settled everywhere once pressed.
+	await vi.waitFor(() =>
+		expect(soma.seen.findLast((event) => event.type === "items")).toMatchObject({ open: { questions: [question] } }),
+	);
+});
+
+test("the item shows the arguments whole up to the stated length, and past it says they were cut", () => {
+	const short = approvalText("files_append", { line: "x".repeat(100) });
+	expect(short).toContain(JSON.stringify({ line: "x".repeat(100) }, null, 2));
+	expect(short).not.toContain("只顯示");
+
+	const args = { line: "y".repeat(APPROVAL_CHARS + 500) };
+	const long = approvalText("files_append", args);
+	const whole = JSON.stringify(args, null, 2);
+	expect(long).toContain(whole.slice(0, APPROVAL_CHARS));
+	expect(long).not.toContain(whole);
+	expect(long).toContain(`共 ${whole.length} 字，只顯示前 ${APPROVAL_CHARS} 字`);
+});
+
+test("allow runs the stored call once with those arguments; the result reaches the model as an input naming the tool and the item, and the human", async () => {
+	const fake = fakeClient();
+	const soma = await one(fake.client);
+	await soma.call("files_append", ARGS);
+	const question = await soma.asked();
+	const heard = soma.hear();
+
+	expect(await soma.human.say(question, "1", web("web:press"))).toEqual({ said: true, label: "允許" });
+
+	await vi.waitFor(() =>
+		// The outcome's notice rang on the page pressed on, so the round's answer there does not ring again.
+		expect(soma.seen).toContainEqual({ type: "answer", requestId: "web:press", content: "知道了。", asked: true }),
+	);
+	expect(fake.calls).toEqual([{ tool: "append", args: ARGS }]);
+	expect(heard).toHaveLength(1);
+	const input = JSON.parse(heard[0] ?? "{}");
+	expect(input.role).toBe("user");
+	expect(JSON.stringify(input.content)).toContain(`[approval ${question}] The call of files_append (item ${question})`);
+	expect(JSON.stringify(input.content)).toContain("was allowed by the human and ran once");
+	expect(JSON.stringify(input.content)).toContain("appended; 1 line");
+	expect(soma.seen).toContainEqual({ type: "said", question, label: "允許" });
+	expect(soma.seen.findLast((event) => event.type === "items")).toMatchObject({ open: { questions: [] } });
+	const told = (await soma.notices()).map((entry) => entry.data);
+	expect(told.at(-1)).toEqual({
+		kind: "report",
+		class: "outcome",
+		content: "files_append 已執行一次，結果：\nappended; 1 line",
+		replyTo: ["chat.web"],
+	});
+	expect((await soma.questions())[question]).toMatchObject({ said: "1", approval: { ran: "done" } });
+});
+
+test("deny runs nothing, and the model is told the human refused that call", async () => {
+	const fake = fakeClient();
+	const soma = await one(fake.client);
+	await soma.call("files_append", ARGS);
+	const question = await soma.asked();
+	const heard = soma.hear();
+
+	expect(await soma.human.say(question, "2", web("web:no"))).toEqual({ said: true, label: "拒絕" });
+
+	await vi.waitFor(() =>
+		expect(soma.seen).toContainEqual({ type: "answer", requestId: "web:no", content: "知道了。" }),
+	);
+	expect(fake.calls).toEqual([]);
+	expect(heard[0]).toContain(
+		`[approval ${question}] The call of files_append (item ${question}) was refused by the human`,
+	);
+	expect(soma.seen).toContainEqual({ type: "said", question, label: "拒絕" });
+	// The human pressed it: no notice tells them again.
+	expect(await soma.notices()).toHaveLength(1);
+	// A later allow, here or elsewhere, runs nothing either.
+	expect(await soma.human.say(question, "1", web("web:yes"))).toEqual({
+		said: false,
+		refusal: "settled",
+		label: "拒絕",
+	});
+	await soma.root.waitForIdle(context);
+	expect(fake.calls).toEqual([]);
+});
+
+test("a press that arrives twice, on one interface or two, runs the call once", async () => {
+	const fake = fakeClient();
+	const soma = await one(fake.client);
+	await soma.call("files_append", ARGS);
+	const question = await soma.asked();
+	soma.hear();
+
+	const presses = await Promise.all([
+		soma.human.say(question, "1", web("web:a")),
+		soma.human.say(question, "1", { entry: { kind: "chat.telegram" }, requestId: "telegram:ask/q" }),
+		soma.human.say(question, "1", web("web:a")),
+	]);
+
+	expect(presses.filter((outcome) => outcome.said)).toHaveLength(1);
+	expect(presses.filter((outcome) => !outcome.said)).toEqual([
+		{ said: false, refusal: "settled", label: "允許" },
+		{ said: false, refusal: "settled", label: "允許" },
+	]);
+	await vi.waitFor(() =>
+		expect(soma.seen.some((event) => event.type === "answer" && event.content === "知道了。")).toBe(true),
+	);
+	await soma.root.waitForIdle(context);
+	expect(fake.calls).toEqual([{ tool: "append", args: ARGS }]);
+});
+
+test("typed text never runs the call: a reply to the item is refused, and a typed 允許 is only the model's input", async () => {
+	const fake = fakeClient();
+	const soma = await one(fake.client);
+	await soma.call("files_append", ARGS);
+	const question = await soma.asked();
+
+	const replied = await soma.human.reply({ question }, "允許", {
+		entry: { kind: "chat.telegram", data: { messageId: 5 } },
+		requestId: "telegram:5",
+	});
+	expect(replied).toEqual({ sent: false, refusal: "press_only" });
+
+	soma.faux.setResponses([fauxAssistantMessage("請按「允許」。")]);
+	await soma.human.submit({ content: "允許", entry: { kind: "chat.terminal" }, requestId: "terminal:1" });
+	await soma.root.waitForIdle(context);
+
+	expect(fake.calls).toEqual([]);
+	expect((await soma.questions())[question]?.said).toBeUndefined();
+	expect(soma.seen.findLast((event) => event.type === "items")).toMatchObject({ open: { questions: [question] } });
+});
+
+test("a press that finds no client for the call runs nothing, uses the approval up, and is told as the tool's error", async () => {
+	const fake = fakeClient();
+	const soma = await one(fake.client, false);
+	await soma.call("files_append", ARGS);
+	const question = await soma.asked();
+	const heard = soma.hear();
+
+	expect(await soma.human.say(question, "1", web("web:press"))).toEqual({ said: true, label: "允許" });
+
+	await vi.waitFor(() => expect(heard).toHaveLength(1));
+	expect(fake.calls).toEqual([]);
+	expect(heard[0]).toContain("was allowed by the human, but did not run: MCP server files is not connected");
+	expect(heard[0]).toContain("Tool error: MCP server files is not connected");
+	expect((await soma.notices()).at(-1)?.data).toMatchObject({
+		kind: "report",
+		content: "files_append 沒有執行：MCP 伺服器 files 沒有連上，這次核准已用掉。",
+	});
+	expect(await soma.human.say(question, "1", web("web:again"))).toMatchObject({ said: false, refusal: "settled" });
+	expect((await soma.questions())[question]).toMatchObject({ said: "1", approval: { ran: "done" } });
+});
+
+test("a restart between the call and the press keeps the item pressable, and shows it to an interface that subscribes after it", async () => {
+	const process = await restartable();
+	const first = fakeClient();
+	const before = await process({ client: first.client });
+	before.start();
+	await before.call("files_append", ARGS);
+	const question = await before.asked();
+	await before.close();
+
+	const fake = fakeClient();
+	const after = await process({ client: fake.client });
+	after.start();
+	await after.root.waitForIdle(context);
+	// A page opened after the restart.
+	after.listen();
+	expect(after.seen.find((event) => event.type === "items")).toMatchObject({ open: { questions: [question] } });
+	const waiting = after.seen.find((event) => event.type === "waiting");
+	expect(waiting?.type === "waiting" && waiting.notices).toEqual([
+		expect.objectContaining({
+			kind: "question",
+			content: approvalText("files_append", ARGS),
+			choices: expect.objectContaining({ question, approval: "files_append" }),
+		}),
+	]);
+	const heard = after.hear();
+
+	expect(await after.human.say(question, "1", web("web:later"))).toEqual({ said: true, label: "允許" });
+
+	await vi.waitFor(() => expect(heard).toHaveLength(1));
+	expect(first.calls).toEqual([]);
+	expect(fake.calls).toEqual([{ tool: "append", args: ARGS }]);
+	expect(after.seen.findLast((event) => event.type === "items")).toMatchObject({ open: { questions: [] } });
+});
+
+test("an approved call a crash cut short is not run again: the model and the human are told its outcome is unknown", async () => {
+	const process = await restartable();
+	const hung = fakeClient({ hang: true });
+	const before = await process({ client: hung.client });
+	before.start();
+	await before.call("files_append", ARGS);
+	const question = await before.asked();
+	expect(await before.human.say(question, "1", web("web:press"))).toEqual({ said: true, label: "允許" });
+	await hung.running;
+	await before.close();
+
+	const fake = fakeClient();
+	const after = await process({ client: fake.client });
+	after.listen();
+	const heard = after.hear();
+	after.start();
+
+	await vi.waitFor(() => expect(heard).toHaveLength(1));
+	await vi.waitFor(() =>
+		expect(after.seen).toContainEqual({ type: "answer", requestId: "web:press", content: "知道了。", asked: true }),
+	);
+	expect(hung.calls).toEqual([{ tool: "append", args: ARGS }]);
+	expect(fake.calls).toEqual([]);
+	expect(heard[0]).toContain(`[approval ${question}] The call of files_append (item ${question})`);
+	expect(heard[0]).toContain("whether it took effect is unknown, and it is not run again");
+	expect((await after.notices()).at(-1)?.data).toMatchObject({
+		kind: "report",
+		class: "outcome",
+		content: "files_append 執行到一半 soma 重新啟動了，不知道有沒有完成；不會再執行一次。",
+	});
+	expect((await after.questions())[question]).toMatchObject({ said: "1", approval: { ran: "done" } });
+	await after.close();
+
+	// Told once: a later start finds it done.
+	const again = fakeClient();
+	const third = await process({ client: again.client });
+	third.start();
+	await third.root.waitForIdle(context);
+	expect(again.calls).toEqual([]);
+	expect(
+		(await third.notices()).filter((entry) => String((entry.data as { content: string }).content).includes("不知道")),
+	).toHaveLength(1);
+});
+
+test("an unlisted tool runs in the model's turn as before, with no item", async () => {
+	const fake = fakeClient();
+	const soma = await one(fake.client);
+
+	const result = await soma.call("files_count", {});
+
+	expect(fake.calls).toEqual([{ tool: "count", args: {} }]);
+	expect(result).toContain("3 lines");
+	expect(await soma.notices()).toEqual([]);
+	expect(await soma.questions()).toEqual({});
+	const replay = Object.fromEntries((soma.extension.tools ?? []).map((tool) => [tool.name, tool.replay]));
+	expect(replay).toEqual({ files_append: "safe", files_count: "unsafe" });
+	expect(soma.extension.tools?.find((tool) => tool.name === "files_count")?.description).toBe("Count the lines.");
+	// Without an approve list, every tool is as before.
+	const plain = await mcpExtension("files", fake.client);
+	expect(plain.tools?.map((tool) => [tool.name, tool.replay])).toEqual([
+		["files_append", "unsafe"],
+		["files_count", "unsafe"],
+	]);
+});
+
+test("a name under approve that no connected server provides is found for the startup to log", async () => {
+	const extension = await mcpExtension("files", fakeClient().client, {
+		approve: APPROVE,
+		storage: await openStorage(":memory:"),
+		interfaces: [],
+	});
+	expect(unprovided(new Set(["files_append", "gmail_send"]), [extension])).toEqual(["gmail_send"]);
+	expect(unprovided(new Set(), [extension])).toEqual([]);
+});
+
+test("over the fake stdio server: the file is empty until the press, and allow appends the one line", async () => {
+	const directory = await mkdtemp(join(tmpdir(), "soma-approval-stdio-"));
+	cleanup.push(() => rm(directory, { recursive: true, force: true }));
+	const file = join(directory, "notes.txt");
+	const client = await connectStdio({
+		command: globalThis.process.execPath,
+		args: [resolve(import.meta.dirname, "fake-mcp-append.ts")],
+		env: { FAKE_MCP_FILE: file },
+	});
+	cleanup.push(() => client.close());
+	const soma = await one(client);
+	await soma.call("files_append", { line: "from the test" });
+	const question = await soma.asked();
+	expect(existsSync(file)).toBe(false);
+	const heard = soma.hear();
+
+	await soma.human.say(question, "1", web("web:press"));
+
+	await vi.waitFor(() => expect(heard).toHaveLength(1));
+	expect(readFileSync(file, "utf8")).toBe("from the test\n");
+	expect(heard[0]).toContain("appended; the file has 1 lines");
+});

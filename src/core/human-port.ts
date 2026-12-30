@@ -40,6 +40,7 @@ import {
 	type SomaEvent,
 } from "../ports/human.ts";
 import type { LiveSession } from "../ports/live-session.ts";
+import { approvals, type McpTools, type ToolCall } from "./approval.ts";
 import { awaitsAnswer, HUMAN_CHOSEN, type Job } from "./domain/dispatch.ts";
 import { type ForeignTurn, foreignKey, type Told } from "./domain/foreign.ts";
 import {
@@ -191,7 +192,15 @@ export interface PushOptions {
 	 * unset, none ever is.
 	 */
 	readonly liveSession?: LiveSession;
+	/**
+	 * The MCP servers connected now, through which an approved call runs by host code; unset, none is, and an allowed
+	 * call is told as the tool's error.
+	 */
+	readonly tools?: McpTools;
 }
+
+/** A press as `say` claims it, with what it goes on to: the job's agent, the foreign agent's turn, or the call to run. */
+type Claimed = SaidOutcome & { agent?: string; turn?: ForeignTurn; call?: ToolCall };
 
 const FIFTEEN_MINUTES = 15 * 60_000;
 /** Entries read at a time from a round's history. */
@@ -937,6 +946,9 @@ export async function openHumanPort(
 		...(push?.answerPrompts !== undefined && { answerPrompts: push.answerPrompts }),
 	});
 	await toAgents.resume();
+	const approving = approvals({ root, context, ...(push?.tools !== undefined && { tools: push.tools }) });
+	// No call runs yet: one marked started was cut short by the restart, and is told unknown rather than run again.
+	await approving.resume();
 	const reopen = reopener({
 		root,
 		context,
@@ -962,7 +974,7 @@ export async function openHumanPort(
 			await present(input.entry.kind);
 			// Settled in the commit that admits the input, so two presses, on one interface or two, admit one. A job's
 			// question is settled in the commit that finds the job waiting on it, before its agent is prompted.
-			const claimed = await root.commit(async (tx): Promise<SaidOutcome & { agent?: string; turn?: ForeignTurn }> => {
+			const claimed = await root.commit(async (tx): Promise<Claimed> => {
 				const doc = await tx.doc(Questions, root.id);
 				// Own keys only: an id such as __proto__ or toString would otherwise find the prototype's.
 				const asked = Object.hasOwn(doc.questions, question) ? doc.questions[question] : undefined;
@@ -972,7 +984,11 @@ export async function openHumanPort(
 				if (asked.replied !== undefined) return { said: false, refusal: "settled", label: asked.replied };
 				const label = labelOf(option);
 				if (label === undefined) return { said: false, refusal: "unknown_option" };
-				const { job, foreign } = asked;
+				const { job, foreign, approval } = asked;
+				if (approval !== undefined) {
+					const call = await approving.claim(tx, question, { ...asked, approval }, option, input);
+					return { said: true, label, ...(call !== undefined && { call }) };
+				}
 				if (foreign !== undefined) {
 					if (asked.closed === true) return { said: false, refusal: "not_waiting" };
 					doc.questions[question] = { ...JSON.parse(JSON.stringify(asked)), said: option };
@@ -994,7 +1010,7 @@ export async function openHumanPort(
 				});
 				return { said: true, label };
 			}, context);
-			const { agent, turn, ...outcome } = claimed;
+			const { agent, turn, call, ...outcome } = claimed;
 			if (outcome.said && outcome.job !== undefined && agent !== undefined) {
 				const sent = await toAgents.promptJob(question, outcome.job, agent, outcome.label, HUMAN_CHOSEN);
 				if (sent !== undefined) return sent;
@@ -1004,6 +1020,9 @@ export async function openHumanPort(
 				if (sent !== undefined) return sent;
 			}
 			if (outcome.said) emit({ type: "said", question, label: outcome.label });
+			// Off the press: its round answers on the interface pressed on once the call's outcome is told.
+			if (call !== undefined)
+				void approving.run(question, call).catch((error: unknown) => console.error("[soma] approved call:", error));
 			return outcome;
 		},
 		async stop(requestId) {

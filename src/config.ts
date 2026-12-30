@@ -142,6 +142,7 @@ const TriggersFileConfig = z
 const FileConfig = z
 	.object({
 		mcpConfig: z.string().min(1),
+		approve: z.array(z.string().min(1)),
 		db: z.string().min(1),
 		deferSocket: z.string().min(1),
 		handoffDir: z.string().min(1),
@@ -206,6 +207,11 @@ export interface Config {
 	 */
 	readonly rex?: RexConfig;
 	readonly mcpConfig: string;
+	/**
+	 * The exposed names (`<server>_<tool>`) of the MCP tools whose every call waits for the human's press; empty, none
+	 * does. See ARCHITECTURE.md "Approving a tool call".
+	 */
+	readonly approve: readonly string[];
 	readonly db: string;
 	/** The unix socket `soma defer` reaches soma on; absolute, since agents run it from their own directories. */
 	readonly deferSocket: string;
@@ -394,6 +400,7 @@ export function resolveConfig(file: FileConfig | undefined, env: Env, home: stri
 		agentAdapter,
 		// Outside the repo: each server's entry names where its own OAuth credentials live.
 		mcpConfig: fromEnv("SOMA_MCP_CONFIG") ?? file?.mcpConfig ?? join(home, ".config/soma/mcp.json"),
+		approve: file?.approve ?? [],
 		db,
 		// Next to the db by default: one soma per db (acquireDbLock), so prod and a dev instance never share a socket.
 		deferSocket: resolve(fromEnv("SOMA_DEFER_SOCKET") ?? file?.deferSocket ?? `${db}.defer.sock`),

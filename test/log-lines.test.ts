@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Writable } from "node:stream";
+import { inspect } from "node:util";
 import { afterAll, expect, test } from "vitest";
 import { z } from "zod";
 import { installErrorPrinting } from "../src/error-printing.ts";
@@ -68,13 +69,13 @@ test("a ZodError still prints as its issues, stamped, without throwing", () => {
 
 test("an error whose inspection throws still prints stamped, through error printing's fallback", () => {
 	const { target, output } = capture(() => AT);
-	class Listed extends Error {
-		get errors() {
-			return [new Error("inner")];
+	class Unprintable extends Error {
+		[inspect.custom](): never {
+			throw new Error("cannot be inspected");
 		}
 	}
 
-	expect(() => target.error("[soma] x:", new Listed("outer"))).not.toThrow();
+	expect(() => target.error("[soma] x:", new Unprintable("outer"))).not.toThrow();
 
 	expect(output()).toMatch(
 		new RegExp(`^${AT.toISOString().replaceAll(".", "\\.")} \\[soma\\] x: Error: outer\\n {4}at `),

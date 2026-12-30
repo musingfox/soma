@@ -7,6 +7,7 @@ import { z } from "zod";
 import { defaultRexSocket } from "./adapters/rex/client.ts";
 import type { TelegramConfig } from "./adapters/telegram/index.ts";
 import { SERVE_HOST, type WebConfig } from "./adapters/web/index.ts";
+import { CHECKIN_TIME } from "./core/domain/checkin.ts";
 import { POLICIES, type PolicyTable, PRESETS } from "./core/domain/push.ts";
 import { MESSAGE_CLASSES } from "./ports/human.ts";
 import { TRIGGER_NAME } from "./ports/trigger.ts";
@@ -85,6 +86,24 @@ export interface DreamConfig {
 	readonly log?: string;
 }
 
+const CheckinFileConfig = z
+	.object({
+		times: z.array(z.string().regex(CHECKIN_TIME, 'Expected a local time "HH:MM", 00:00 to 23:59')).min(1),
+		tools: z.array(z.string().min(1)).min(1),
+		model: z.string().min(1),
+	})
+	.partial({ model: true })
+	.strict();
+
+/** The check of the human's calendar and mail at set times; set only when `checkin` is. */
+export interface CheckinConfig {
+	/** Local `HH:MM` times, at least one. */
+	readonly times: readonly string[];
+	/** Exposed MCP tool names (`<server>_<tool>`), at least one; only read-only tools belong here. */
+	readonly tools: readonly string[];
+	readonly model: string;
+}
+
 /**
  * The hangar is a rex session found by its id, never by its label, which rex does not keep unique. When rex says the
  * session soma would use does not exist, soma makes a new one labelled `label`, `soma-hangar` when unset, uses it from
@@ -136,6 +155,7 @@ const FileConfig = z
 		reflection: z.boolean(),
 		answerPrompts: z.enum(PROMPT_ANSWERERS),
 		dream: z.unknown(),
+		checkin: z.unknown(),
 		agentAdapter: z.enum(AGENT_ADAPTERS),
 		rex: z.unknown(),
 		push: z.unknown(),
@@ -212,6 +232,8 @@ export interface Config {
 	readonly answerPrompts: PromptAnswerer;
 	/** Off unless the file's `dream` is an object; file only, so it costs nothing unless written there. */
 	readonly dream?: DreamConfig;
+	/** Off unless the file's `checkin` is set; file only, and removing it is the off switch. */
+	readonly checkin?: CheckinConfig;
 	readonly anthropicApiKey?: string;
 	readonly exaApiKey?: string;
 	/** Set only when both a bot token and a chat id are. */
@@ -366,6 +388,8 @@ export function resolveConfig(file: FileConfig | undefined, env: Env, home: stri
 		"acp";
 	const db = fromEnv("SOMA_DB") ?? file?.db ?? "soma.sqlite";
 	const dream = resolveDream(file?.dream, path);
+	const model = fromEnv("SOMA_MODEL") ?? file?.model ?? "claude-opus-5-5";
+	const checkin = file?.checkin === undefined ? undefined : resolveCheckin(file.checkin, model, path);
 	return {
 		agentAdapter,
 		// Outside the repo: each server's entry names where its own OAuth credentials live.
@@ -375,7 +399,7 @@ export function resolveConfig(file: FileConfig | undefined, env: Env, home: stri
 		deferSocket: resolve(fromEnv("SOMA_DEFER_SOCKET") ?? file?.deferSocket ?? `${db}.defer.sock`),
 		// Next to the db for the same reason: prod and a dev instance never take each other's requests.
 		handoffDir: resolve(fromEnv("SOMA_HANDOFF_DIR") ?? file?.handoffDir ?? `${db}.handoff`),
-		model: fromEnv("SOMA_MODEL") ?? file?.model ?? "claude-opus-5-5",
+		model,
 		language:
 			parseEnv("SOMA_LANGUAGE", canonicalLanguage, "a BCP 47 language tag") ??
 			(file?.language === undefined ? undefined : canonicalLanguage(file.language)) ??
@@ -390,6 +414,7 @@ export function resolveConfig(file: FileConfig | undefined, env: Env, home: stri
 		}),
 		...(reposDir !== undefined && { reposDir }),
 		...(dream !== undefined && { dream }),
+		...(checkin !== undefined && { checkin }),
 		...(hangarCap !== undefined && { hangarCap }),
 		...(programStatus !== undefined && { programStatus }),
 		...(anthropicApiKey !== undefined && { anthropicApiKey }),
@@ -445,6 +470,17 @@ function resolveDream(dream: unknown, path: string): DreamConfig | undefined {
 		periodDays: set.periodDays ?? DREAM_PERIOD_DAYS,
 		...(set.log !== undefined && { log: resolve(set.log) }),
 	};
+}
+
+/** The file only: absent is off; anything but an object of its fields exits 1, its model defaulting to the root's. */
+function resolveCheckin(checkin: unknown, model: string, path: string): CheckinConfig {
+	if (typeof checkin !== "object" || checkin === null || Array.isArray(checkin)) {
+		throw new ConfigError(
+			`${path}: checkin: Expected an object such as { "times": ["08:00", "17:30"], "tools": ["google_list_events", "google_search_mail"] }`,
+		);
+	}
+	const set = parseOrThrow(CheckinFileConfig, checkin, path, ["checkin"]);
+	return { times: set.times, tools: set.tools, model: set.model ?? model };
 }
 
 function resolveSummaryIdle(push: unknown, path: string): number {

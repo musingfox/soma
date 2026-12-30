@@ -14,6 +14,7 @@ import {
 	UserEntry,
 } from "@earendil-works/pi-durable";
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { windowLine } from "../../domain/dream.ts";
 import {
 	clip,
 	decisionRows,
@@ -27,6 +28,7 @@ import {
 	window,
 } from "../../domain/inspect.ts";
 import { homeOfCall } from "../../home.ts";
+import { Checkins } from "../checkin/index.ts";
 import { JOB_DONE } from "../dispatch/bridge.ts";
 import { Dispatches } from "../dispatch/index.ts";
 import { Stops } from "../stop/index.ts";
@@ -49,7 +51,8 @@ const json = (value: unknown) => ({ output: [{ type: "text" as const, text: JSON
  * `storage` is the Harness's own. Neither `Tx` nor `Session` in pi-durable 1.3.0 scans submissions, so they are read
  * from it inside `api.commit`: the callback holds the Session line, so no commit is half applied, as for `Tx` reads.
  */
-export function inspectExtension(storage: Pick<Storage, "scanSubmissions">) {
+export function inspectExtension(storage: Pick<Storage, "scanSubmissions">, timeZone?: string) {
+	const zone = timeZone ?? Intl.DateTimeFormat().resolvedOptions().timeZone;
 	const scanSubmissions = (query: SubmissionQuery, context: Context) =>
 		scanAll<SubmissionRecord>((cursor) => storage.scanSubmissions(query, 100, cursor, context));
 
@@ -116,10 +119,11 @@ export function inspectExtension(storage: Pick<Storage, "scanSubmissions">) {
 		name: "inspect",
 		description:
 			"唯讀查詢 soma 自己的執行紀錄，最新的在前。what=failures：沒有得到回答的輪次與原因；usage：每輪的 token 與成本；" +
-			"decisions：代答（answered）、轉人（escalated）與轉達人的回答（replied）的紀錄與理由；jobs：每張派工卡最後的狀態與結果，不受時間範圍篩選。" +
+			"decisions：代答（answered）、轉人（escalated）與轉達人的回答（replied）的紀錄與理由；jobs：每張派工卡最後的狀態與結果，不受時間範圍篩選；" +
+			"checkins：每次替人看行事曆和信件（check-in）的時段（window 是當地時間）與結果（nothing 沒事、told 告訴了人、failed 失敗與原因）。" +
 			"每筆的 evidence 是穩定的證據 id（submission:<id>、entry:<id> 或 decision:<卡片>#<序號>），可以直接當記憶修訂的證據。超過 limit 時只回傳最新的幾筆並註明總數。",
 		parameters: obj({
-			what: oneOf(["failures", "usage", "decisions", "jobs"]),
+			what: oneOf(["failures", "usage", "decisions", "jobs", "checkins"]),
 			since: opt(str({ description: "ISO 8601 時間，含這一刻；不填就不設下限" })),
 			until: opt(str({ description: "ISO 8601 時間，含這一刻；不填就不設上限" })),
 			limit: opt(
@@ -147,6 +151,25 @@ export function inspectExtension(storage: Pick<Storage, "scanSubmissions">) {
 				if (args.what === "decisions") return json(window(decisionRows(jobs, range), limit));
 				const evidence = await api.commit((tx) => jobEvidence(tx, home), context);
 				return json(window(jobRows(jobs, evidence), limit));
+			}
+			if (args.what === "checkins") {
+				const home = await homeOfCall(api, context);
+				const checks = (await api.snapshot(Checkins, home, context))?.checks ?? [];
+				const rows = checks
+					.filter((check) => inRange(check.until, range))
+					.reverse()
+					.map(({ evidence, since, until, at, outcome, reason, conversationId }) => ({
+						evidence,
+						// In local time too: a model read the UTC times alone as local ones and missed the day's checks.
+						window: windowLine(since, until, zone),
+						since: iso(since),
+						until: iso(until),
+						at: iso(at),
+						outcome,
+						...(reason !== undefined && { reason: clip(reason) }),
+						...(conversationId !== undefined && { conversationId }),
+					}));
+				return json(window(rows, limit));
 			}
 			if (args.what === "failures") {
 				const found = await api.commit((tx) => failures(tx, range, context), context);

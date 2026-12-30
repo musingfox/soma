@@ -34,10 +34,10 @@ function describe(value: unknown): string {
 /**
  * Makes printing an error safe for `target`, `console` by default, and for every `util.inspect` of a ZodError.
  *
- * On Node 24, inspecting an error whose `errors` is an array adds `errors` to the keys it shows, so as to show an
- * AggregateError's errors, and then reads that key's own property descriptor. A zod 3 ZodError's `errors` was a getter
- * on its prototype, which has no own descriptor, so `util.inspect` threw "Cannot read properties of undefined (reading
- * 'value')", and with it `console.error`. A zod 4 ZodError has no `errors`, and would print its issues as JSON; it is
+ * On Node 24.13 (no longer on 24.19), inspecting an error whose `errors` is an array adds `errors` to the keys it shows,
+ * so as to show an AggregateError's errors, and then reads that key's own property descriptor. A zod 3 ZodError's
+ * `errors` was a getter on its prototype, which has no own descriptor, so `util.inspect` threw "Cannot read properties of
+ * undefined (reading 'value')", and with it `console.error`. A zod 4 ZodError has no `errors`, and would print its issues as JSON; it is
  * shown instead as its name, its issues, and its stack frames. Any other value whose inspection throws makes
  * `target.error` print each argument as plain a text as it can.
  */

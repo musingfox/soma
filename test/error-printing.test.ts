@@ -1,5 +1,6 @@
 import { Console } from "node:console";
 import { Writable } from "node:stream";
+import { inspect } from "node:util";
 import { expect, test } from "vitest";
 import { z } from "zod";
 import { installErrorPrinting } from "../src/error-printing.ts";
@@ -73,13 +74,14 @@ test("a union's failing branches are listed under it", () => {
 
 test("any other error whose inspection throws prints as its stack instead of throwing", () => {
 	const { target, output } = capture();
-	// What makes a ZodError's inspection throw on Node 24: an array `errors` that is not an own property.
-	class Listed extends Error {
-		get errors() {
-			return [new Error("inner")];
+	// Its own inspection throws on every Node. What made a zod 3 ZodError's throw, an array `errors` that is not an own
+	// property, does so on Node 24.13 and no longer on 24.19 or 24.24.
+	class Unprintable extends Error {
+		[inspect.custom](): never {
+			throw new Error("cannot be inspected");
 		}
 	}
-	const error = new Listed("outer");
+	const error = new Unprintable("outer");
 
 	expect(() => target.error("[soma] x:", error)).not.toThrow();
 

@@ -39,7 +39,7 @@ import { keepJobsFile } from "./core/extensions/dispatch/sidecar.ts";
 import { inspectExtension } from "./core/extensions/inspect/index.ts";
 import { interfaces } from "./core/extensions/interfaces/index.ts";
 import { language } from "./core/extensions/language/index.ts";
-import { connectStdio, loadMcpConfig, mcpExtension } from "./core/extensions/mcp/index.ts";
+import { connectStdio, loadMcpConfig, mcpExtension, mcpTools, unprovided } from "./core/extensions/mcp/index.ts";
 import { memory } from "./core/extensions/memory/index.ts";
 import { REFLECTION_PERIOD_MS, reflection } from "./core/extensions/reflection/index.ts";
 import { schedule } from "./core/extensions/schedule/index.ts";
@@ -135,13 +135,8 @@ const mcpClients = (
 		),
 	)
 ).flat();
-const mcpExtensions = await Promise.all(mcpClients.map(({ name, client }) => mcpExtension(name, client)));
 const storage = await openStorage(config.db);
 const dreams = dreamWiring(config, storage);
-const checkins = checkinWiring(
-	config,
-	mcpExtensions.flatMap((extension) => (extension.tools ?? []).map((tool) => tool.name)),
-);
 // The entry kinds of the interfaces serving the human now: a round no interface started is told what each can show.
 // Telegram is on from the start when configured, so a round the resumed tasks or the reconcile start before it polls
 // is told of it. With nothing on, the section still shows its fixed line, so it never goes away and comes back,
@@ -149,6 +144,19 @@ const checkins = checkinWiring(
 const on = new Set<string>(config.telegram ? [TELEGRAM_KIND] : []);
 // What each interface can show, by the entry kind of its inputs; a round one of them started is that interface's.
 const texts = { [TELEGRAM_KIND]: TELEGRAM_ABILITIES, [TERMINAL_KIND]: TERMINAL_ABILITIES, [WEB_KIND]: WEB_ABILITIES };
+// The MCP tools whose every call waits for the human's press, and runs by host code on allow.
+const approve = new Set(config.approve);
+const mcpExtensions = await Promise.all(
+	mcpClients.map(({ name, client }) =>
+		mcpExtension(name, client, { approve, storage, interfaces: Object.keys(texts) }),
+	),
+);
+for (const name of unprovided(approve, mcpExtensions))
+	console.error(`[soma] approve: no connected MCP server provides ${name}`);
+const checkins = checkinWiring(
+	config,
+	mcpExtensions.flatMap((extension) => (extension.tools ?? []).map((tool) => tool.name)),
+);
 const extensions = [
 	clock(),
 	language(config.language),
@@ -166,7 +174,7 @@ const extensions = [
 	web({ exaApiKey: config.exaApiKey }),
 	...vaultExtensions(config.vault),
 	...(await skillsExtensions(config.skillsDir)),
-	...(await Promise.all(mcpClients.map(({ name, client }) => mcpExtension(name, client)))),
+	...mcpExtensions,
 	// After the other tools: when it was added, pi-durable 1.5.0's planner re-added every tool for one new in the middle
 	// (1.9.0 appends a new tool alone wherever it sits).
 	askExtension({ storage, interfaces: Object.keys(texts) }),
@@ -220,6 +228,7 @@ const human = await startCore(
 			ready,
 			answerPrompts: config.answerPrompts,
 			liveSession: live,
+			tools: mcpTools(mcpClients),
 		}),
 	[
 		...(config.reflection ? [() => reflections.startReflection(root, REFLECTION_PERIOD_MS, context)] : []),

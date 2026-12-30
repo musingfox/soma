@@ -29,13 +29,15 @@ export type PromptChoices = { readonly card: string; readonly fingerprint: strin
  * 需要你 reply that lists none is a question of the job too, with no options, so a reply to it can be checked against
  * the job's turn. A foreign agent's turn end that asks the human names the agent's `ForeignChoices.key` in
  * `foreignAgent`, and is answered as a job's question is, the option or the reply going to that agent as its next
- * prompt; its options are in the order to offer them, the recommended one first, its label marked.
+ * prompt; its options are in the order to offer them, the recommended one first, its label marked. An approval of an MCP
+ * call names the tool in `approval`; only a press answers it, and no reply.
  */
 export type SaidChoices = {
 	readonly question: string;
 	readonly options: Choice[];
 	readonly job?: string;
 	readonly foreignAgent?: string;
+	readonly approval?: string;
 };
 
 /**
@@ -68,7 +70,7 @@ export const isReopen = (choices: Choices): choices is ReopenChoices => "reopen"
 /**
  * What a reply the human writes to an item's message answers, as the client keeps it with the message: a job's or a
  * foreign agent's blocked prompt, its options in the order the message shows its buttons, or a job's 需要你 question or
- * a foreign agent's turn end that asks.
+ * a foreign agent's turn end that asks, or an approval, which refuses every reply (`press_only`).
  */
 export type ReplyTarget = PromptChoices | ForeignChoices | { readonly question: string };
 
@@ -76,14 +78,16 @@ export type ReplyTarget = PromptChoices | ForeignChoices | { readonly question: 
 export function replyTarget(choices: Choices | undefined): ReplyTarget | undefined {
 	if (choices === undefined || isReopen(choices)) return undefined;
 	if (!isSaid(choices)) return choices;
-	return choices.job === undefined && choices.foreignAgent === undefined ? undefined : { question: choices.question };
+	return choices.job === undefined && choices.foreignAgent === undefined && choices.approval === undefined
+		? undefined
+		: { question: choices.question };
 }
 
 /**
  * The items an agent still waits on the human for, which an interface may still take an answer to: each job's blocked
  * prompt by its card and fingerprint, each foreign agent's prompt told to the human by its key and fingerprint, and the
- * questions of jobs and of foreign agents' turn ends whose agent still waits on that turn. An item an interface shows
- * that is not among them is settled there.
+ * questions of jobs and of foreign agents' turn ends whose agent still waits on that turn, and the approvals not pressed
+ * yet. An item an interface shows that is not among them is settled there.
  */
 export type OpenItems = {
 	readonly prompts: readonly { readonly card: string; readonly fingerprint: string }[];
@@ -115,13 +119,14 @@ export function itemKey(target: ReplyTarget): string {
  * prompt has no option that says no, so nothing was sent. `blocked`: after the no the agent stopped on another prompt
  * instead of taking input, and `gone`: it went away, so the text was not sent. `unsent`: the agent side refused the
  * text before typing anything, for `reason`. `unsure`: sending failed after some of it may have reached the agent, or a
- * restart found it may have gone.
+ * restart found it may have gone. `press_only`: the item is an approval, which only a press answers, so nothing was
+ * sent and it still waits.
  */
 export type ReplyOutcome =
 	| { readonly sent: true; readonly chose: string }
 	| { readonly sent: true; readonly declined?: string }
 	| { readonly sent: "pending"; readonly declined: string }
-	| { readonly sent: false; readonly refusal: "not_waiting" | "no_decline" | "auth" | "unreadable" }
+	| { readonly sent: false; readonly refusal: "not_waiting" | "no_decline" | "auth" | "unreadable" | "press_only" }
 	| { readonly sent: false; readonly refusal: "no_button"; readonly buttons: number }
 	| { readonly sent: false; readonly refusal: "blocked" | "gone"; readonly declined: string }
 	| { readonly sent: false; readonly refusal: "unsent"; readonly reason: string; readonly declined?: string }
@@ -272,7 +277,9 @@ export interface HumanPort {
 	 * The human's press on an option of a question soma asked: the option's label is submitted to the root conversation
 	 * as their input, as `submit` would, and the question is settled, so a second press says nothing. On a question a
 	 * job's agent listed, the label goes to that agent as its next prompt instead, while the job still waits on it; on a
-	 * foreign agent's turn end that asks, to that agent, while it still waits on that turn.
+	 * foreign agent's turn end that asks, to that agent, while it still waits on that turn. On an approval, allow runs the
+	 * stored MCP call once by host code and deny runs nothing; either way the model is told under `requestId`, so the
+	 * round answers on the interface pressed on.
 	 */
 	say(question: string, option: string, input: Omit<HumanInput, "content">): Promise<SaidOutcome>;
 	/**
@@ -282,8 +289,8 @@ export interface HumanPort {
 	 * next input once it takes one, kept in soma's db until then, and the reply's final outcome comes as a `replied`
 	 * event under `requestId`. On a job's 需要你 question the text goes to the job as its next prompt, while the job still
 	 * waits on that turn, and on a foreign agent's turn end that asks, to that agent, while it still waits on that turn:
-	 * listed, idle or done, and its transcript still ending on it. Once per `requestId`: a reply delivered again gets the first one's outcome, or `pending`, and
-	 * sends nothing.
+	 * listed, idle or done, and its transcript still ending on it. An approval takes no reply (`press_only`). Once per
+	 * `requestId`: a reply delivered again gets the first one's outcome, or `pending`, and sends nothing.
 	 */
 	reply(target: ReplyTarget, text: string, input: Omit<HumanInput, "content">): Promise<ReplyOutcome>;
 	/**

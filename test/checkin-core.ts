@@ -11,11 +11,13 @@ import {
 	defineTool,
 	type Extension,
 	type Harness,
+	type Storage,
 	type SubmissionRecord,
 	type TaskId,
 } from "@earendil-works/pi-durable";
 import { obj, opt, str } from "@earendil-works/pi-schema";
 import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";
+import type { McpTools } from "../src/core/approval.ts";
 import { type CheckinOptions, Checkins, checkin } from "../src/core/extensions/checkin/index.ts";
 import { clock } from "../src/core/extensions/clock/index.ts";
 import { inspectExtension } from "../src/core/extensions/inspect/index.ts";
@@ -122,8 +124,10 @@ export interface CoreOptions {
 	db: string;
 	/** The check-in's options over the defaults below; false installs none at all. */
 	checkin?: Partial<CheckinOptions> | false;
-	/** In place of `servers`. */
-	servers?: readonly Extension[];
+	/** In place of `servers`; as a function, made over the core's own storage, as main.ts makes the MCP extensions. */
+	servers?: readonly Extension[] | ((storage: Storage) => Promise<readonly Extension[]>);
+	/** The MCP servers an approved call runs through, given to the HumanPort as main.ts gives them. */
+	tools?: McpTools;
 	checkAnswer?: () => AssistantMessage;
 	onCheck?: () => Promise<void>;
 	/** False leaves the tasks to resume and the check-in to start when the caller says. */
@@ -153,7 +157,7 @@ export async function openCore(options: CoreOptions) {
 			stopGuard,
 			memory,
 			inspectExtension(storage, "Asia/Taipei"),
-			...(options.servers ?? servers),
+			...(typeof options.servers === "function" ? await options.servers(storage) : (options.servers ?? servers)),
 			...(checks === undefined ? [] : [checks.extension]),
 		],
 		context,
@@ -166,7 +170,13 @@ export async function openCore(options: CoreOptions) {
 		},
 	);
 	const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: ROOT_MODEL } } });
-	const human = await openHumanPort(harness, root, new FakeAgentPort(), context);
+	const human = await openHumanPort(
+		harness,
+		root,
+		new FakeAgentPort(),
+		context,
+		options.tools === undefined ? undefined : { tools: options.tools },
+	);
 	const events: SomaEvent[] = [];
 	human.subscribe((event) => events.push(event));
 	const startCheckin = () => checks?.startCheckin(root, context) ?? Promise.resolve();

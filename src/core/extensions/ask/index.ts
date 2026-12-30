@@ -10,6 +10,7 @@ import {
 import { arr, obj, str } from "@earendil-works/pi-schema";
 import type { Choice } from "../../../ports/agent.ts";
 import type { SaidChoices } from "../../../ports/human.ts";
+import type { ToolCall } from "../../approval.ts";
 import type { JobQuestion } from "../../domain/dispatch.ts";
 import type { ForeignTurn } from "../../domain/foreign.ts";
 import { MAX_OPTIONS, MIN_OPTIONS, OPTION_MAX_CHARS, optionsRefusal } from "../../domain/options.ts";
@@ -20,8 +21,9 @@ import { inputKinds } from "../interfaces/index.ts";
 /**
  * A question asked the human, and the option they said once they pressed one, or the text they replied with to a job's
  * or a foreign agent's question. `job` names the turn of the job whose agent asked, with the options it listed, if any;
- * `foreign` the turn of the foreign agent whose last reply asked, `closed` once that agent is past it; a question soma's
- * model asked has neither.
+ * `foreign` the turn of the foreign agent whose last reply asked, `closed` once that agent is past it; `approval` the
+ * MCP call the human allows or refuses with it (ARCHITECTURE.md "Approving a tool call"); a question soma's model asked
+ * has none of them.
  */
 export type Asked = {
 	readonly options: Choice[];
@@ -30,6 +32,7 @@ export type Asked = {
 	readonly job?: JobQuestion;
 	readonly foreign?: ForeignTurn;
 	readonly closed?: true;
+	readonly approval?: ToolCall;
 };
 
 /** Whether the question was answered, by a press or a reply: it is offered no more. */

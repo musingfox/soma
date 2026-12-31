@@ -61,9 +61,14 @@ export function mcpTools(clients: readonly { readonly name: string; readonly cli
 	};
 }
 
-/** The names in `approve` that no tool of `extensions` has, as the startup logs them: nothing of theirs waits for a press. */
-export const unprovided = (approve: ReadonlySet<string>, extensions: readonly Extension[]): string[] =>
-	[...approve].filter((name) => !extensions.some((extension) => extension.tools?.some((tool) => tool.name === name)));
+/**
+ * The startup's line naming the tools of `server`'s extension that run without approval, so a wrong hint shows. Only a
+ * gated tool is `replay: "safe"`, since it only stores the call; a tool that runs directly never is.
+ */
+export function runsWithoutApproval(server: string, extension: Extension): string {
+	const names = (extension.tools ?? []).filter((tool) => tool.replay === "unsafe").map((tool) => tool.name);
+	return `[soma] mcp ${server}: runs without approval: ${names.length === 0 ? "none" : names.join(", ")}`;
+}
 
 /** What the model is told of a tool the human approves each call of, in its description and in its result. */
 const WAITS =
@@ -73,8 +78,6 @@ const WAITS =
 	"its own; if they refuse, it does not run.";
 
 export interface ApproveOptions {
-	/** The exposed names (`<server>_<tool>`) of the tools whose every call waits for the human's press. */
-	readonly approve: ReadonlySet<string>;
 	/** The Harness's own storage, where the entry kinds of the running round's inputs are looked up. */
 	readonly storage: Pick<Storage, "submission" | "entry">;
 	/** The entry kinds of the interfaces' inputs: an approval asked in a round one of them started replies to it. */
@@ -82,17 +85,20 @@ export interface ApproveOptions {
 }
 
 /**
- * Every tool the server lists, under `<server>_<tool>`. None may rerun on recovery: sending mail cannot be replayed. A
- * tool named in `approve` never runs here: its call is stored with its arguments as an approval, a decision item the
- * human allows or refuses with a press (ARCHITECTURE.md "Approving a tool call"), and host code runs it on allow.
+ * Every tool the server lists, under `<server>_<tool>`. Only a tool the server marks `readOnlyHint: true` runs here, and
+ * it may not rerun on recovery. Any other never runs here, whatever its hint says or lacks: its call is stored with its
+ * arguments as an approval, a decision item the human allows or refuses with a press (ARCHITECTURE.md "Approving a
+ * tool call"), and host code runs it on allow.
  */
-export async function mcpExtension(server: string, client: ToolClient, approval?: ApproveOptions): Promise<Extension> {
+export async function mcpExtension(server: string, client: ToolClient, approval: ApproveOptions): Promise<Extension> {
+	// Taken before any tool is built: a call without them fails instead of building a write that runs directly.
+	const { storage, interfaces } = approval;
 	const tools = (await client.listTools()).map((tool) => {
 		const name = toolName(server, tool.name);
 		const description = tool.description ?? tool.title ?? tool.name;
 		// Providers require an object schema, and some reject one without `properties`.
 		const parameters = { ...tool.inputSchema, type: "object" as const, properties: tool.inputSchema.properties ?? {} };
-		if (approval?.approve.has(name) !== true)
+		if (tool.annotations?.readOnlyHint === true)
 			return defineTool({
 				name,
 				description,
@@ -106,7 +112,6 @@ export async function mcpExtension(server: string, client: ToolClient, approval?
 					return { output: toLlmContent(result), isError: result.isError === true };
 				},
 			});
-		const { storage, interfaces } = approval;
 		return defineTool({
 			name,
 			description:

@@ -1,7 +1,8 @@
 /**
- * A stdio MCP server with one write tool, `append`, which appends its `line` to the file `FAKE_MCP_FILE` names, and one
- * read-only tool, `count`, which says how many lines it has. Run as `node test/fake-mcp-append.ts`: the approval tests
- * and the wired run of ARCHITECTURE.md "Approving a tool call" spawn it as any MCP server is spawned.
+ * A stdio MCP server with one write tool, `append`, which appends its `line` to the file `FAKE_MCP_FILE` names and has
+ * no annotations, and one tool marked read-only, `count`, which says how many lines it has. Run as
+ * `node test/fake-mcp-append.ts`: the approval tests and the wired run of ARCHITECTURE.md "Approving a tool call" spawn
+ * it as any MCP server is spawned.
  */
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -25,6 +26,7 @@ const tools = [
 		name: "count",
 		description: "Say how many lines the notes file has.",
 		inputSchema: { type: "object", properties: {} },
+		annotations: { readOnlyHint: true },
 	},
 ];
 

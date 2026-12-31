@@ -10,7 +10,13 @@ import { afterEach, expect, test, vi } from "vitest";
 import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";
 import { APPROVAL_CHARS, approvalText, shownArgs } from "../src/core/approval.ts";
 import { Questions } from "../src/core/extensions/ask/index.ts";
-import { connectStdio, mcpExtension, mcpTools, type ToolClient, unprovided } from "../src/core/extensions/mcp/index.ts";
+import {
+	connectStdio,
+	mcpExtension,
+	mcpTools,
+	runsWithoutApproval,
+	type ToolClient,
+} from "../src/core/extensions/mcp/index.ts";
 import { openHarness, openStorage } from "../src/core/harness.ts";
 import { openHumanPort } from "../src/core/human-port.ts";
 import { NOTICE } from "../src/core/notice.ts";
@@ -23,11 +29,12 @@ afterEach(async () => {
 	for (const close of cleanup.splice(0).reverse()) await close();
 });
 
-const APPROVE = new Set(["files_append"]);
 const INTERFACES = ["chat.telegram", "chat.terminal", "chat.web"];
 
 /**
- * A fake MCP client of a server `files` with a write tool `append` and a read-only one `count`, recording each call.
+ * A fake MCP client of a server `files` recording each call, with a tool `count` marked read-only and four writes that
+ * are not: `append` with no annotations, `clear` marked `readOnlyHint: false`, `sort` with annotations but no
+ * `readOnlyHint`, and `dedupe` whose `readOnlyHint` is a string, not `true`.
  * With `hang`, a call never returns, as one a crash cuts short; with `throws`, it throws that message, as a timeout or a
  * lost connection does; with `fails`, the tool returns that text marked `isError`. `running` resolves once a call
  * reached it.
@@ -46,7 +53,30 @@ function fakeClient({ hang = false, throws = "", fails = "" } = {}) {
 					description: "Append a line.",
 					inputSchema: { type: "object" as const, properties: { line: { type: "string" } } },
 				},
-				{ name: "count", description: "Count the lines.", inputSchema: { type: "object" as const, properties: {} } },
+				{
+					name: "count",
+					description: "Count the lines.",
+					inputSchema: { type: "object" as const, properties: {} },
+					annotations: { readOnlyHint: true },
+				},
+				{
+					name: "clear",
+					description: "Remove every line.",
+					inputSchema: { type: "object" as const, properties: {} },
+					annotations: { readOnlyHint: false, destructiveHint: true },
+				},
+				{
+					name: "sort",
+					description: "Sort the lines.",
+					inputSchema: { type: "object" as const, properties: {} },
+					annotations: { idempotentHint: true },
+				},
+				{
+					name: "dedupe",
+					description: "Remove repeated lines.",
+					inputSchema: { type: "object" as const, properties: {} },
+					annotations: { readOnlyHint: "true" as unknown as boolean },
+				},
 			];
 		},
 		async callTool(tool, args) {
@@ -62,8 +92,8 @@ function fakeClient({ hang = false, throws = "", fails = "" } = {}) {
 }
 
 /**
- * soma's processes one after another on one database, each wired as main.ts wires one: the server's tools with
- * `files_append` listed under `approve`, and the HumanPort running an approved call through `client` unless the server
+ * soma's processes one after another on one database, each wired as main.ts wires one: the server's tools, each one
+ * it does not mark read-only gated, and the HumanPort running an approved call through `client` unless the server
  * is not `connected` this run. Each has its own faux model; `start` resumes the tasks, as main.ts does after the
  * HumanPort opened.
  */
@@ -76,7 +106,7 @@ async function restartable() {
 		const models = createModels();
 		models.setProvider(faux.provider);
 		const storage = await openStorage(db);
-		const extension = await mcpExtension("files", client, { approve: APPROVE, storage, interfaces: INTERFACES });
+		const extension = await mcpExtension("files", client, { storage, interfaces: INTERFACES });
 		const harness: Harness = await openHarness(storage, [extension], context, { models });
 		const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
 		const tools = mcpTools(connected ? [{ name: "files", client }] : []);
@@ -157,7 +187,7 @@ async function one(client: ToolClient, connected = true) {
 const ARGS = { line: 'buy "milk"\tand eggs' };
 const web = (requestId: string) => ({ entry: { kind: "chat.web" }, requestId });
 
-test("a listed tool does not run in the model's turn: the model reads that it waits, and the item carries the exact arguments", async () => {
+test("a tool not marked read-only does not run in the model's turn: the model reads that it waits, and the item carries the exact arguments", async () => {
 	const fake = fakeClient();
 	const soma = await one(fake.client);
 
@@ -468,16 +498,14 @@ test("a result the tool marks isError is told as the tool's error", async () => 
 	});
 });
 
-test("a tool under both approve and checkin.tools does not run in a check: its approval reaches the human on the root, and runs on a press", async () => {
+test("a gated tool under checkin.tools does not run in a check: its approval reaches the human on the root, and runs on a press", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "soma-approval-checkin-"));
 	cleanup.push(() => rm(directory, { recursive: true, force: true }));
 	const fake = fakeClient();
 	// The real check-in, offered the gated tool: its model calls each tool it is offered once, with no arguments.
 	const soma = await openCore({
 		db: join(directory, "soma.sqlite"),
-		servers: async (storage) => [
-			await mcpExtension("files", fake.client, { approve: APPROVE, storage, interfaces: INTERFACES }),
-		],
+		servers: async (storage) => [await mcpExtension("files", fake.client, { storage, interfaces: INTERFACES })],
 		checkin: { tools: ["files_append"], nextTime: slots({ "08:00": Date.now() + 500 }) },
 		tools: mcpTools([{ name: "files", client: fake.client }]),
 	});
@@ -515,7 +543,7 @@ test("a tool under both approve and checkin.tools does not run in a check: its a
 	);
 });
 
-test("an unlisted tool runs in the model's turn as before, with no item", async () => {
+test("a tool marked readOnlyHint: true runs in the model's turn at once, with no item", async () => {
 	const fake = fakeClient();
 	const soma = await one(fake.client);
 
@@ -526,27 +554,74 @@ test("an unlisted tool runs in the model's turn as before, with no item", async 
 	expect(await soma.notices()).toEqual([]);
 	expect(await soma.questions()).toEqual({});
 	const replay = Object.fromEntries((soma.extension.tools ?? []).map((tool) => [tool.name, tool.replay]));
-	expect(replay).toEqual({ files_append: "safe", files_count: "unsafe" });
-	expect(soma.extension.tools?.find((tool) => tool.name === "files_count")?.description).toBe("Count the lines.");
-	// Without an approve list, every tool is as before.
-	const plain = await mcpExtension("files", fake.client);
-	expect(plain.tools?.map((tool) => [tool.name, tool.replay])).toEqual([
-		["files_append", "unsafe"],
-		["files_count", "unsafe"],
-	]);
-});
-
-test("a name under approve that no connected server provides is found for the startup to log", async () => {
-	const extension = await mcpExtension("files", fakeClient().client, {
-		approve: APPROVE,
-		storage: await openStorage(":memory:"),
-		interfaces: [],
+	expect(replay).toEqual({
+		files_append: "safe",
+		files_count: "unsafe",
+		files_clear: "safe",
+		files_sort: "safe",
+		files_dedupe: "safe",
 	});
-	expect(unprovided(new Set(["files_append", "gmail_send"]), [extension])).toEqual(["gmail_send"]);
-	expect(unprovided(new Set(), [extension])).toEqual([]);
+	expect(soma.extension.tools?.find((tool) => tool.name === "files_count")?.description).toBe("Count the lines.");
 });
 
-test("over the fake stdio server: the file is empty until the press, and allow appends the one line", async () => {
+test.each([
+	["no annotations", "files_append", "append", ARGS],
+	["readOnlyHint: false", "files_clear", "clear", {}],
+	["annotations without readOnlyHint", "files_sort", "sort", {}],
+	["a readOnlyHint that is not true", "files_dedupe", "dedupe", {}],
+])("a tool with %s runs nothing before the press, and once after allow", async (_, name, tool, args) => {
+	const fake = fakeClient();
+	const soma = await one(fake.client);
+
+	const result = JSON.parse(await soma.call(name, args));
+
+	expect(JSON.parse(result.content[0].text)).toMatchObject({ ran: false });
+	expect(fake.calls).toEqual([]);
+	const question = await soma.asked();
+	expect((await soma.questions())[question]).toMatchObject({ approval: { name, tool, args } });
+	const heard = soma.hear();
+
+	expect(await soma.human.say(question, "1", web("web:press"))).toEqual({ said: true, label: "允許" });
+
+	await vi.waitFor(() => expect(heard).toHaveLength(1));
+	await soma.root.waitForIdle(context);
+	expect(fake.calls).toEqual([{ tool, args }]);
+});
+
+test("the options the gated tools need are required: a call without them builds no tool", async () => {
+	const fake = fakeClient();
+	// @ts-expect-error `storage` and `interfaces` are required, so no write can be built to run directly.
+	await expect(mcpExtension("files", fake.client)).rejects.toThrow(TypeError);
+	expect(fake.calls).toEqual([]);
+});
+
+test("the startup line names the tools that run without approval, comma separated, or none", async () => {
+	const options = { storage: await openStorage(":memory:"), interfaces: [] };
+	const listing = (tools: Awaited<ReturnType<ToolClient["listTools"]>>): ToolClient => ({
+		listTools: async () => tools,
+		callTool: async () => ({ content: [] }),
+	});
+	const schema = { type: "object" as const, properties: {} };
+	const read = { readOnlyHint: true };
+
+	expect(runsWithoutApproval("files", await mcpExtension("files", fakeClient().client, options))).toBe(
+		"[soma] mcp files: runs without approval: files_count",
+	);
+	const both = listing([
+		{ name: "list", inputSchema: schema, annotations: read },
+		{ name: "send", inputSchema: schema },
+		{ name: "get", inputSchema: schema, annotations: read },
+	]);
+	expect(runsWithoutApproval("mail", await mcpExtension("mail", both, options))).toBe(
+		"[soma] mcp mail: runs without approval: mail_list, mail_get",
+	);
+	const writes = listing([{ name: "send", inputSchema: schema, annotations: { readOnlyHint: false } }]);
+	expect(runsWithoutApproval("mail", await mcpExtension("mail", writes, options))).toBe(
+		"[soma] mcp mail: runs without approval: none",
+	);
+});
+
+test("over the fake stdio server: count runs at once, the file is empty until the press, and allow appends the one line", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "soma-approval-stdio-"));
 	cleanup.push(() => rm(directory, { recursive: true, force: true }));
 	const file = join(directory, "notes.txt");
@@ -557,6 +632,9 @@ test("over the fake stdio server: the file is empty until the press, and allow a
 	});
 	cleanup.push(() => client.close());
 	const soma = await one(client);
+	// The server marks `count` read-only, and pi-mcp passes its annotations on: it runs at once, with no item.
+	expect(await soma.call("files_count", {}, "web:count")).toContain("0 lines");
+	expect(await soma.questions()).toEqual({});
 	await soma.call("files_append", { line: "from the test" });
 	const question = await soma.asked();
 	expect(existsSync(file)).toBe(false);

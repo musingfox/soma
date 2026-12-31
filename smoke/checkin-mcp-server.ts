@@ -1,5 +1,5 @@
-// A fake stdio MCP server for a wired check-in run (ARCHITECTURE.md "Check-in"): two read-only tools, a calendar list
-// and a mail search, returning scripted items; with `empty`, both return nothing.
+// A fake stdio MCP server for a wired check-in run (ARCHITECTURE.md "Check-in"): two tools marked read-only, a calendar
+// list and a mail search, returning scripted items; with `empty`, both return nothing.
 //   node smoke/checkin-mcp-server.ts [items|empty]
 // Newline-delimited JSON-RPC 2.0 over stdin and stdout, the MCP stdio transport, written by hand so it needs no SDK.
 import { createInterface } from "node:readline";
@@ -41,6 +41,7 @@ const tools = [
 				timeMax: { type: "string", description: "ISO 8601 end" },
 			},
 		},
+		annotations: { readOnlyHint: true },
 	},
 	{
 		name: "search_mail",
@@ -49,6 +50,7 @@ const tools = [
 			type: "object",
 			properties: { after: { type: "string", description: "ISO 8601 time" }, query: { type: "string" } },
 		},
+		annotations: { readOnlyHint: true },
 	},
 ];
 

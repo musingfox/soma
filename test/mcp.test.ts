@@ -9,7 +9,7 @@ import type { Harness } from "@earendil-works/pi-durable";
 import type { McpClient } from "@earendil-works/pi-mcp";
 import { afterAll, beforeAll, expect, test } from "vitest";
 import { connectStdio, loadMcpConfig, mcpExtension } from "../src/core/extensions/mcp/index.ts";
-import { openHarness } from "../src/core/harness.ts";
+import { openHarness, openStorage } from "../src/core/harness.ts";
 
 const context = BACKGROUND_CONTEXT;
 const dir = mkdtempSync(join(tmpdir(), "soma-mcp-"));
@@ -34,21 +34,25 @@ afterAll(async () => {
 	rmSync(dir, { recursive: true, force: true });
 });
 
-test("the server's tools are listed under its name and none may rerun on recovery", async () => {
-	const extension = await mcpExtension("everything", client);
-	const names = extension.tools?.map((tool) => tool.name) ?? [];
-	expect(names).toContain("everything_get-sum");
-	expect(names).toContain("everything_echo");
-	expect(extension.tools?.every((tool) => tool.replay === "unsafe")).toBe(true);
+test("the server's tools are listed under its name; those it marks read-only run directly and may not rerun", async () => {
+	const extension = await mcpExtension("everything", client, {
+		storage: await openStorage(":memory:"),
+		interfaces: [],
+	});
+	const replay = Object.fromEntries(extension.tools?.map((tool) => [tool.name, tool.replay]) ?? []);
+	expect(replay["everything_get-sum"]).toBe("unsafe");
+	expect(replay.everything_echo).toBe("unsafe");
+	// Marked `readOnlyHint: false`: gated, so it only stores the call.
+	expect(replay["everything_toggle-simulated-logging"]).toBe("safe");
 });
 
 test("the model calls an MCP tool through the harness and reads its result", async () => {
 	const faux = fauxProvider();
 	const models = createModels();
 	models.setProvider(faux.provider);
-	harness = await openHarness(join(dir, "soma.sqlite"), [await mcpExtension("everything", client)], context, {
-		models,
-	});
+	const storage = await openStorage(join(dir, "soma.sqlite"));
+	const extension = await mcpExtension("everything", client, { storage, interfaces: [] });
+	harness = await openHarness(storage, [extension], context, { models });
 	const root = await harness.root(context, { agent: { model: { provider: "faux", modelId: "faux-1" } } });
 	let seen: TranscriptContext | undefined;
 	faux.setResponses([

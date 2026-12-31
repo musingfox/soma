@@ -670,18 +670,9 @@ describe("answerPrompts", () => {
 });
 
 describe("approve", () => {
-	test("unset, no tool waits for a press; set, the names are kept as written", () => {
-		expect(resolveConfig(undefined, {}, HOME).approve).toEqual([]);
-		expect(resolveConfig({ approve: ["notes_append", "gmail_send"] }, {}, HOME).approve).toEqual([
-			"notes_append",
-			"gmail_send",
-		]);
-	});
-	test("a value that is not a list of names throws naming the field", () => {
-		for (const approve of ["notes_append", [""], [1]]) {
-			const path = write(JSON.stringify({ approve }));
-			expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: approve`);
-		}
+	test("the removed key is refused as any unknown key is, naming it", () => {
+		const path = write(JSON.stringify({ approve: ["notes_append"] }));
+		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: approve: Unrecognized key: "approve"`);
 	});
 });
 

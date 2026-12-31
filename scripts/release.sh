@@ -5,7 +5,9 @@
 # released something newer. --rollback allows it, and releasing an already unpacked commit then only moves `current`,
 # except across a db change an older release cannot run: a rollback past cde5668 (schema 3) needs the db backup taken
 # before the first start on it, and one past ed79b41 (schema 3 still, pi.tool tasks version 5) needs it too unless the
-# db holds no unfinished pi.tool task (ARCHITECTURE.md, "Release"). A first install, with no `current`, is not checked.
+# db holds no unfinished pi.tool task. A rollback past f9aa41e first needs prod's mcp.json back on read-only permissions,
+# as older releases run MCP writes unapproved (ARCHITECTURE.md, "Release"). A first install, with no `current`, is not
+# checked.
 #   scripts/release.sh [--rollback] [ref=HEAD]
 set -eu
 

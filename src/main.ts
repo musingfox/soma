@@ -39,7 +39,13 @@ import { keepJobsFile } from "./core/extensions/dispatch/sidecar.ts";
 import { inspectExtension } from "./core/extensions/inspect/index.ts";
 import { interfaces } from "./core/extensions/interfaces/index.ts";
 import { language } from "./core/extensions/language/index.ts";
-import { connectStdio, loadMcpConfig, mcpExtension, mcpTools, unprovided } from "./core/extensions/mcp/index.ts";
+import {
+	connectStdio,
+	loadMcpConfig,
+	mcpExtension,
+	mcpTools,
+	runsWithoutApproval,
+} from "./core/extensions/mcp/index.ts";
 import { memory } from "./core/extensions/memory/index.ts";
 import { REFLECTION_PERIOD_MS, reflection } from "./core/extensions/reflection/index.ts";
 import { schedule } from "./core/extensions/schedule/index.ts";
@@ -144,15 +150,14 @@ const dreams = dreamWiring(config, storage);
 const on = new Set<string>(config.telegram ? [TELEGRAM_KIND] : []);
 // What each interface can show, by the entry kind of its inputs; a round one of them started is that interface's.
 const texts = { [TELEGRAM_KIND]: TELEGRAM_ABILITIES, [TERMINAL_KIND]: TERMINAL_ABILITIES, [WEB_KIND]: WEB_ABILITIES };
-// The MCP tools whose every call waits for the human's press, and runs by host code on allow.
-const approve = new Set(config.approve);
+// Every MCP tool its server does not mark read-only waits for the human's press, and runs by host code on allow.
 const mcpExtensions = await Promise.all(
-	mcpClients.map(({ name, client }) =>
-		mcpExtension(name, client, { approve, storage, interfaces: Object.keys(texts) }),
-	),
+	mcpClients.map(async ({ name, client }) => {
+		const extension = await mcpExtension(name, client, { storage, interfaces: Object.keys(texts) });
+		console.error(runsWithoutApproval(name, extension));
+		return extension;
+	}),
 );
-for (const name of unprovided(approve, mcpExtensions))
-	console.error(`[soma] approve: no connected MCP server provides ${name}`);
 const checkins = checkinWiring(
 	config,
 	mcpExtensions.flatMap((extension) => (extension.tools ?? []).map((tool) => tool.name)),

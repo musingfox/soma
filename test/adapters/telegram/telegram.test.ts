@@ -395,7 +395,8 @@ test("a message with no text has its keys reported, never their values, and one 
 		"chat_owner_changed",
 	];
 
-	raw(500, { photo: [{ file_id: "secret-file" }], caption: "看這張圖" });
+	// A document that is no picture: a photo is taken since 2027-01-02.
+	raw(500, { document: { file_id: "secret-file", mime_type: "application/pdf" }, caption: "看這份文件" });
 	raw(501, { forum_topic_created: { name: "pick", icon_color: 0 }, message_thread_id: 501, is_topic_message: true });
 	raw(502, { pinned_message: { message_id: 9, chat: { id: CHAT }, date: 1 } });
 	raw(503, { sticker: { file_id: "s" } }, 7);
@@ -415,7 +416,7 @@ test("a message with no text has its keys reported, never their values, and one 
 	const service = (id: number, field: string, keys: string[]) =>
 		`telegram: message ${id} is a service message (${field}) with no text, so soma answered nothing; its keys: ${keys.join(", ")}`;
 	expect(onError.mock.calls.map(([error]) => (error instanceof Error ? error.message : String(error)))).toEqual([
-		"telegram: message 500 has no text, so soma took nothing from it; its keys: caption, chat, date, message_id, photo",
+		"telegram: message 500 has no text, so soma took nothing from it; its keys: caption, chat, date, document, message_id",
 		service(501, "forum_topic_created", [
 			"chat",
 			"date",

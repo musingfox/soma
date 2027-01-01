@@ -71,6 +71,15 @@ async function setup() {
 
 const pause = () => new Promise((resolve) => setTimeout(resolve, 50));
 
+const notice = (card: string) =>
+	({
+		type: "notice",
+		kind: "report",
+		class: "outcome",
+		content: `${card} 完成`,
+		job: { key: `card:${card}`, name: card },
+	}) as const;
+
 test("the board lists what waits for the human first, then what runs, then the rest, newest first", () => {
 	const text = boardText(
 		[
@@ -120,6 +129,27 @@ test("a job that has waited for the human over three days is set aside among the
 		["old-ask", "⚪ 擱置"],
 		["old-block", "⚪ 擱置"],
 	]);
+});
+
+test("a card with a link is named by it, and one without keeps its code span", () => {
+	const text = boardText(
+		[job("pick"), job("other", { updated: "2027-01-01T05:00:00.000Z" })],
+		"UTC",
+		NOW,
+		new Map([["pick", "https://t.me/soma_bot/7"]]),
+	);
+	expect(text).toContain("- 🟢 進行中 [pick](https://t.me/soma_bot/7)（`soma`，1/1 06:05）");
+	expect(text).toContain("- 🟢 進行中 `other`（`soma`，1/1 05:00）");
+});
+
+test("a name shows as written inside its link: every markdown punctuation mark is escaped", () => {
+	const punctuation = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~";
+	const name = `notes.md [a]_b*c\`d\\e ${punctuation}`;
+	const url = "https://t.me/soma_bot/7";
+	const escaped = [...name].map((each) => (punctuation.includes(each) ? `\\${each}` : each)).join("");
+	expect(boardText([job(name)], "UTC", NOW, new Map([[name, url]]))).toContain(`- 🟢 進行中 [${escaped}](${url})（`);
+	expect(boardText([job("a\n b")], "UTC", NOW, new Map([["a\n b", url]]))).toContain(`[a b](${url})（`);
+	expect(boardText([job(" ")], "UTC", NOW, new Map([[" ", url]]))).toContain(`[\\?](${url})（`);
 });
 
 test("a board keeps to its rows and counts the rest, and a name cannot end its code span", () => {
@@ -237,7 +267,10 @@ test("/jobs in a job's topic shows the board there and never reaches the agent; 
 
 	api.deliver("/jobs", CHAT, undefined, thread);
 	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
-	expect(api.sent[1]).toMatchObject({ thread, text: boardText([job("pick")], "Asia/Taipei", NOW) });
+	expect(api.sent[1]).toMatchObject({
+		thread,
+		text: boardText([job("pick")], "Asia/Taipei", NOW, new Map([["pick", `https://t.me/soma_bot/${thread}`]])),
+	});
 	expect(human.prompts).toEqual([]);
 
 	api.deliver("/jobs 有幾個", CHAT, undefined, thread);
@@ -256,4 +289,106 @@ test("the chat's command menu lists /jobs, and /soma only with topics", async ()
 		[["jobs"], ["jobs", "soma"]],
 	);
 	expect(api.commands[0]?.scope).toEqual({ type: "chat", chat_id: CHAT });
+});
+
+test("with topics, the board gains a job's link when its topic is made, and changes or drops it when it is replaced or forgotten", async () => {
+	const { api, root, jobs, start } = await setup();
+	api.username = "board_bot";
+	const jobTopics = openJobTopics(root, TELEGRAM, context);
+	await openJobTopics(root, "chat.telegram/another-bot", context).record("card:other", 99);
+	const listed = [job("pick"), job("other", { updated: "2027-01-01T05:00:00.000Z" })];
+	jobs.show(listed);
+	const { human } = start({ topics: true, jobTopics });
+	const board = (thread?: number) =>
+		boardText(
+			listed,
+			"Asia/Taipei",
+			NOW,
+			new Map(thread === undefined ? [] : [["pick", `https://t.me/board_bot/${thread}`]]),
+		);
+	const lastEdit = () => api.edits.at(-1)?.text;
+
+	api.deliver("/jobs", CHAT);
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	expect(api.sent[0]?.text).toBe(board());
+
+	human.emit(notice("pick"));
+	await vi.waitFor(() => expect(lastEdit()).toBe(board(api.topics[0]?.message_thread_id)));
+
+	api.deleteTopic(api.topics[0]?.message_thread_id ?? 0);
+	human.emit(notice("pick"));
+	await vi.waitFor(() => expect(api.topics).toHaveLength(2));
+	await vi.waitFor(() => expect(lastEdit()).toBe(board(api.topics[1]?.message_thread_id)));
+
+	api.deleteTopic(api.topics[1]?.message_thread_id ?? 0);
+	api.failing.add("createForumTopic");
+	human.emit(notice("pick"));
+	await vi.waitFor(async () => expect(await jobTopics.find("card:pick")).toBeUndefined());
+	await vi.waitFor(() => expect(lastEdit()).toBe(board()));
+	expect(api.sent.filter(({ text }) => text.startsWith("**工作看板**"))).toHaveLength(1);
+});
+
+test("a restart's first edit keeps the links, named by the one getMe each process asks", async () => {
+	const { api, root, jobs, start } = await setup();
+	const jobTopics = openJobTopics(root, TELEGRAM, context);
+	jobs.show([job("pick")]);
+	const first = start({ topics: true, jobTopics });
+	first.human.emit(notice("pick"));
+	await vi.waitFor(async () => expect(await jobTopics.find("card:pick")).toBeDefined());
+	const thread = api.topics[0]?.message_thread_id;
+	api.deliver("/jobs", CHAT);
+	await vi.waitFor(() =>
+		expect(api.sent.some(({ text }) => text.includes(`(https://t.me/soma_bot/${thread})`))).toBe(true),
+	);
+	await pause();
+	await first.stop();
+
+	api.username = "renamed_bot";
+	const done = [job("pick", { status: "done", outcome: "完成" })];
+	jobs.show(done);
+	const { onError } = start({ topics: true, jobTopics });
+	await vi.waitFor(() => expect(api.edits).toHaveLength(1));
+	expect(api.edits[0]?.text).toBe(
+		boardText(done, "Asia/Taipei", NOW, new Map([["pick", `https://t.me/renamed_bot/${thread}`]])),
+	);
+	expect(api.methods.filter((method) => method === "getMe")).toHaveLength(2);
+	expect(onError).not.toHaveBeenCalled();
+});
+
+test("with topics off, or the bot's topics off, a job's topic gets no link, and off getMe is not asked", async () => {
+	const { api, root, jobs, start } = await setup();
+	const jobTopics = openJobTopics(root, TELEGRAM, context);
+	await jobTopics.record("card:pick", 5);
+	jobs.show([job("pick")]);
+	const off = start({ jobTopics });
+	api.deliver("/jobs", CHAT);
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	expect(api.sent[0]?.text).toBe(boardText([job("pick")], "Asia/Taipei", NOW));
+	expect(api.methods).not.toContain("getMe");
+	await pause();
+	await off.stop();
+
+	api.hasTopics = false;
+	start({ topics: true, jobTopics });
+	api.deliver("/jobs", CHAT);
+	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
+	expect(api.methods).toContain("getMe");
+	expect(api.sent[1]?.text).toBe(boardText([job("pick")], "Asia/Taipei", NOW));
+});
+
+test("a failure to read the topics is reported, and the board is shown without links", async () => {
+	const { api, root, jobs, start } = await setup();
+	const stored = openJobTopics(root, TELEGRAM, context);
+	await stored.record("card:pick", 5);
+	const jobTopics = { ...stored, find: () => Promise.reject(new Error("the db is closed")) };
+	jobs.show([job("pick")]);
+	const { onError } = start({ topics: true, jobTopics });
+	api.deliver("/jobs", CHAT);
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
+	expect(api.sent[0]?.text).toBe(boardText([job("pick")], "Asia/Taipei", NOW));
+	expect(onError).toHaveBeenCalledWith(
+		expect.objectContaining({
+			message: expect.stringMatching(/^board: the topics could not be read.*the db is closed$/),
+		}),
+	);
 });

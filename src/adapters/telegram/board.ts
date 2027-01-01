@@ -1,3 +1,4 @@
+import type { JobTopics } from "../../ports/job-topics.ts";
 import type { BoardMessage, JobsView, JobView } from "../../ports/jobs.ts";
 
 /** The jobs a board lists: a phone screen of them. The dispatch list keeps every job ever dispatched. */
@@ -30,11 +31,24 @@ const rank = (job: JobView, now: number) => (needsHuman(job, now) ? 0 : job.stat
 // A code span keeps Telegram from linking a name such as `notes.md`; a backtick would end the span.
 const code = (text: string) => `\`${text.replace(/[\s`]+/g, " ").trim() || "?"}\``;
 
+// Every ASCII punctuation mark is escaped, so a name shows as written inside a link and never ends it.
+const linked = (text: string, url: string) =>
+	`[${(text.replace(/\s+/g, " ").trim() || "?").replace(/[!-/:-@[-`{-~]/g, "\\$&")}](${url})`;
+
+const listed = (jobs: readonly JobView[], now: number) =>
+	[...jobs].sort((a, b) => rank(a, now) - rank(b, now) || b.updated.localeCompare(a.updated)).slice(0, BOARD_ROWS);
+
 /**
  * The board as rich-message markdown: what waits for the human first, then what runs, then the rest, newest first. A
- * list and not a table, whose narrow columns break a card's name on a phone.
+ * list and not a table, whose narrow columns break a card's name on a phone. A card in `links` is named by a link to
+ * the URL it gives.
  */
-export function boardText(jobs: readonly JobView[], timeZone: string, now: number): string {
+export function boardText(
+	jobs: readonly JobView[],
+	timeZone: string,
+	now: number,
+	links: ReadonlyMap<string, string> = new Map(),
+): string {
 	if (jobs.length === 0) return "**工作看板**\n\n目前沒有工作。";
 	const time = new Intl.DateTimeFormat("zh-TW", {
 		timeZone,
@@ -44,13 +58,13 @@ export function boardText(jobs: readonly JobView[], timeZone: string, now: numbe
 		minute: "2-digit",
 		hourCycle: "h23",
 	});
-	const sorted = [...jobs].sort((a, b) => rank(a, now) - rank(b, now) || b.updated.localeCompare(a.updated));
-	const rows = sorted.slice(0, BOARD_ROWS).map((job) => {
+	const rows = listed(jobs, now).map((job) => {
 		const repo = job.repo?.split("/").filter(Boolean).at(-1);
 		// The space between date and time depends on the ICU data of the Node that runs.
 		const at = time.format(new Date(job.updated)).replace(/\s+/g, " ");
 		const where = [...(repo === undefined ? [] : [code(repo)]), at].join("，");
-		return `- ${label(job, now)} ${code(job.card)}（${where}）`;
+		const url = links.get(job.card);
+		return `- ${label(job, now)} ${url === undefined ? code(job.card) : linked(job.card, url)}（${where}）`;
 	});
 	const waiting = jobs.filter((job) => needsHuman(job, now)).length;
 	const working = jobs.filter((job) => job.status === "working").length;
@@ -62,6 +76,24 @@ export function boardText(jobs: readonly JobView[], timeZone: string, now: numbe
 	].join("\n\n");
 }
 
+/**
+ * By card, the link to the topic `topics` records for the job, which opens it in the private chat of the bot `bot`
+ * names (Bot API 10.4: https://core.telegram.org/bots/api-changelog); none while `bot` names none.
+ */
+export const topicLinks =
+	(bot: () => Promise<string | undefined>, topics: JobTopics) =>
+	async (cards: readonly string[]): Promise<ReadonlyMap<string, string>> => {
+		const username = await bot();
+		if (username === undefined) return new Map();
+		const threads = await Promise.all(cards.map((card) => topics.find(`card:${card}`)));
+		return new Map(
+			cards.flatMap((card, at) => {
+				const thread = threads[at];
+				return thread === undefined ? [] : [[card, `https://t.me/${username}/${thread}`] as const];
+			}),
+		);
+	};
+
 export interface JobsBoardOptions {
 	readonly jobs: JobsView;
 	readonly message: BoardMessage;
@@ -71,6 +103,8 @@ export interface JobsBoardOptions {
 	readonly post: (markdown: string, thread: number | undefined) => Promise<number | undefined>;
 	readonly edit: (messageId: number, markdown: string) => Promise<unknown>;
 	readonly onError: (error: unknown) => void;
+	/** By card, the link each of `cards` is named by; a failure is reported and the board goes without links. */
+	readonly links?: (cards: readonly string[]) => Promise<ReadonlyMap<string, string>>;
 }
 
 /**
@@ -78,7 +112,7 @@ export interface JobsBoardOptions {
  * of the jobs edits the newest. Everything runs one at a time, and an edit takes the jobs as they are when it runs, so
  * changes that came meanwhile go as one edit.
  */
-export function jobsBoard({ jobs, message, timeZone, now, post, edit, onError }: JobsBoardOptions) {
+export function jobsBoard({ jobs, message, timeZone, now, post, edit, onError, links }: JobsBoardOptions) {
 	// What the newest board shows, as far as this process knows; none after a restart, whose first edit brings it up to date.
 	let shown: string | undefined;
 	let last: Promise<void> = Promise.resolve();
@@ -86,16 +120,23 @@ export function jobsBoard({ jobs, message, timeZone, now, post, edit, onError }:
 	const run = (step: () => Promise<void>) => {
 		last = last.then(step).catch(onError);
 	};
-	const text = () => {
-		const listed = jobs.current();
-		return listed === undefined ? undefined : boardText(listed, timeZone, now());
+	const text = async () => {
+		const current = jobs.current();
+		if (current === undefined) return undefined;
+		const at = now();
+		const found = await links?.(listed(current, at).map(({ card }) => card)).catch((error: unknown) => {
+			const reason = error instanceof Error ? error.message : String(error);
+			onError(new Error(`board: the topics could not be read, so the board links none: ${reason}`, { cause: error }));
+			return undefined;
+		});
+		return boardText(current, timeZone, at, found);
 	};
 	const update = () => {
 		if (queued) return;
 		queued = true;
 		run(async () => {
 			queued = false;
-			const next = text();
+			const next = await text();
 			if (next === undefined || next === shown) return;
 			const board = await message.find();
 			if (board === undefined) return;
@@ -106,9 +147,11 @@ export function jobsBoard({ jobs, message, timeZone, now, post, edit, onError }:
 	update();
 	const unsubscribe = jobs.subscribe(update);
 	return {
+		/** Brings the newest board up to date when what it links to changed, with no change of the jobs. */
+		refresh: update,
 		show: (thread: number | undefined) =>
 			run(async () => {
-				const next = text();
+				const next = await text();
 				if (next === undefined) {
 					await post("現在讀不到工作清單，請稍後再試。", thread);
 					return;

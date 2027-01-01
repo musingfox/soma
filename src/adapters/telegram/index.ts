@@ -136,14 +136,24 @@ type PartsExtra = {
 
 const REQUEST_PREFIX = "telegram:";
 
+/** The bot `token` is for: its id, the part before the colon, which a new token of the same bot keeps. */
+const botOf = (token: string) => token.split(":", 1)[0];
+
 /**
- * The message from the chat an input's requestId names, `telegram:<message>`, and for one written in a job's topic,
- * `telegram:<message>@<thread>`, that topic, which the round's answer, draft and failure go to: the requestId is what
- * the core keeps of the input, so they go there after a restart too. None for any other, such as a press's.
+ * The client whose delivery records, item messages and job topics are the bot's that `token` is for. Message and topic
+ * ids count from the start again in another bot's chat, so what was recorded of one bot's must not be found by another's.
  */
-function inputOf(requestId: string): { messageId: number; thread?: number } | undefined {
-	if (!requestId.startsWith(REQUEST_PREFIX)) return undefined;
-	const [, message, thread] = /^(\d+)(?:@(\d+))?$/.exec(requestId.slice(REQUEST_PREFIX.length)) ?? [];
+export const recordsClient = (token: string) => `${ENTRY_KIND}:${botOf(token)}`;
+
+/**
+ * The message from the chat an input's requestId names, `telegram:<bot>/<message>`, and for one written in a job's
+ * topic, `telegram:<bot>/<message>@<thread>`, that topic, which the round's answer, draft and failure go to: the
+ * requestId is what the core keeps of the input, so they go there after a restart too. `prefix` is the part before the
+ * message. None for any other, such as a press's or one written to another bot.
+ */
+function parseInput(prefix: string, requestId: string): { messageId: number; thread?: number } | undefined {
+	if (!requestId.startsWith(prefix)) return undefined;
+	const [, message, thread] = /^(\d+)(?:@(\d+))?$/.exec(requestId.slice(prefix.length)) ?? [];
 	if (message === undefined) return undefined;
 	return { messageId: Number(message), ...(thread !== undefined && { thread: Number(thread) }) };
 }
@@ -694,6 +704,9 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
  */
 export async function runTelegram(options: TelegramOptions): Promise<void> {
 	const { human, chatId, signal } = options;
+	// The core admits a requestId once in the whole conversation, and another bot's messages count from 1 again.
+	const inputPrefix = `${REQUEST_PREFIX}${botOf(options.token)}/`;
+	const inputOf = (requestId: string) => parseInput(inputPrefix, requestId);
 	const onError = options.onError ?? ((error) => console.error("[soma] telegram:", errorForLog(error)));
 	// A FormData body goes as multipart, which fetch labels itself, boundary included. A call that passes no signal of
 	// its own is aborted after `callMs`; one that does (getUpdates, the drafts) keeps its own bound, or none, and so does
@@ -1579,11 +1592,11 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		} else if (event.type === "replied") {
 			// The text of a reply from this chat that waited after the no went, or will not: told as a reply to it, in its
 			// topic, which only this process knows; after a restart, Telegram puts a reply to it there all the same.
-			const messageId = Number(event.requestId.slice(REQUEST_PREFIX.length));
+			const messageId = inputOf(event.requestId)?.messageId;
+			if (messageId === undefined) return;
 			const thread = waitingIn.get(messageId);
 			waitingIn.delete(messageId);
-			if (mine && Number.isInteger(messageId))
-				send(replyText(event.outcome), undefined, { replyTo: messageId, thread });
+			send(replyText(event.outcome), undefined, { replyTo: messageId, thread });
 		}
 	});
 	/**
@@ -1593,8 +1606,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	 * nothing.
 	 */
 	const stopPress = async (draftId: number) => {
-		const requestId =
-			[...drafts].find(([, round]) => round.messageId === draftId)?.[0] ?? `${REQUEST_PREFIX}${draftId}`;
+		const requestId = [...drafts].find(([, round]) => round.messageId === draftId)?.[0] ?? `${inputPrefix}${draftId}`;
 		// The press took the draft off the screen, and a draft sent after it shows there again for up to 30 seconds
 		// (seen on a real client on 2026-11-18), so none goes while the core is asked.
 		const round = drafts.get(requestId);
@@ -1715,7 +1727,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		try {
 			outcome = await human.reply(target, text, {
 				entry: { kind: ENTRY_KIND, data: { messageId } },
-				requestId: `${REQUEST_PREFIX}${messageId}`,
+				requestId: `${inputPrefix}${messageId}`,
 			});
 		} catch (error) {
 			if (!signal.aborted) onError(error);
@@ -1733,7 +1745,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		// the reply was written in.
 		if (outcome.sent === "pending") {
 			if (thread !== undefined) waitingIn.set(messageId, thread);
-			react(`${REQUEST_PREFIX}${messageId}`, "received");
+			react(`${inputPrefix}${messageId}`, "received");
 		} else send(replyText(outcome), undefined, { replyTo: messageId, thread });
 	};
 
@@ -1764,7 +1776,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		try {
 			outcome = await human.prompt(job, message.text, {
 				entry: { kind: ENTRY_KIND, data: { messageId: message.message_id, thread, job } },
-				requestId: `${REQUEST_PREFIX}${message.message_id}@${thread}`,
+				requestId: `${inputPrefix}${message.message_id}@${thread}`,
 			});
 		} catch (error) {
 			if (!signal.aborted) onError(error);
@@ -1784,7 +1796,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		const asked = about && SOMA_COMMAND.exec(message.text);
 		if (about !== undefined && !asked) return jobPrompt(message, about);
 		const text = asked ? message.text.slice(asked[0].length).trim() : message.text;
-		const requestId = `${REQUEST_PREFIX}${message.message_id}${about === undefined ? "" : `@${about.thread}`}`;
+		const requestId = `${inputPrefix}${message.message_id}${about === undefined ? "" : `@${about.thread}`}`;
 		open(requestId);
 		await human.submit({
 			content: about === undefined ? text : topicContent(text, about),

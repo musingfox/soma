@@ -84,7 +84,7 @@ export async function runMultipartRecoverySmoke() {
 		children.push(second);
 		await probe("child two's resumed part held at the endpoint", () => (api.holding > 0 ? true : undefined));
 		await probe("child two's answer to the second input", () =>
-			line(second, "answer", (each) => each.requestId === `telegram:${next.message.message_id}`),
+			line(second, "answer", (each) => each.requestId === `telegram:123456/${next.message.message_id}`),
 		);
 		check(
 			api.receipts.length === killedAt,

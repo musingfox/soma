@@ -7,6 +7,13 @@ export interface JobTopic {
 	readonly notice?: string;
 }
 
+/** A recorded topic as a look for finished jobs' topics takes it: the last activity there, epoch ms, once one is kept. */
+export interface RecordedTopic {
+	readonly job: string;
+	readonly thread: number;
+	readonly active?: number;
+}
+
 /**
  * The topic each job's notices go to in a client's chat, by the job's key (`NoticeJob.key`): the thread of the topic the
  * client made for the job, recorded in soma's db, so after a restart the job's notices go on in the topic its earlier
@@ -27,4 +34,11 @@ export interface JobTopics {
 	noticed(job: NoticeJob, thread: number, notice: string): Promise<void>;
 	/** The job whose topic is `thread`, if one is recorded. */
 	ofThread(thread: number): Promise<JobTopic | undefined>;
+	/** Every topic recorded, oldest first. */
+	recorded(): Promise<RecordedTopic[]>;
+	/**
+	 * Records `at` as the last activity in topic `thread`, a message soma sent there or the human wrote or pressed there,
+	 * unless a later one is kept; a topic not recorded is left.
+	 */
+	active(thread: number, at: number): Promise<void>;
 }

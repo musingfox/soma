@@ -14,7 +14,13 @@ import { afterEach, expect, test, vi } from "vitest";
 import { FakeAgentPort } from "../../../src/adapters/fake-agent/index.ts";
 import { FakeHumanPort } from "../../../src/adapters/fake-human/index.ts";
 import { FakeBotApi, type SentMessage } from "../../../src/adapters/fake-telegram/index.ts";
-import { replyText, runTelegram, splitMessage, type TelegramOptions } from "../../../src/adapters/telegram/index.ts";
+import {
+	recordsClient,
+	replyText,
+	runTelegram,
+	splitMessage,
+	type TelegramOptions,
+} from "../../../src/adapters/telegram/index.ts";
 import { SPEECH_TOKENS, speechWriter } from "../../../src/adapters/telegram/voice.ts";
 import { directModel } from "../../../src/core/direct-model.ts";
 import { HUMAN_CHOSEN, HUMAN_TYPED, type Job } from "../../../src/core/domain/dispatch.ts";
@@ -314,7 +320,7 @@ test("only this client's inputs get reactions", async () => {
 
 	human.emit({ type: "notice", kind: "forwarded", requestId: "terminal:1" });
 	human.emit({ type: "answer", requestId: "schedule:4", content: "提醒你：喝水", class: "outcome" });
-	human.emit({ type: "notice", kind: "forwarded", requestId: "telegram:5" });
+	human.emit({ type: "notice", kind: "forwarded", requestId: "telegram:123/5" });
 
 	await vi.waitFor(() => expect(api.reactions).toHaveLength(1));
 	await new Promise((resolve) => setTimeout(resolve, 100));
@@ -369,7 +375,7 @@ test("each message becomes an input keyed by its message id; other chats are ign
 	expect(human.inputs[0]).toEqual({
 		content: "派 b",
 		entry: { kind: "chat.telegram", data: { messageId: mine.message.message_id } },
-		requestId: `telegram:${mine.message.message_id}`,
+		requestId: `telegram:123/${mine.message.message_id}`,
 	});
 });
 
@@ -435,7 +441,7 @@ test("only this client's answers, schedule rounds and notices reach the chat", a
 	human.emit({ type: "answer", requestId: "agent:b:1", content: "another wake" });
 	human.emit({ type: "run", state: "working" });
 	human.emit({ type: "job", card: "a", agent: "a", status: { state: "done" } });
-	human.emit({ type: "answer", requestId: "telegram:9", content: "mine" });
+	human.emit({ type: "answer", requestId: "telegram:123/9", content: "mine" });
 	human.emit({ type: "answer", requestId: "schedule:4", content: "提醒你：喝水", class: "outcome" });
 	human.emit({ type: "notice", kind: "report", class: "outcome", content: "報告：a 完成" });
 	human.emit({ type: "notice", kind: "question", class: "action", content: "a 要密碼" });
@@ -458,8 +464,8 @@ test("a text over 32768 bytes of UTF-8 arrives whole as ordered HTML parts; one 
 	// 32769 bytes in 10923 characters, which a rich message would take: the bytes are what counts.
 	const wide = "好".repeat(10923);
 
-	human.emit({ type: "answer", requestId: "telegram:1", content: wide });
-	human.emit({ type: "answer", requestId: "telegram:2", content: "x".repeat(32768) });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: wide });
+	human.emit({ type: "answer", requestId: "telegram:123/2", content: "x".repeat(32768) });
 	human.emit({ type: "notice", kind: "report", class: "outcome", content: "after" });
 
 	await vi.waitFor(() => expect(api.sent).toHaveLength(5));
@@ -541,8 +547,8 @@ test("every message is recorded before its first try, in order, and turns delive
 		},
 	}));
 
-	human.emit({ type: "answer", requestId: "telegram:1", content: "好".repeat(10923) });
-	human.emit({ type: "answer", requestId: "telegram:2", content: "short" });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: "好".repeat(10923) });
+	human.emit({ type: "answer", requestId: "telegram:123/2", content: "short" });
 
 	await vi.waitFor(async () => expect((await records()).map(({ state }) => state)).toEqual(["delivered", "delivered"]));
 	expect(calls).toEqual([
@@ -608,7 +614,7 @@ test("a part Telegram refuses ends the record failed; a part a stop cuts leaves 
 	const { api, apiBase } = await bot();
 	api.refusing.set("sendMessage", 1);
 	const first = await recording(refused, apiBase);
-	refused.emit({ type: "answer", requestId: "telegram:1", content: "好".repeat(10923) });
+	refused.emit({ type: "answer", requestId: "telegram:123/1", content: "好".repeat(10923) });
 	await vi.waitFor(async () => expect((await first.records())[0]?.state).toBe("failed"));
 	expect(await first.records()).toEqual([
 		expect.objectContaining({
@@ -622,7 +628,7 @@ test("a part Telegram refuses ends the record failed; a part a stop cuts leaves 
 	const cut = new FakeHumanPort();
 	api.stalling.add("sendMessage");
 	const second = await recording(cut, apiBase);
-	cut.emit({ type: "answer", requestId: "telegram:2", content: "好".repeat(10923) });
+	cut.emit({ type: "answer", requestId: "telegram:123/2", content: "好".repeat(10923) });
 	await vi.waitFor(() => expect(api.holding).toBe(1));
 	await second.stop();
 	await vi.waitFor(() => expect(api.aborted).toEqual(["sendMessage"]));
@@ -640,8 +646,8 @@ test("a part Telegram accepts with no message in its answer is recorded with rec
 	api.answering.set("sendMessage", [{ ok: true, result: null }]);
 	const { records, onError } = await recording(human, apiBase);
 
-	human.emit({ type: "answer", requestId: "telegram:1", content: WIDE });
-	human.emit({ type: "answer", requestId: "telegram:2", content: "after" });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: WIDE });
+	human.emit({ type: "answer", requestId: "telegram:123/2", content: "after" });
 
 	await vi.waitFor(() => expect(api.sent.map(({ text }) => text.length)).toEqual([4096, 2731, "after".length]));
 	await vi.waitFor(async () =>
@@ -677,8 +683,8 @@ test("a throw while a message goes is reported, and the messages after it still 
 		return running;
 	});
 
-	human.emit({ type: "answer", requestId: "telegram:1", content: WIDE });
-	human.emit({ type: "answer", requestId: "telegram:2", content: "after" });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: WIDE });
+	human.emit({ type: "answer", requestId: "telegram:123/2", content: "after" });
 
 	await vi.waitFor(() => expect(api.sent.map(({ text }) => text.length)).toEqual([4096, "after".length]));
 	expect(onError).toHaveBeenCalledWith(new Error("seam"));
@@ -694,8 +700,8 @@ test("a receipt that cannot be written stops the message's parts; the next start
 		},
 	}));
 
-	human.emit({ type: "answer", requestId: "telegram:1", content: WIDE });
-	human.emit({ type: "answer", requestId: "telegram:2", content: "after" });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: WIDE });
+	human.emit({ type: "answer", requestId: "telegram:123/2", content: "after" });
 
 	await vi.waitFor(() => expect(api.sent.map(({ text }) => text.length)).toEqual([4096, "after".length]));
 	expect(first.onError).toHaveBeenCalledWith(new Error("disk full"));
@@ -813,9 +819,9 @@ test("a message that cannot reach Telegram goes again until it does, once, and t
 	const { records, onError } = await recording(human, apiBase);
 	await api.unreachable();
 
-	human.emit({ type: "answer", requestId: "telegram:1", content: "**one**" });
-	human.emit({ type: "answer", requestId: "telegram:2", content: WIDE });
-	human.emit({ type: "answer", requestId: "telegram:3", content: "three" });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: "**one**" });
+	human.emit({ type: "answer", requestId: "telegram:123/2", content: WIDE });
+	human.emit({ type: "answer", requestId: "telegram:123/3", content: "three" });
 	await vi.waitFor(() => expect(resent(onError)).toHaveLength(1));
 	await pause();
 	expect(api.methods).toEqual([]);
@@ -844,7 +850,7 @@ test("an HTML part that cannot reach Telegram goes again until it does, once, an
 	const { records, onError } = await recording(human, apiBase);
 	api.stalling.add("sendMessage");
 
-	human.emit({ type: "answer", requestId: "telegram:1", content: WIDE });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: WIDE });
 	await vi.waitFor(() => expect(api.holding).toBe(1));
 	await api.unreachable();
 	api.stalling.delete("sendMessage");
@@ -869,7 +875,7 @@ test("a message whose connection is cut after Telegram took it goes again, and m
 	api.cutting.set("sendMessage", 1);
 
 	human.emit({ type: "notice", kind: "question", class: "action", content: "**one**", choices });
-	human.emit({ type: "answer", requestId: "telegram:2", content: WIDE });
+	human.emit({ type: "answer", requestId: "telegram:123/2", content: WIDE });
 
 	await vi.waitFor(async () => expect((await records()).map(({ state }) => state)).toEqual(["delivered", "delivered"]));
 	expect(api.sent.map(({ rich, text }) => [rich ?? false, text.length])).toEqual([
@@ -895,7 +901,7 @@ test("an answer that is not the Bot API's, such as a proxy's error page, counts 
 	const { onError } = start(human, apiBase);
 	api.answering.set("sendRichMessage", ["<html><body>502 Bad Gateway</body></html>", { result: "no ok" }]);
 
-	human.emit({ type: "answer", requestId: "telegram:1", content: "one" });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: "one" });
 	await vi.waitFor(() => expect(api.sent).toEqual([{ chat_id: CHAT, text: "one", rich: true }]));
 	expect(api.methods.filter((method) => method.startsWith("send"))).toEqual([
 		"sendRichMessage",
@@ -913,8 +919,8 @@ test("a 5xx answer from Telegram's gateway counts as none: the message goes agai
 	api.answering.set("sendRichMessage", [{ ok: false, error_code: 502, description: "Bad Gateway" }]);
 	api.answering.set("sendMessage", [{ ok: false, error_code: 504, description: "Gateway Timeout" }]);
 
-	human.emit({ type: "answer", requestId: "telegram:1", content: "**one**" });
-	human.emit({ type: "answer", requestId: "telegram:2", content: WIDE });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: "**one**" });
+	human.emit({ type: "answer", requestId: "telegram:123/2", content: WIDE });
 
 	await vi.waitFor(async () => expect((await records()).map(({ state }) => state)).toEqual(["delivered", "delivered"]));
 	expect(api.sent.map(({ rich, text }) => [rich ?? false, text === "**one**" ? text : text.length])).toEqual([
@@ -942,7 +948,7 @@ test("a stop while a message goes again leaves it and every message behind it to
 	await api.unreachable();
 
 	human.emit({ type: "notice", kind: "question", class: "action", content: "**one**", choices });
-	human.emit({ type: "answer", requestId: "telegram:2", content: WIDE });
+	human.emit({ type: "answer", requestId: "telegram:123/2", content: WIDE });
 	human.emit({ type: "notice", kind: "report", class: "outcome", content: "three" });
 	await vi.waitFor(() => expect(resent(first.onError)).toHaveLength(1));
 	// The first failure is reported before its part is marked uncertain.
@@ -1009,7 +1015,7 @@ test("a rich message Telegram refuses turns its record to HTML parts, which a re
 	api.dropping.add("sendMessage");
 	const first = await recording(human, apiBase);
 
-	human.emit({ type: "answer", requestId: "telegram:1", content: "**x**" });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: "**x**" });
 	await vi.waitFor(() => expect(resent(first.onError)).toHaveLength(1));
 	// The first failure is reported before its part is marked uncertain.
 	await vi.waitFor(async () => expect((await first.records())[0]?.uncertain).toEqual([0]));
@@ -1073,7 +1079,7 @@ test("a getUpdates answer of an unexpected shape is reported once per attempt, a
 	const { message } = api.deliver("你好", CHAT);
 
 	await vi.waitFor(() => expect(human.inputs.map((input) => input.content)).toEqual(["你好"]));
-	expect(human.inputs[0]?.requestId).toBe(`telegram:${message.message_id}`);
+	expect(human.inputs[0]?.requestId).toBe(`telegram:123/${message.message_id}`);
 	expect(onError.mock.calls.map(([error]) => (error as Error).message)).toEqual([
 		"getUpdates: the response (200) has an unexpected shape: ok: Invalid discriminator value. Expected 'true' | 'false'",
 		"getUpdates: the result has an unexpected shape: (root): Invalid input: expected array, received object",
@@ -1114,8 +1120,8 @@ test("a send that stalls is aborted and goes again, and the next message arrives
 	api.stalling.add("sendRichMessage");
 	const { onError } = start(human, apiBase, vi.fn(), { callMs: 100 });
 
-	human.emit({ type: "answer", requestId: "telegram:1", content: "one" });
-	human.emit({ type: "answer", requestId: "telegram:2", content: "two" });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: "one" });
+	human.emit({ type: "answer", requestId: "telegram:123/2", content: "two" });
 	await vi.waitFor(() => expect(api.aborted).toContain("sendRichMessage"));
 	api.stalling.delete("sendRichMessage");
 	await vi.waitFor(() => expect(api.sent.map((message) => message.text)).toEqual(["one", "two"]));
@@ -1375,7 +1381,7 @@ test("an update that does not parse is reported and skipped, the rest of its bat
 	const good = api.deliver("好的", CHAT);
 
 	await vi.waitFor(() => expect(human.inputs.map((input) => input.content)).toEqual(["好的"]));
-	expect(human.inputs[0]?.requestId).toBe(`telegram:${good.message.message_id}`);
+	expect(human.inputs[0]?.requestId).toBe(`telegram:123/${good.message.message_id}`);
 	expect(api.batches.filter((ids) => ids.includes(bad.update_id))).toEqual([[bad.update_id, good.update_id]]);
 	expect(onError).toHaveBeenCalledOnce();
 	expect(onError).toHaveBeenCalledWith(
@@ -2627,7 +2633,7 @@ test("with topics, the drop of 2026-12-21 rebuilt: message 1020 in a foreign age
 		{ chat_id: CHAT, text: "好。", rich: true },
 	]);
 	const { items: submissions } = await storage.scanSubmissions({ conversationId: root.id }, 50, undefined, context);
-	expect(submissions.some((each) => each.requestId?.startsWith("telegram:1020"))).toBe(false);
+	expect(submissions.some((each) => each.requestId?.startsWith("telegram:123/1020"))).toBe(false);
 	expect(onError.mock.calls.map(([error]) => (error instanceof Error ? error.message : String(error)))).toEqual([
 		"telegram: message 1020 has no text, so soma took nothing from it; its keys: chat, date, from, is_topic_message, message_id, message_thread_id",
 	]);
@@ -2853,7 +2859,7 @@ test("an input from the chat that joins a round after its question is answered a
 	await root.waitForIdle(context);
 	await settle();
 	expect(answersSeen(seen)).toEqual([
-		[`telegram:${message.message_id}`, true],
+		[`telegram:123/${message.message_id}`, true],
 		["telegram:steer", true],
 	]);
 	expect(api.sent.map(({ text, disable_notification }) => [text, disable_notification])).toEqual([
@@ -2885,8 +2891,8 @@ test("a message from the chat sent while a round that asked runs is a round of i
 	await root.waitForIdle(context);
 	await settle();
 	expect(answersSeen(seen)).toEqual([
-		[`telegram:${first.message.message_id}`, true],
-		[`telegram:${second.message.message_id}`, undefined],
+		[`telegram:123/${first.message.message_id}`, true],
+		[`telegram:123/${second.message.message_id}`, undefined],
 	]);
 	expect(api.sent.map(({ text, disable_notification }) => [text, disable_notification])).toEqual([
 		["[問題] 晚餐吃什麼？", undefined],
@@ -3022,7 +3028,7 @@ test("a markdown answer with a table arrives as one rich message holding the mod
 	const { api, apiBase } = await bot();
 	const { onError } = start(human, apiBase);
 
-	human.emit({ type: "answer", requestId: "telegram:1", content: markdownAnswer });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: markdownAnswer });
 	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
 	expect(api.sent[0]).toEqual({ chat_id: CHAT, text: markdownAnswer, rich: true });
 	expect(api.methods.filter((method) => method.startsWith("send"))).toEqual(["sendRichMessage"]);
@@ -3034,7 +3040,7 @@ test("an answer with no text arrives as a rich message saying so", async () => {
 	const { api, apiBase } = await bot();
 	start(human, apiBase);
 
-	human.emit({ type: "answer", requestId: "telegram:1", content: "  " });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: "  " });
 	await vi.waitFor(() => expect(api.sent).toEqual([{ chat_id: CHAT, text: "（這一輪沒有文字回答）", rich: true }]));
 });
 
@@ -3044,7 +3050,7 @@ test("a text whose rich message Telegram refuses arrives as Telegram HTML, and t
 	const { onError } = start(human, apiBase);
 	api.failing.add("sendRichMessage");
 
-	human.emit({ type: "answer", requestId: "telegram:1", content: markdownAnswer });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: markdownAnswer });
 	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
 	expect(api.sent[0]).toEqual({
 		chat_id: CHAT,
@@ -3074,7 +3080,7 @@ test("a rich message that gets no answer is reported once and goes again as a ri
 	const { onError } = start(human, apiBase);
 	api.dropping.add("sendRichMessage");
 
-	human.emit({ type: "answer", requestId: "telegram:1", content: "**x**" });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: "**x**" });
 	const sends = () => api.methods.filter((method) => method.startsWith("send"));
 	await vi.waitFor(() => expect(sends().length).toBeGreaterThanOrEqual(3));
 	expect(new Set(sends())).toEqual(new Set(["sendRichMessage"]));
@@ -3143,7 +3149,7 @@ test("a part Telegram refuses for its entities is resent as plain text, and noth
 	api.refuseEntities = true;
 
 	human.emit({ type: "notice", kind: "question", class: "action", content: "**sure** about `a<b`?", choices });
-	human.emit({ type: "answer", requestId: "telegram:1", content: "*next*" });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: "*next*" });
 	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
 	expect(api.sent[0]).toEqual({
 		chat_id: CHAT,
@@ -3162,7 +3168,7 @@ test("a refusal that is not about entities is reported and not resent", async ()
 	api.failing.add("sendRichMessage");
 	api.failing.add("sendMessage");
 
-	human.emit({ type: "answer", requestId: "telegram:1", content: "**x**" });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: "**x**" });
 	await vi.waitFor(() => expect(onError).toHaveBeenCalledTimes(2));
 	await new Promise((resolve) => setTimeout(resolve, 100));
 	expect(api.methods.filter((method) => method.startsWith("send"))).toEqual(["sendRichMessage", "sendMessage"]);
@@ -3221,8 +3227,8 @@ test("an open round's draft is sent again until its answer or its failure, and t
 	const failed = api.deliver("二", CHAT);
 	await vi.waitFor(() => expect(Math.min(sentFor(answered), sentFor(failed))).toBeGreaterThanOrEqual(3));
 
-	human.emit({ type: "answer", requestId: `telegram:${answered.message.message_id}`, content: "好" });
-	human.emit({ type: "failure", requestId: `telegram:${failed.message.message_id}`, reason: "x" });
+	human.emit({ type: "answer", requestId: `telegram:123/${answered.message.message_id}`, content: "好" });
+	human.emit({ type: "failure", requestId: `telegram:123/${failed.message.message_id}`, reason: "x" });
 	await settle();
 	const after = api.drafts.length;
 	await settle();
@@ -3239,7 +3245,7 @@ test("a message Telegram delivers again while its round is open keeps one refres
 	await vi.waitFor(() => expect(api.drafts.length).toBeGreaterThanOrEqual(2));
 	api.redeliver(update);
 	await vi.waitFor(() => expect(api.reactions).toHaveLength(2));
-	human.emit({ type: "answer", requestId: `telegram:${update.message.message_id}`, content: "好" });
+	human.emit({ type: "answer", requestId: `telegram:123/${update.message.message_id}`, content: "好" });
 
 	await settle();
 	const after = api.drafts.length;
@@ -3301,7 +3307,7 @@ test("a round whose answer does not come stops getting the draft after the limit
 	await settle();
 	expect(api.drafts).toHaveLength(after);
 
-	human.emit({ type: "answer", requestId: `telegram:${message.message_id}`, content: "好" });
+	human.emit({ type: "answer", requestId: `telegram:123/${message.message_id}`, content: "好" });
 	await vi.waitFor(() => expect(api.sent.map((sent) => sent.text)).toEqual(["好"]));
 	await vi.waitFor(() => expect(api.reactions.map(({ emoji }) => emoji)).toEqual(["👀", "👍"]));
 });
@@ -3366,7 +3372,9 @@ function streaming(human: HumanPort, apiBase: string, clock: ReturnType<typeof m
 
 /** Waits until the HumanPort has emitted `content` as the partial of the round of message `messageId`. */
 const partialOf = (seen: SomaEvent[], messageId: number, content: string) =>
-	vi.waitFor(() => expect(seen).toContainEqual({ type: "partial", requestIds: [`telegram:${messageId}`], content }));
+	vi.waitFor(() =>
+		expect(seen).toContainEqual({ type: "partial", requestIds: [`telegram:123/${messageId}`], content }),
+	);
 
 const draftCalls = (api: FakeBotApi) =>
 	api.methods.filter((method) => /Draft$|^sendRichMessage$|^sendMessage$/.test(method));
@@ -3562,7 +3570,7 @@ test("a partial of a round from elsewhere, or of one the chat has no draft for, 
 	const { onError } = streaming(human, apiBase, clock);
 
 	human.emit({ type: "partial", requestIds: ["terminal:1"], content: "別處" });
-	human.emit({ type: "partial", requestIds: ["telegram:99"], content: "重啟前" });
+	human.emit({ type: "partial", requestIds: ["telegram:123/99"], content: "重啟前" });
 	clock.advance(5_000);
 	await settle();
 	expect(api.drafts).toEqual([]);
@@ -3578,8 +3586,8 @@ async function fakeStreaming(clock = manualClock(), draftRefreshMs?: number) {
 	const { message } = api.deliver("一", CHAT);
 	const id = message.message_id;
 	await vi.waitFor(() => expect(api.drafts).toEqual([{ chat_id: CHAT, draft_id: id, text: "", can_stop: true }]));
-	const partial = (content: string) => human.emit({ type: "partial", requestIds: [`telegram:${id}`], content });
-	const answer = (content: string) => human.emit({ type: "answer", requestId: `telegram:${id}`, content });
+	const partial = (content: string) => human.emit({ type: "partial", requestIds: [`telegram:123/${id}`], content });
+	const answer = (content: string) => human.emit({ type: "answer", requestId: `telegram:123/${id}`, content });
 	const draft = (text: string) => ({ chat_id: CHAT, draft_id: id, text, rich: true, can_stop: true });
 	const calls = (method: string) => api.methods.filter((each) => each === method).length;
 	return { human, api, clock, onError, id, partial, answer, draft, calls };
@@ -3698,8 +3706,8 @@ async function flooded(retryAfters: number[]) {
 test("an answer flood control refuses waits each retry_after and goes again, and the messages after it wait their turn", async () => {
 	const { api, clock, onError, answer, floodedFor } = await flooded([3, 5]);
 
-	answer("telegram:1", "答案");
-	answer("telegram:2", "下一則");
+	answer("telegram:123/1", "答案");
+	answer("telegram:123/2", "下一則");
 	await floodedFor(3);
 	clock.advance(2_999);
 	await settle();
@@ -3722,7 +3730,7 @@ test("an answer flood control refuses waits each retry_after and goes again, and
 test("an answer flood control refuses a third time goes by the HTML path at once", async () => {
 	const { api, clock, onError, answer, floodedFor } = await flooded([1, 1, 1]);
 
-	answer("telegram:1", "答案");
+	answer("telegram:123/1", "答案");
 	await floodedFor(1);
 	clock.advance(1_000);
 	await vi.waitFor(() => expect(api.methods.filter((method) => method === "sendRichMessage")).toHaveLength(2));
@@ -3735,14 +3743,14 @@ test("an answer flood control refuses a third time goes by the HTML path at once
 test("an answer whose waits for flood control would pass a minute in all goes by the HTML path at once", async () => {
 	const { api, clock, answer, floodedFor } = await flooded([40, 30, 61]);
 
-	answer("telegram:1", "一");
+	answer("telegram:123/1", "一");
 	await floodedFor(40);
 	clock.advance(40_000);
 	// 40 s and 30 s more would pass the minute: no wait.
 	await vi.waitFor(() => expect(api.sent).toEqual([{ chat_id: CHAT, text: "一", parse_mode: "HTML" }]));
 
 	// One retry_after past the minute alone gets no wait either.
-	answer("telegram:2", "二");
+	answer("telegram:123/2", "二");
 	await vi.waitFor(() => expect(api.sent.map(({ text }) => text)).toEqual(["一", "二"]));
 	expect(api.sent[1]).toEqual({ chat_id: CHAT, text: "二", parse_mode: "HTML" });
 });
@@ -3755,7 +3763,7 @@ test("a message that gets no answer goes again after 1 s, waiting twice as long 
 	streaming(human, apiBase, clock);
 	const tries = () => api.methods.filter((method) => method === "sendRichMessage").length;
 
-	human.emit({ type: "answer", requestId: "telegram:1", content: "one" });
+	human.emit({ type: "answer", requestId: "telegram:123/1", content: "one" });
 	await vi.waitFor(() => expect(tries()).toBe(1));
 	for (const [index, wait] of [1_000, 2_000, 4_000, 8_000, 16_000, 32_000, 60_000, 60_000].entries()) {
 		await settle();
@@ -3829,7 +3837,7 @@ test("a stop pressed on the draft while soma writes ends the round: the reaction
 	);
 
 	api.stopGeneration(id, CHAT);
-	await vi.waitFor(() => expect(seen).toContainEqual({ type: "stopped", requestId: `telegram:${id}` }));
+	await vi.waitFor(() => expect(seen).toContainEqual({ type: "stopped", requestId: `telegram:123/${id}` }));
 	await root.waitForIdle(context);
 	await vi.waitFor(() => expect(api.reactions.map(({ emoji }) => emoji)).toEqual(["👀", "🫡"]));
 	// Past the refresh: the round's draft is over, and nothing was sent in its place.
@@ -3855,10 +3863,10 @@ test("no draft goes while a stop press is asked of the core, and the draft goes 
 
 	const { message } = api.deliver("寫長一點", CHAT);
 	const id = message.message_id;
-	const requestIds = [`telegram:${id}`];
+	const requestIds = [`telegram:123/${id}`];
 	await vi.waitFor(() => expect(api.drafts).toHaveLength(1));
 	api.stopGeneration(id, CHAT);
-	await vi.waitFor(() => expect(human.stop).toHaveBeenCalledWith(`telegram:${id}`));
+	await vi.waitFor(() => expect(human.stop).toHaveBeenCalledWith(`telegram:123/${id}`));
 
 	human.emit({ type: "partial", requestIds, content: "按下之後才寫的" });
 	clock.advance(30_000);
@@ -3972,7 +3980,7 @@ test("a stop names the round of the draft pressed, a pressed option's too; one t
 	const id = message.message_id;
 	await vi.waitFor(() => expect(draftsOf(id)).toBeGreaterThanOrEqual(2));
 	api.stopGeneration(id, CHAT);
-	await vi.waitFor(() => expect(human.stops).toEqual([`telegram:${id}`]));
+	await vi.waitFor(() => expect(human.stops).toEqual([`telegram:123/${id}`]));
 	const before = draftsOf(id);
 	await vi.waitFor(() => expect(draftsOf(id)).toBeGreaterThan(before));
 
@@ -3981,14 +3989,14 @@ test("a stop names the round of the draft pressed, a pressed option's too; one t
 	const press = api.press("ask/q1/o1", CHAT, 99);
 	await vi.waitFor(() => expect(draftsOf(99)).toBeGreaterThanOrEqual(1));
 	api.stopGeneration(press.callback_query.message.message_id, CHAT);
-	await vi.waitFor(() => expect(human.stops).toEqual([`telegram:${id}`, "telegram:ask/q1"]));
+	await vi.waitFor(() => expect(human.stops).toEqual([`telegram:123/${id}`, "telegram:ask/q1"]));
 	await settle();
 	const pressed = draftsOf(99);
 	await settle();
 	expect(draftsOf(99)).toBe(pressed);
 
 	// The stopped event alone ends the draft too, reacts and sends nothing.
-	human.emit({ type: "stopped", requestId: `telegram:${id}` });
+	human.emit({ type: "stopped", requestId: `telegram:123/${id}` });
 	await vi.waitFor(() => expect(api.reactions.at(-1)).toEqual({ message_id: id, emoji: "🫡" }));
 	await settle();
 	const stopped = draftsOf(id);
@@ -4113,4 +4121,29 @@ test("the offer of a hand-off whose repo has a long name still arrives as a butt
 
 test("a reply to an approval is told that only a press decides it", () => {
 	expect(replyText({ sent: false, refusal: "press_only" })).toBe("未送出：這個核准只能按按鈕決定");
+});
+
+test("a message to a new bot is answered though one to the old bot had its message id, in the same conversation", async () => {
+	const { faux, root, human } = await core();
+	faux.setResponses([fauxAssistantMessage("舊的答案"), fauxAssistantMessage("新的答案")]);
+	const old = await bot();
+	const first = start(human, old.apiBase);
+	const before = old.api.deliver("舊 bot 的訊息", CHAT);
+	await vi.waitFor(() => expect(old.api.sent.map(({ text }) => text)).toEqual(["舊的答案"]));
+	await first.stop();
+
+	const token = "456:new";
+	const api = new FakeBotApi(token);
+	const apiBase = await api.listen();
+	cleanup.push(() => api.close());
+	const { onError } = start(human, apiBase, vi.fn(), { token });
+	const after = api.deliver("新 bot 的訊息", CHAT);
+	expect(after.message.message_id).toBe(before.message.message_id);
+	await vi.waitFor(() => expect(api.sent.map(({ text }) => text)).toEqual(["新的答案"]));
+	expect(onError).not.toHaveBeenCalled();
+
+	const topics = openJobTopics(root, recordsClient(TOKEN), context);
+	await topics.record("card:pick", 7);
+	expect(await openJobTopics(root, recordsClient("123:rotated"), context).find("card:pick")).toBe(7);
+	expect(await openJobTopics(root, recordsClient(token), context).find("card:pick")).toBeUndefined();
 });

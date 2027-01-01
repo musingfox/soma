@@ -130,8 +130,8 @@ test("each job's notices go to a topic of its own, made at its first and named f
 	human.emit(notice("pane 在問", PANE));
 	human.emit(notice("摘要：兩件事"));
 	human.emit(notice("pick 完成", PICK));
-	human.emit({ type: "answer", requestId: "telegram:900", content: "好的" });
-	human.emit({ type: "failure", requestId: "telegram:901", reason: "模型出錯" });
+	human.emit({ type: "answer", requestId: "telegram:123/900", content: "好的" });
+	human.emit({ type: "failure", requestId: "telegram:123/901", reason: "模型出錯" });
 	human.emit({ type: "failure", requestId: "schedule:r1:1", reason: "模型出錯", class: "outcome" });
 	human.emit({ type: "answer", requestId: "schedule:r1:2", content: "排程的回答", class: "outcome" });
 	await vi.waitFor(() => expect(api.sent).toHaveLength(8));
@@ -355,7 +355,7 @@ test("a reply written in a topic is answered in that topic, naming it, now or on
 	await vi.waitFor(() => expect(api.reactions).toHaveLength(1));
 	human.emit({
 		type: "replied",
-		requestId: `telegram:${later.message.message_id}`,
+		requestId: `telegram:123/${later.message.message_id}`,
 		outcome: { sent: true, declined: "No" },
 	});
 	await vi.waitFor(() => expect(api.sent).toHaveLength(3));
@@ -395,7 +395,7 @@ test("the answer to a reply whose topic is gone by then goes to the main chat", 
 	api.deleteTopic(thread);
 	human.emit({
 		type: "replied",
-		requestId: `telegram:${reply.message.message_id}`,
+		requestId: `telegram:123/${reply.message.message_id}`,
 		outcome: { sent: true, declined: "No" },
 	});
 	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
@@ -487,7 +487,7 @@ test("a message in a job's topic that starts with /soma is an input about the jo
 	const typed = api.deliver("/soma 這個 PR 的內容是什麼", CHAT, undefined, thread);
 	expect(typed.message.reply_to_message).toMatchObject({ message_id: thread, forum_topic_created: { name: "pick" } });
 	await vi.waitFor(() => expect(human.inputs).toHaveLength(1));
-	const requestId = `telegram:${typed.message.message_id}@${thread}`;
+	const requestId = `telegram:123/${typed.message.message_id}@${thread}`;
 	expect(human.inputs).toEqual([
 		{
 			content: aboutJob(PICK, "[通知] 外部 agent 在問 PR #345", "這個 PR 的內容是什麼"),
@@ -512,7 +512,11 @@ test("a message in a job's topic that starts with /soma is an input about the jo
 	human.emit({ type: "answer", requestId, content: "PR #345 改了登入流程" });
 	const failing = api.deliver("/soma 再說一次", CHAT, undefined, thread);
 	await vi.waitFor(() => expect(human.inputs).toHaveLength(2));
-	human.emit({ type: "failure", requestId: `telegram:${failing.message.message_id}@${thread}`, reason: "模型出錯" });
+	human.emit({
+		type: "failure",
+		requestId: `telegram:123/${failing.message.message_id}@${thread}`,
+		reason: "模型出錯",
+	});
 	await vi.waitFor(() => expect(api.sent).toHaveLength(5));
 	await pause();
 
@@ -534,7 +538,7 @@ test("the newest notice a topic's message carries is its job's own, not soma's a
 	await vi.waitFor(() => expect(first.human.inputs).toHaveLength(1));
 	first.human.emit({
 		type: "answer",
-		requestId: `telegram:${asked.message.message_id}@${thread}`,
+		requestId: `telegram:123/${asked.message.message_id}@${thread}`,
 		content: "它改好了",
 	});
 	first.human.emit(notice("pane 在問", PANE));
@@ -580,7 +584,7 @@ test("a message typed in a job's topic goes to the job's agent through the core 
 			thread,
 			message_thread_id: thread,
 		});
-		told.push([`第 ${at} 句`, `telegram:${typed.message.message_id}@${thread}`]);
+		told.push([`第 ${at} 句`, `telegram:123/${typed.message.message_id}@${thread}`]);
 	}
 
 	expect(human.prompts.map(({ job, text, input }) => [job, text, input.requestId])).toEqual(
@@ -588,7 +592,7 @@ test("a message typed in a job's topic goes to the job's agent through the core 
 	);
 	expect(human.prompts[0]?.input.entry).toEqual({
 		kind: TELEGRAM,
-		data: { messageId: Number(told[0]?.[1].slice("telegram:".length).split("@")[0]), thread: pick, job: PICK.key },
+		data: { messageId: Number(told[0]?.[1].slice("telegram:123/".length).split("@")[0]), thread: pick, job: PICK.key },
 	});
 	expect(human.inputs).toEqual([]);
 	expect(human.replies).toEqual([]);
@@ -643,11 +647,11 @@ test("in a job's topic, a reply to a report or to the topic's opening message go
 
 	expect(human.replies.map(({ target, text }) => [target, text])).toEqual([[PROMPT, "1"]]);
 	expect(human.prompts.map(({ job, text, input }) => [job, text, input.requestId])).toEqual([
-		[PICK.key, "照報告改", `telegram:${toReport.message.message_id}@${thread}`],
-		[PICK.key, "從頭做", `telegram:${toOpener.message.message_id}@${thread}`],
+		[PICK.key, "照報告改", `telegram:123/${toReport.message.message_id}@${thread}`],
+		[PICK.key, "從頭做", `telegram:123/${toOpener.message.message_id}@${thread}`],
 	]);
 	expect(human.inputs.map(({ content, requestId }) => [content, requestId])).toEqual([
-		[aboutJob(PICK, "[通知] pick 的報告", "報告說什麼"), `telegram:${asked.message.message_id}@${thread}`],
+		[aboutJob(PICK, "[通知] pick 的報告", "報告說什麼"), `telegram:123/${asked.message.message_id}@${thread}`],
 	]);
 });
 
@@ -670,7 +674,11 @@ test("a message in a topic no job has, in the main chat, or in a job's topic wit
 	const inMain = api.deliver("主聊天室", CHAT);
 	await vi.waitFor(() => expect(first.human.inputs).toHaveLength(2));
 	for (const { message } of [inMine, inMain])
-		first.human.emit({ type: "answer", requestId: `telegram:${message.message_id}`, content: `回 ${message.text}` });
+		first.human.emit({
+			type: "answer",
+			requestId: `telegram:123/${message.message_id}`,
+			content: `回 ${message.text}`,
+		});
 	await vi.waitFor(() => expect(api.sent).toHaveLength(3));
 	await first.stop();
 
@@ -682,7 +690,7 @@ test("a message in a topic no job has, in the main chat, or in a job's topic wit
 		[inMine, inMain, inJob].map(({ message }) => ({
 			content: message.text,
 			entry: { kind: TELEGRAM, data: { messageId: message.message_id } },
-			requestId: `telegram:${message.message_id}`,
+			requestId: `telegram:123/${message.message_id}`,
 		})),
 	);
 	expect(where(api).slice(1)).toEqual([
@@ -707,14 +715,14 @@ test("the answer to an input written in a job's topic goes there after a restart
 	const second = start(apiBase, { jobTopics: store.jobTopics() });
 	second.human.emit({
 		type: "answer",
-		requestId: `telegram:${before.message.message_id}@${thread}`,
+		requestId: `telegram:123/${before.message.message_id}@${thread}`,
 		content: "重啟後答",
 	});
 	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
 	api.deleteTopic(thread);
 	second.human.emit({
 		type: "answer",
-		requestId: `telegram:${gone.message.message_id}@${thread}`,
+		requestId: `telegram:123/${gone.message.message_id}@${thread}`,
 		content: "刪掉後答",
 	});
 	await vi.waitFor(() => expect(api.sent).toHaveLength(3));
@@ -748,8 +756,8 @@ test("a question soma's model asks in a round started in a job's topic goes to t
 		choices: { question: id, options: OPTIONS },
 		requestIds,
 	});
-	human.emit(question("q1", [`telegram:${typed.message.message_id}@${thread}`, "web:1"]));
-	human.emit(question("q2", ["web:2", "telegram:77"]));
+	human.emit(question("q1", [`telegram:123/${typed.message.message_id}@${thread}`, "web:1"]));
+	human.emit(question("q2", ["web:2", "telegram:123/77"]));
 	await vi.waitFor(() => expect(api.sent).toHaveLength(3));
 	await vi.waitFor(() => expect(api.voices).toHaveLength(3));
 

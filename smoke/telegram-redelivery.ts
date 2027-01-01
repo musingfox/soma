@@ -82,7 +82,7 @@ export async function runTelegramRedeliverySmoke() {
 		);
 		return {
 			card,
-			requestId: `telegram:${update.message.message_id}`,
+			requestId: `telegram:123456/${update.message.message_id}`,
 			killed,
 			sent: api.sent,
 			telegramInputs: report.telegramInputs,

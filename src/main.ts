@@ -10,6 +10,7 @@ import { createCard, readCard } from "./adapters/obsidian/card.ts";
 import { repoUnder } from "./adapters/repos/folder.ts";
 import { repoRootOf } from "./adapters/repos/root.ts";
 import {
+	recordsClient,
 	runTelegram,
 	ABILITIES as TELEGRAM_ABILITIES,
 	ENTRY_KIND as TELEGRAM_KIND,
@@ -308,9 +309,9 @@ const telegramDone =
 		human,
 		signal: stopTelegram.signal,
 		alert: macNotifier(),
-		outbox: openOutbox(root, TELEGRAM_KIND, context),
-		items: openItemMessages(root, TELEGRAM_KIND, context),
-		jobTopics: openJobTopics(root, TELEGRAM_KIND, context),
+		outbox: openOutbox(root, recordsClient(telegram.token), context),
+		items: openItemMessages(root, recordsClient(telegram.token), context),
+		jobTopics: openJobTopics(root, recordsClient(telegram.token), context),
 		// A voice's script is written as a summary is, by a direct request to the root's model, with no tool.
 		writeSpeech: speechWriter(directModel(models, rootModel, config.model, SPEECH_TOKENS)),
 	});

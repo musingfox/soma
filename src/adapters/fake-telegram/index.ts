@@ -257,6 +257,8 @@ export class FakeBotApi {
 	readonly voices: SentVoice[] = [];
 	/** What getMe says of topics in private chats, `has_topics_enabled`: whether createForumTopic makes one. */
 	hasTopics = false;
+	/** The bot's username, as getMe says it. */
+	username = "soma_bot";
 	/** Each topic createForumTopic made, in the order they came, deleted ones included. */
 	readonly topics: FakeTopic[] = [];
 	readonly #deleted = new Set<number>();
@@ -507,7 +509,13 @@ export class FakeBotApi {
 			if (method === "getMe")
 				return reply(200, {
 					ok: true,
-					result: { id: 1, is_bot: true, first_name: "soma", username: "soma_bot", has_topics_enabled: this.hasTopics },
+					result: {
+						id: 1,
+						is_bot: true,
+						first_name: "soma",
+						username: this.username,
+						has_topics_enabled: this.hasTopics,
+					},
 				});
 			// Its thread id is the id of the message that opens the topic, as the real bot's was. What Telegram answers in a
 			// chat without topics was not probed.

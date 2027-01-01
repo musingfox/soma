@@ -1890,6 +1890,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		jobsBoard({
 			...options.board,
 			timeZone,
+			now,
 			post: async (markdown, thread) =>
 				messageIdOf(
 					await persistently("sendRichMessage", {

@@ -14,6 +14,7 @@ import type { JobView } from "../../../src/ports/jobs.ts";
 const context = BACKGROUND_CONTEXT;
 const TOKEN = "123:board";
 const CHAT = 42;
+const NOW = Date.parse("2027-01-01T08:00:00.000Z");
 const TELEGRAM = "chat.telegram";
 const cleanup: (() => Promise<unknown>)[] = [];
 afterEach(async () => {
@@ -54,6 +55,7 @@ async function setup() {
 			onError,
 			resendMs: 20,
 			timeZone: "Asia/Taipei",
+			now: () => NOW,
 			board: { jobs: jobs.view, message: openBoardMessage(root, TELEGRAM, context) },
 			...extra,
 		});
@@ -79,6 +81,7 @@ test("the board lists what waits for the human first, then what runs, then the r
 			job("stuck", { status: "blocked", updated: "2027-01-01T07:00:00.000Z", repo: null }),
 		],
 		"Asia/Taipei",
+		NOW,
 	);
 
 	expect(text).toBe(
@@ -96,13 +99,36 @@ test("the board lists what waits for the human first, then what runs, then the r
 	);
 });
 
+test("a job that has waited for the human over three days is set aside among the rest, and not counted", () => {
+	const text = boardText(
+		[
+			job("old-ask", { status: "done", outcome: "需要你", updated: "2026-12-29T07:59:59.000Z" }),
+			job("old-block", { status: "blocked", updated: "2026-12-01T08:00:00.000Z" }),
+			job("just-in-time", { status: "done", outcome: "需要你", updated: "2026-12-29T08:00:00.000Z" }),
+			job("finished", { status: "done", outcome: "完成", updated: "2026-12-30T08:00:00.000Z" }),
+			job("long-run", { updated: "2026-12-01T08:00:00.000Z" }),
+		],
+		"UTC",
+		NOW,
+	);
+
+	expect(text).toContain("等你 1 件，進行中 1 件");
+	expect([...text.matchAll(/^- (\S+ \S+) `([^`]+)`/gm)].map(([, label, card]) => [card, label])).toEqual([
+		["just-in-time", "🔴 等你"],
+		["long-run", "🟢 進行中"],
+		["finished", "✅ 完成"],
+		["old-ask", "⚪ 擱置"],
+		["old-block", "⚪ 擱置"],
+	]);
+});
+
 test("a board keeps to its rows and counts the rest, and a name cannot end its code span", () => {
 	const many = Array.from({ length: BOARD_ROWS + 3 }, (_, at) => job(`job-${at}`));
-	const text = boardText(many, "UTC");
+	const text = boardText(many, "UTC", NOW);
 	expect(text.match(/🟢/g)).toHaveLength(BOARD_ROWS);
 	expect(text).toContain("另有 3 件");
-	expect(boardText([job("a`b\nc")], "UTC")).toContain("`a b c`（");
-	expect(boardText([], "UTC")).toContain("目前沒有工作");
+	expect(boardText([job("a`b\nc")], "UTC", NOW)).toContain("`a b c`（");
+	expect(boardText([], "UTC", NOW)).toContain("目前沒有工作");
 });
 
 test("/jobs sends a board without a round, and each change of the jobs edits it", async () => {
@@ -112,13 +138,13 @@ test("/jobs sends a board without a round, and each change of the jobs edits it"
 
 	api.deliver("/jobs", CHAT);
 	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
-	expect(api.sent[0]).toMatchObject({ rich: true, text: boardText([job("a")], "Asia/Taipei") });
+	expect(api.sent[0]).toMatchObject({ rich: true, text: boardText([job("a")], "Asia/Taipei", NOW) });
 
 	jobs.show([job("a", { status: "blocked" })]);
 	await vi.waitFor(() => expect(api.edits).toHaveLength(1));
 	expect(api.edits[0]).toEqual({
 		message_id: api.receipts[0]?.message_id,
-		text: boardText([job("a", { status: "blocked" })], "Asia/Taipei"),
+		text: boardText([job("a", { status: "blocked" })], "Asia/Taipei", NOW),
 	});
 	expect(human.inputs).toEqual([]);
 	expect(onError).not.toHaveBeenCalled();
@@ -139,7 +165,7 @@ test("a second /jobs leaves the first board pointing to it, and only the newest 
 	const [first, second] = api.receipts.map(({ message_id }) => message_id);
 	expect(api.edits).toEqual([
 		{ message_id: first, text: BOARD_MOVED },
-		{ message_id: second, text: boardText([job("b")], "Asia/Taipei") },
+		{ message_id: second, text: boardText([job("b")], "Asia/Taipei", NOW) },
 	]);
 });
 
@@ -211,7 +237,7 @@ test("/jobs in a job's topic shows the board there and never reaches the agent; 
 
 	api.deliver("/jobs", CHAT, undefined, thread);
 	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
-	expect(api.sent[1]).toMatchObject({ thread, text: boardText([job("pick")], "Asia/Taipei") });
+	expect(api.sent[1]).toMatchObject({ thread, text: boardText([job("pick")], "Asia/Taipei", NOW) });
 	expect(human.prompts).toEqual([]);
 
 	api.deliver("/jobs 有幾個", CHAT, undefined, thread);

@@ -47,16 +47,16 @@ test("a picture is fitted to the image limits pi-durable states for the root mod
 	models.setProvider(anthropicProvider());
 	const opus = models.getModel("anthropic", "claude-opus-5-6");
 	expect(imageLimits(opus)).toEqual({ maxWidth: 2000, maxHeight: 2000, maxBytes: 4_718_592 });
-	const fit = pictureFitter(opus);
+	const fitPicture = pictureFitter(opus);
 
-	const screenshot = await fit(png(3000, 1500), "image/png");
-	const photo = await fit(await jpeg(png(2560, 1920)), "image/jpeg");
+	const screenshot = await fitPicture(png(3000, 1500), "image/png");
+	const photo = await fitPicture(await jpeg(png(2560, 1920)), "image/jpeg");
 	const small = png(40, 30);
-	const within = await fit(small, "image/png");
+	const within = await fitPicture(small, "image/png");
 	// A PNG whose base64 would pass 4.5 MiB is re-encoded as a JPEG, the way pi-durable fits it.
-	const heavy = await fit(png(1900, 1900, { noise: true }), "image/png");
+	const heavy = await fitPicture(png(1900, 1900, { noise: true }), "image/png");
 	// Declared as a JPEG, but its bytes say PNG: the bytes win.
-	const mislabelled = await fit(small, "image/jpeg");
+	const mislabelled = await fitPicture(small, "image/jpeg");
 
 	expect([screenshot?.mimeType, await decoded(screenshot)]).toEqual(["image/png", { width: 2000, height: 1000 }]);
 	expect([photo?.mimeType, await decoded(photo)]).toEqual(["image/jpeg", { width: 2000, height: 1500 }]);
@@ -74,12 +74,12 @@ test("a picture is fitted to the image limits pi-durable states for the root mod
 });
 
 test("a picture that does not decode is none, and nothing is stored for it", async () => {
-	const fit = pictureFitter(undefined);
+	const fitPicture = pictureFitter(undefined);
 	const whole = png(40, 30);
 
-	expect(await fit(new Uint8Array(Buffer.from("not a picture")), "image/png")).toBeUndefined();
-	expect(await fit(whole.slice(0, whole.byteLength - 30), "image/png")).toBeUndefined();
-	expect(await fit(new Uint8Array(0), "image/webp")).toBeUndefined();
+	expect(await fitPicture(new Uint8Array(Buffer.from("not a picture")), "image/png")).toBeUndefined();
+	expect(await fitPicture(whole.slice(0, whole.byteLength - 30), "image/png")).toBeUndefined();
+	expect(await fitPicture(new Uint8Array(0), "image/webp")).toBeUndefined();
 });
 
 test("an input's picture reaches the model with its caption, is sent again each round until compaction cuts it, and is stored once", async () => {

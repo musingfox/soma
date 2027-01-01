@@ -6,17 +6,26 @@ export const BOARD_ROWS = 10;
 /** What an older board says once a newer one is sent, since only the newest is kept up to date. */
 export const BOARD_MOVED = "這份工作看板不再更新，請看最新的一份。";
 
-const needsHuman = (job: JobView) => job.status === "blocked" || (job.status !== "working" && job.outcome === "需要你");
+/**
+ * How long a job may wait for the human before the board sets it aside. soma keeps an agent's last 需要你 and does not
+ * hear that the human dealt with it elsewhere, so old ones would hold the top of the board for good.
+ */
+export const WAITING_MS = 3 * 24 * 60 * 60 * 1000;
 
-function label(job: JobView): string {
-	if (needsHuman(job)) return "🔴 等你";
+const asksHuman = (job: JobView) => job.status === "blocked" || (job.status !== "working" && job.outcome === "需要你");
+
+const needsHuman = (job: JobView, now: number) => asksHuman(job) && now - Date.parse(job.updated) <= WAITING_MS;
+
+function label(job: JobView, now: number): string {
+	if (needsHuman(job, now)) return "🔴 等你";
+	if (asksHuman(job)) return "⚪ 擱置";
 	if (job.status === "working") return "🟢 進行中";
 	if (job.status === "error" || job.outcome === "失敗") return "❌ 失敗";
 	if (job.outcome === "完成") return "✅ 完成";
 	return "⚪ 閒置";
 }
 
-const rank = (job: JobView) => (needsHuman(job) ? 0 : job.status === "working" ? 1 : 2);
+const rank = (job: JobView, now: number) => (needsHuman(job, now) ? 0 : job.status === "working" ? 1 : 2);
 
 // A code span keeps Telegram from linking a name such as `notes.md`; a backtick would end the span.
 const code = (text: string) => `\`${text.replace(/[\s`]+/g, " ").trim() || "?"}\``;
@@ -25,7 +34,7 @@ const code = (text: string) => `\`${text.replace(/[\s`]+/g, " ").trim() || "?"}\
  * The board as rich-message markdown: what waits for the human first, then what runs, then the rest, newest first. A
  * list and not a table, whose narrow columns break a card's name on a phone.
  */
-export function boardText(jobs: readonly JobView[], timeZone: string): string {
+export function boardText(jobs: readonly JobView[], timeZone: string, now: number): string {
 	if (jobs.length === 0) return "**工作看板**\n\n目前沒有工作。";
 	const time = new Intl.DateTimeFormat("zh-TW", {
 		timeZone,
@@ -35,15 +44,15 @@ export function boardText(jobs: readonly JobView[], timeZone: string): string {
 		minute: "2-digit",
 		hourCycle: "h23",
 	});
-	const sorted = [...jobs].sort((a, b) => rank(a) - rank(b) || b.updated.localeCompare(a.updated));
+	const sorted = [...jobs].sort((a, b) => rank(a, now) - rank(b, now) || b.updated.localeCompare(a.updated));
 	const rows = sorted.slice(0, BOARD_ROWS).map((job) => {
 		const repo = job.repo?.split("/").filter(Boolean).at(-1);
 		// The space between date and time depends on the ICU data of the Node that runs.
 		const at = time.format(new Date(job.updated)).replace(/\s+/g, " ");
 		const where = [...(repo === undefined ? [] : [code(repo)]), at].join("，");
-		return `- ${label(job)} ${code(job.card)}（${where}）`;
+		return `- ${label(job, now)} ${code(job.card)}（${where}）`;
 	});
-	const waiting = jobs.filter(needsHuman).length;
+	const waiting = jobs.filter((job) => needsHuman(job, now)).length;
 	const working = jobs.filter((job) => job.status === "working").length;
 	return [
 		"**工作看板**",
@@ -57,6 +66,7 @@ export interface JobsBoardOptions {
 	readonly jobs: JobsView;
 	readonly message: BoardMessage;
 	readonly timeZone: string;
+	readonly now: () => number;
 	/** Sends a board to `thread`, or the main chat, and returns its message id, if Telegram named one. */
 	readonly post: (markdown: string, thread: number | undefined) => Promise<number | undefined>;
 	readonly edit: (messageId: number, markdown: string) => Promise<unknown>;
@@ -68,7 +78,7 @@ export interface JobsBoardOptions {
  * of the jobs edits the newest. Everything runs one at a time, and an edit takes the jobs as they are when it runs, so
  * changes that came meanwhile go as one edit.
  */
-export function jobsBoard({ jobs, message, timeZone, post, edit, onError }: JobsBoardOptions) {
+export function jobsBoard({ jobs, message, timeZone, now, post, edit, onError }: JobsBoardOptions) {
 	// What the newest board shows, as far as this process knows; none after a restart, whose first edit brings it up to date.
 	let shown: string | undefined;
 	let last: Promise<void> = Promise.resolve();
@@ -77,8 +87,8 @@ export function jobsBoard({ jobs, message, timeZone, post, edit, onError }: Jobs
 		last = last.then(step).catch(onError);
 	};
 	const text = () => {
-		const now = jobs.current();
-		return now === undefined ? undefined : boardText(now, timeZone);
+		const listed = jobs.current();
+		return listed === undefined ? undefined : boardText(listed, timeZone, now());
 	};
 	const update = () => {
 		if (queued) return;

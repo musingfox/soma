@@ -218,6 +218,37 @@ test("a topic's newest notice is kept with the job's name, cut, found by thread,
 	expect(await telegram.ofThread(12)).toBeUndefined();
 });
 
+test("a topic's last activity is kept by thread, never moved back, and listed with its client's topics only", async () => {
+	const root = await rootOf();
+	const telegram = openJobTopics(root, "chat.telegram", context);
+	const other = openJobTopics(root, "chat.other", context);
+
+	await telegram.record("card:pick", 10);
+	await telegram.record("card:ask", 11);
+	await other.record("card:pick", 10);
+	expect(await telegram.recorded()).toEqual([
+		{ job: "card:pick", thread: 10 },
+		{ job: "card:ask", thread: 11 },
+	]);
+
+	await telegram.active(10, 2000);
+	await telegram.active(10, 1000);
+	// A thread no job has is left.
+	await telegram.active(12, 3000);
+	expect(await telegram.recorded()).toEqual([
+		{ job: "card:pick", thread: 10, active: 2000 },
+		{ job: "card:ask", thread: 11 },
+	]);
+	expect(await other.recorded()).toEqual([{ job: "card:pick", thread: 10 }]);
+
+	// A new topic for the job starts with none.
+	await telegram.record("card:pick", 13);
+	expect(await telegram.recorded()).toEqual([
+		{ job: "card:ask", thread: 11 },
+		{ job: "card:pick", thread: 13 },
+	]);
+});
+
 test("1000 jobs' topics, some recorded again and some forgotten, leave the stored doc under 65 revisions and 64 KB", async () => {
 	const directory = await mkdtemp(join(tmpdir(), "soma-topics-"));
 	cleanup.push(() => rm(directory, { recursive: true, force: true }));

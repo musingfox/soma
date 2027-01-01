@@ -188,9 +188,10 @@ export function openItemMessages(root: Conversation, client: string, context: Co
 /**
  * The topic of each job, by client: the job's key and the thread of its topic there, and once a notice went to it the
  * job's name and that notice's detail, or its text when it has none, cut to `NOTICE_KEPT`. A record from before they
- * were kept has neither, and one from before the detail was kept has the text.
+ * were kept has neither, and one from before the detail was kept has the text. `active` is the last activity there in
+ * epoch ms, none on a record from before it was kept until the first look for finished jobs' topics stamps it.
  */
-type StoredTopic = { client: string; job: string; thread: number; name?: string; notice?: string };
+type StoredTopic = { client: string; job: string; thread: number; name?: string; notice?: string; active?: number };
 
 /**
  * The topics of every client's jobs, oldest recorded first, the newest `TOPICS_KEPT` of them. Every job's first topic
@@ -271,6 +272,21 @@ export function openJobTopics(root: Conversation, client: string, context: Conte
 							...(found.name !== undefined && { name: found.name }),
 							...(found.notice !== undefined && { notice: found.notice }),
 						};
+			}, context),
+		recorded: () =>
+			root.commit(async (tx) => {
+				const { topics } = await tx.doc(JobTopicsDoc, root.id);
+				return topics
+					.filter((each) => each.client === client)
+					.map(({ job, thread, active }) => ({ job, thread, ...(active !== undefined && { active }) }));
+			}, context),
+		// In place, so the change stored is the time.
+		active: (thread, at) =>
+			root.commit(async (tx) => {
+				const { topics } = await tx.doc(JobTopicsDoc, root.id);
+				const found = topics.findLast((each) => each.client === client && each.thread === thread);
+				if (found === undefined || (found.active !== undefined && found.active >= at)) return;
+				found.active = at;
 			}, context),
 	};
 }

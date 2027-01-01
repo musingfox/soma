@@ -303,7 +303,8 @@ const stopTelegram = new AbortController();
 // message is recorded in the db before its first try, so a stop or a crash before Telegram took all of it leaves the rest
 // to the next start, and so is each message carrying an item, so the human's reply to it reaches the item's agent after
 // a restart too, and with topics the topic of each job, so its notices go on in the same one, with the newest notice sent
-// there, which a message the human types in that topic with `/soma` carries to the model.
+// there, which a message the human types in that topic with `/soma` carries to the model, and the last activity there,
+// by which a finished job's topic is deleted.
 const telegramDone =
 	telegram &&
 	runTelegram({
@@ -315,6 +316,7 @@ const telegramDone =
 		items: openItemMessages(root, recordsClient(telegram.token), context),
 		jobTopics: openJobTopics(root, recordsClient(telegram.token), context),
 		board: { jobs: shownJobs.view, message: openBoardMessage(root, recordsClient(telegram.token), context) },
+		jobs: shownJobs.view,
 		// A voice's script is written as a summary is, by a direct request to the root's model, with no tool.
 		writeSpeech: speechWriter(directModel(models, rootModel, config.model, SPEECH_TOKENS)),
 	});

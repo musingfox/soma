@@ -31,6 +31,7 @@ import type { Outbox } from "../../ports/outbox.ts";
 import { jobsBoard, topicLinks } from "./board.ts";
 import { errorForLog } from "./error-line.ts";
 import { escapeHtml, htmlToPlain, markdownToHtml, splitHtml } from "./html.ts";
+import { queuedTopics, sweepTopics } from "./topic-sweep.ts";
 import { renderWithSay, type SpeechWriter, type Spoken, speechText, type VoiceRenderer } from "./voice.ts";
 
 export interface TelegramConfig {
@@ -42,9 +43,9 @@ export interface TelegramConfig {
 	readonly voice?: boolean;
 	/**
 	 * Each job's notices go to a topic of the job's own, made at its first, and a message the human types in a job's topic
-	 * goes to the job's agent, or to soma about the job when it starts with `/soma`, answered there; in the config file
-	 * only, off unless `true`. soma never changes the bot's settings: while getMe says the bot has no topics, everything
-	 * goes to the main chat.
+	 * goes to the job's agent, or to soma about the job when it starts with `/soma`, answered there, and a finished job's
+	 * topic is deleted once it and the job were quiet for three days; in the config file only, off unless `true`. soma
+	 * never changes the bot's settings: while getMe says the bot has no topics, everything goes to the main chat.
 	 */
 	readonly topics?: boolean;
 }
@@ -93,6 +94,11 @@ export interface TelegramOptions extends TelegramConfig {
 	 * `/jobs` is a text as any other. With `topics`, a job with a topic in `jobTopics` is named by a link to it.
 	 */
 	readonly board?: { readonly jobs: JobsView; readonly message: BoardMessage };
+	/**
+	 * The dispatch list, by which a job's topic is deleted once the job finished and it and its topic were quiet for
+	 * three days; without one, or without `topics` and `jobTopics`, none is. Its looks run on `setTimer`.
+	 */
+	readonly jobs?: JobsView;
 	/**
 	 * Test-only: called right after Telegram accepted part `index` of a message sent in parts, before its receipt is
 	 * recorded, so a restart smoke can kill the process there. None in prod.
@@ -226,6 +232,8 @@ const NOT_MODIFIED = /message is not modified/i;
 // Telegram's refusal of a send into a topic the human deleted, or that never was, as sendMessage and sendRichMessage
 // answered it on the real bot on 2026-12-21: the topic is gone.
 const THREAD_GONE = /message thread not found/i;
+// What deleteForumTopic answers for a topic deleted or never made, probed on the test server on 2027-01-02.
+const TOPIC_GONE = /TOPIC_ID_INVALID/;
 // createForumTopic takes a name of 1-128 characters: https://core.telegram.org/bots/api#createforumtopic
 const TOPIC_NAME_LIMIT = 128;
 
@@ -383,6 +391,8 @@ const UpdateSchema = z
 					.object({
 						message_id: z.number(),
 						chat: z.object({ id: z.number() }).passthrough(),
+						message_thread_id: z.number().optional(),
+						is_topic_message: z.boolean().optional(),
 						reply_markup: z
 							.object({ inline_keyboard: z.array(z.array(ButtonSchema)) })
 							.passthrough()
@@ -708,7 +718,8 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
  * there, and one that cannot be made leaves the message in the main chat. A reply to an item written in a topic is
  * answered there. Any other text written in a job's topic, found by its thread in `jobTopics`, goes to that job's agent
  * through the core, how it went told there; one that starts with `/soma` is an input about the job instead, carrying the
- * newest notice sent there, and the round's answer, draft, question and failure go to that topic. A message from the
+ * newest notice sent there, and the round's answer, draft, question and failure go to that topic. Given `jobs`, the
+ * topic of a job that finished at 完成 is deleted once it and the job were quiet for three days (`sweepTopics`). A message from the
  * chat with no text has its keys reported, and is answered where it was written unless it is a service message.
  * Everything else stays in the main chat. Resolves when `signal` aborts.
  */
@@ -836,6 +847,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		}
 	};
 	const { jobTopics } = options;
+	const queued = queuedTopics();
 	const topics = options.topics === true;
 	/**
 	 * With `topics`, whether the bot has topics in its private chats, by getMe's `has_topics_enabled`, and its username,
@@ -873,9 +885,9 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	// when it has none yet.
 	const threads = new Map<string, number | undefined>();
 	// By job key, the last look for its topic, or the making of one, so the texts and the voices never make it two.
-	const placing = new Map<string, Promise<number | undefined>>();
-	const forJob = (key: string, step: () => Promise<number | undefined>) => {
-		const run = (placing.get(key) ?? Promise.resolve(undefined)).then(step, step);
+	const placing = new Map<string, Promise<unknown>>();
+	const forJob = <T>(key: string, step: () => Promise<T>) => {
+		const run = (placing.get(key) ?? Promise.resolve()).then(step, step);
 		placing.set(key, run);
 		return run;
 	};
@@ -939,6 +951,13 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			board?.refresh();
 			return makeTopic(job);
 		});
+	/** That something happened in topic `thread` now, which keeps a finished job's topic; one not written is reported. */
+	const touched = async (thread: number | undefined) => {
+		if (thread === undefined || jobTopics === undefined || signal.aborted) return;
+		await jobTopics.active(thread, now()).catch((error: unknown) => {
+			if (!signal.aborted) onError(error);
+		});
+	};
 	/** Where one message goes: the topic of the job it is about, or of the message it replies to, or the main chat. */
 	type Place = { readonly job?: NoticeJob; thread?: number };
 	const inThread = (thread: number | undefined) => (thread === undefined ? {} : { message_thread_id: thread });
@@ -951,7 +970,9 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		let renewed = false;
 		for (;;) {
 			try {
-				return await post(place.thread);
+				const posted = await post(place.thread);
+				await touched(place.thread);
+				return posted;
 			} catch (error) {
 				const { job, thread } = place;
 				if (thread === undefined || !(error instanceof Refused) || !THREAD_GONE.test(error.message)) throw error;
@@ -1263,7 +1284,11 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		const [parts, shape]: [readonly string[], PartsExtra] =
 			Buffer.byteLength(markdown) <= RICH_LIMIT ? [[markdown], { rich: true, ...extra }] : [messageParts(text), extra];
 		const id = record(parts, shape);
-		sending = sending.then(async () => deliver(parts, shape, await id, 0, [], detail)).catch(reported);
+		const release = queued.hold(job?.key, thread);
+		sending = sending
+			.then(async () => deliver(parts, shape, await id, 0, [], detail))
+			.catch(reported)
+			.finally(release);
 	};
 	// The voice messages of ringing notices, one at a time and in order, on a queue of their own: writing the script,
 	// rendering and a wait for flood control never hold a text back, and a voice may arrive after later texts. A script
@@ -1304,6 +1329,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	const speak = (spoken: Spoken, job: NoticeJob | undefined, thread: number | undefined) => {
 		const read = speechText(spoken);
 		if (read === "") return;
+		const release = queued.hold(job?.key, thread);
 		voicing = voicing.then(async () => {
 			if (signal.aborted) return;
 			try {
@@ -1322,6 +1348,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 				if (!signal.aborted) onError(voiceFailed(error));
 			}
 		});
+		voicing = voicing.finally(release);
 	};
 	// Telegram refuses to answer a query that is too old or to edit or react to a deleted message; none may stop the polling.
 	const quietly = (method: string, body: object) =>
@@ -1932,6 +1959,39 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			if (!signal.aborted) onError(error);
 		});
 
+	// With topics, the topic of a job that finished and was quiet for three days is deleted, under `forJob`, so no message
+	// of the job looks up its topic meanwhile, and a message still on its way there keeps it.
+	const swept =
+		topics && jobTopics !== undefined && options.jobs !== undefined
+			? sweepTopics({
+					jobs: options.jobs,
+					topics: jobTopics,
+					now,
+					setTimer,
+					signal,
+					alone: forJob,
+					busy: async (job, thread) =>
+						queued.holds(job, thread) ||
+						(await (outbox?.pending() ?? Promise.resolve([]))).some(({ extra }) => {
+							const { job: about, thread: to } = (extra ?? {}) as PartsExtra;
+							return about?.key === job || to === thread;
+						}),
+					remove: (thread) =>
+						patiently("deleteForumTopic", { chat_id: chatId, message_thread_id: thread }).then(
+							() => "deleted" as const,
+							(error: unknown) => {
+								if (error instanceof Refused && TOPIC_GONE.test(error.message)) return "gone" as const;
+								throw error;
+							},
+						),
+					dropped: (job, thread) => {
+						if (threads.get(job) === thread) threads.delete(job);
+					},
+					log: (line) => console.error(`[soma] telegram: ${line}`),
+					onError,
+				})
+			: undefined;
+
 	const timeout = options.pollTimeoutSeconds ?? 30;
 	let offset: number | undefined;
 	try {
@@ -1976,6 +2036,9 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 						console.error(
 							`[soma] telegram: message ${message.message_id} thread ${message.message_thread_id ?? "none"}, is_topic_message ${message.is_topic_message ?? "unset"}, reply to ${message.reply_to_message?.message_id ?? "none"}`,
 						);
+					// Written or pressed in a topic, a `/soma` question included.
+					const at = message?.chat.id === chatId ? message : callback_query?.message;
+					if (topics && at?.chat.id === chatId && at.is_topic_message === true) await touched(at.message_thread_id);
 					// A reply to a message carrying an item goes to the item's agent; any other text is an input, or in a job's
 					// topic goes to the job's agent (`input`).
 					const repliedTo = message?.text?.trim() ? message.reply_to_message?.message_id : undefined;
@@ -2009,6 +2072,6 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		outage?.cancel();
 		unsubscribe();
 		for (const round of drafts.values()) close(round);
-		await Promise.all([sending, reacting, voicing, board?.close()]);
+		await Promise.all([sending, reacting, voicing, board?.close(), swept?.()]);
 	}
 }

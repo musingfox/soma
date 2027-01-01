@@ -273,6 +273,8 @@ test("a voice delivered again after a restart keeps its requestId, so the core t
 	await vi.waitFor(() => expect(human.inputs).toHaveLength(1));
 	const sent = human.inputs.length;
 
+	// Until the client confirms it, a second copy is dropped with the first.
+	await vi.waitFor(() => expect(api.offsets).toContain(voice.update_id + 1));
 	api.redeliver(voice);
 	await vi.waitFor(() => expect(api.sent).toHaveLength(2));
 	await pause();

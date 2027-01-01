@@ -475,6 +475,8 @@ test("a picture delivered again keeps its requestId, so the core takes it once; 
 	});
 	await vi.waitFor(() => expect(human.inputs).toHaveLength(2));
 
+	// Until the client confirms it, a second copy is dropped with the first.
+	await vi.waitFor(() => expect(api.offsets).toContain((album[1]?.update_id ?? 0) + 1));
 	api.redeliver(album[0] as (typeof album)[number]);
 	await vi.waitFor(() => expect(api.downloads).toHaveLength(3));
 	await pause();

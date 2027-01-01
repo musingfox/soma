@@ -71,6 +71,7 @@ import {
 	textOf,
 } from "./hold.ts";
 import { aboutJob, failureContent, failureReason, isForwarded, NOTICE, noticeEntry, withDetail } from "./notice.ts";
+import { pictureContent, pictureFitter } from "./pictures.ts";
 import { reopener } from "./reopen.ts";
 import { replies } from "./reply.ts";
 
@@ -197,6 +198,8 @@ export interface PushOptions {
 	 * call is told as the tool's error.
 	 */
 	readonly tools?: McpTools;
+	/** Fits the pictures the human sends; unset, to pi-durable's default image limits (`pictureFitter`). */
+	readonly fitPicture?: HumanPort["fitPicture"];
 }
 
 /** A press as `say` claims it, with what it goes on to: the job's agent, the foreign agent's turn, or the call to run. */
@@ -962,7 +965,7 @@ export async function openHumanPort(
 			await root.submit(
 				{
 					type: "input",
-					content: input.content,
+					content: input.picture === undefined ? input.content : pictureContent(input.content, input.picture),
 					entry: entryOf(input.entry),
 					requestId: input.requestId,
 					whenBusy: "followUp",
@@ -970,6 +973,7 @@ export async function openHumanPort(
 				context,
 			);
 		},
+		fitPicture: push?.fitPicture ?? pictureFitter(undefined),
 		async say(question, option, input) {
 			await present(input.entry.kind);
 			// Settled in the commit that admits the input, so two presses, on one interface or two, admit one. A job's

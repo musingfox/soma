@@ -16,6 +16,7 @@ import {
 	type NoticeJob,
 	type NoticeKind,
 	type OpenItems,
+	type Picture,
 	type PromptOutcome,
 	type ReopenChoices,
 	type ReopenedOutcome,
@@ -32,6 +33,7 @@ import { jobsBoard, topicLinks } from "./board.ts";
 import { errorForLog } from "./error-line.ts";
 import { hear, heardText, NOT_TAKEN, NOTHING_HEARD, type SpeechToText } from "./hearing.ts";
 import { escapeHtml, htmlToPlain, markdownToHtml, splitHtml } from "./html.ts";
+import { NOT_SEEN, NOT_TO_AGENT, NOT_TO_ITEM, pictureOf, see } from "./seeing.ts";
 import { queuedTopics, sweepTopics } from "./topic-sweep.ts";
 import { renderWithSay, type SpeechWriter, type Spoken, speechText, type VoiceRenderer } from "./voice.ts";
 
@@ -129,6 +131,8 @@ export interface TelegramOptions extends TelegramConfig {
 	readonly callMs?: number;
 	/** How long fetching and transcribing a voice may take together; `HEARING_MS` by default. Used only with `stt`. */
 	readonly hearingMs?: number;
+	/** How long fetching and fitting a picture may take together; `SEEING_MS` by default. */
+	readonly seeingMs?: number;
 }
 
 /**
@@ -730,8 +734,9 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
  * topic of a job that finished at 完成 is deleted once it and the job were quiet for three days (`sweepTopics`). A
  * message from the chat with no text has its keys reported, and is answered where it was written unless it is a service
  * message; with `stt`, a voice message from the chat is transcribed first, what soma heard told as a reply to it, and
- * then handled as if its transcript had been typed there. Everything else stays in the main chat. Resolves when
- * `signal` aborts.
+ * then handled as if its transcript had been typed there. A picture from the chat is an input with its caption, fitted
+ * by the core, but in a job's topic without `/soma` and as a reply to an item, where it is refused. Everything else
+ * stays in the main chat. Resolves when `signal` aborts.
  */
 export async function runTelegram(options: TelegramOptions): Promise<void> {
 	const { human, chatId, signal } = options;
@@ -1843,7 +1848,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	 * job, whose content says so and carries the newest notice sent there, and whose requestId names the topic, which the
 	 * round's answer, draft, question and failure go to.
 	 */
-	const input = async (message: Message & { text: string }) => {
+	const input = async (message: Message & { text: string }, picture?: Picture) => {
 		const about = await topicJob(message);
 		const asked = about && SOMA_COMMAND.exec(message.text);
 		if (about !== undefined && !asked) return jobPrompt(message, about);
@@ -1852,6 +1857,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		open(requestId);
 		await human.submit({
 			content: about === undefined ? text : topicContent(text, about),
+			...(picture !== undefined && { picture }),
 			entry: {
 				kind: ENTRY_KIND,
 				data: {
@@ -1868,8 +1874,9 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	 * A message from the chat, `message`, which carries no text. Its top-level keys, never their values, are reported,
 	 * sorted, so the log shows what it held: on 2026-12-21 two messages typed in topics from the macOS client came with no
 	 * text and were dropped unsaid. A service message, which no one wrote (`SERVICE_FIELDS`), is reported as one and
-	 * answered nothing. Any other the human wrote, such as a photo, a sticker or a voice without `stt`, or one whose words
-	 * came in a field soma does not read: soma takes nothing from it, and says so as a reply to it where it was written.
+	 * answered nothing. Any other the human wrote, such as a sticker, a voice without `stt` or a document that is no
+	 * picture, or one whose words came in a field soma does not read: soma takes nothing from it, and says so as a reply
+	 * to it where it was written.
 	 */
 	const untexted = (message: Message) => {
 		const keys = Object.keys(message).sort();
@@ -1926,6 +1933,53 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		}
 		tell(text === "" ? NOTHING_HEARD : heardText(text));
 		return text === "" ? undefined : { ...message, text };
+	};
+	/**
+	 * A message from the chat with no text, when it carries a picture (`pictureOf`): true once it is handled. In the main
+	 * chat the picture is fetched, fitted and submitted with its caption as an input, as the caption alone would be. It
+	 * never reaches an agent: a reply to an item's message, checked first, and one in a job's topic are told so where they
+	 * were written, with nothing fetched, but a caption in a job's topic starting with `/soma`, whose input about the job
+	 * holds the picture. A picture not taken is told there and submits nothing. Inside the update loop, as `heard`.
+	 */
+	const pictured = async (message: Message): Promise<boolean> => {
+		const picture = pictureOf(message);
+		if (picture === undefined) return false;
+		const tell = (text: string) =>
+			send(text, undefined, {
+				replyTo: message.message_id,
+				thread: message.is_topic_message === true ? message.message_thread_id : undefined,
+			});
+		const caption = typeof message.caption === "string" ? message.caption : "";
+		const repliedTo = message.reply_to_message?.message_id;
+		if (repliedTo !== undefined && (await items?.find(repliedTo)) !== undefined) {
+			tell(NOT_TO_ITEM);
+			return true;
+		}
+		if ((await topicJob(message)) !== undefined && !SOMA_COMMAND.test(caption)) {
+			tell(NOT_TO_AGENT);
+			return true;
+		}
+		let seen: Picture;
+		try {
+			seen = await see(
+				picture,
+				{
+					apiBase: options.apiBase,
+					token: options.token,
+					getFile: (file_id, bound) => call("getFile", { file_id }, bound),
+					fit: (bytes, mimeType) => human.fitPicture(bytes, mimeType),
+					...(options.seeingMs !== undefined && { ms: options.seeingMs }),
+				},
+				signal,
+			);
+		} catch (error) {
+			if (signal.aborted) throw error;
+			onError(new Error(`telegram: picture message ${message.message_id} was not taken: ${messageOf(error)}`));
+			tell(NOT_SEEN);
+			return true;
+		}
+		await input({ ...message, text: caption }, seen);
+		return true;
 	};
 
 	// Telegram failed every poll of this bot for hours on 2026-11-19 and 2026-11-23 while soma ran, and a silent chat
@@ -2109,7 +2163,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 						);
 					else if (message?.text !== undefined && message.chat.id === chatId)
 						await input({ ...message, text: message.text });
-					else if (message?.chat.id === chatId) untexted(message);
+					else if (message?.chat.id === chatId && !(await pictured(message))) untexted(message);
 					// A press delivered again after a restart is safe: once its answer went through, the fingerprint no longer matches.
 					if (callback_query?.message?.chat.id === chatId) await answerPress(callback_query, callback_query.message);
 					if (stopped?.chat.id === chatId) await stopPress(stopped.draft_id);

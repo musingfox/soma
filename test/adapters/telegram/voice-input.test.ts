@@ -8,7 +8,8 @@ import { createRegistry, Harness, MemoryStorage } from "@earendil-works/pi-durab
 import { afterEach, expect, test, vi } from "vitest";
 import { FakeHumanPort } from "../../../src/adapters/fake-human/index.ts";
 import { FakeBotApi, parseMultipart } from "../../../src/adapters/fake-telegram/index.ts";
-import { FILE_LIMIT, hear, oneLine } from "../../../src/adapters/telegram/hearing.ts";
+import { FILE_LIMIT } from "../../../src/adapters/telegram/files.ts";
+import { hear, oneLine } from "../../../src/adapters/telegram/hearing.ts";
 import { runTelegram, type TelegramOptions } from "../../../src/adapters/telegram/index.ts";
 import { openItemMessages, openJobTopics } from "../../../src/core/outbox.ts";
 import type { Choices, NoticeEvent, NoticeJob } from "../../../src/ports/human.ts";

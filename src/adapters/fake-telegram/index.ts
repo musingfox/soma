@@ -70,7 +70,40 @@ export interface VoiceUpdate {
 	};
 }
 
-export type FakeUpdate = MessageUpdate | VoiceUpdate | CallbackUpdate | StopUpdate;
+/** A size of a photo: https://core.telegram.org/bots/api#photosize */
+export interface PhotoSize {
+	readonly file_id: string;
+	readonly file_unique_id: string;
+	readonly width: number;
+	readonly height: number;
+	readonly file_size?: number;
+}
+
+/** A photo from the human, each size Telegram made of it: https://core.telegram.org/bots/api#message */
+export interface PhotoUpdate {
+	readonly update_id: number;
+	readonly message: Omit<MessageUpdate["message"], "text"> & {
+		readonly photo: readonly PhotoSize[];
+		readonly caption?: string;
+	};
+}
+
+/** A file the human sent as a document: https://core.telegram.org/bots/api#document */
+export interface DocumentUpdate {
+	readonly update_id: number;
+	readonly message: Omit<MessageUpdate["message"], "text"> & {
+		readonly document: {
+			readonly file_id: string;
+			readonly file_unique_id: string;
+			readonly file_name?: string;
+			readonly mime_type?: string;
+			readonly file_size?: number;
+		};
+		readonly caption?: string;
+	};
+}
+
+export type FakeUpdate = MessageUpdate | VoiceUpdate | PhotoUpdate | DocumentUpdate | CallbackUpdate | StopUpdate;
 
 /** An update as it is, whatever its fields hold. */
 export interface RawUpdate {
@@ -241,8 +274,9 @@ const badButtonData = (markup: InlineKeyboard | undefined) =>
  * "TOPIC_ID_INVALID"; one with no thread id that replies to a
  * message in a topic lands in that topic, as the real bot did; a draft names its topic as a send does. A message from the
  * human, and a press, may be in a topic, and a message in one that replies to nothing replies to the topic's opening
- * message, as Telegram's forums send it. A voice message from the human (`deliverVoice`) carries a file `addFile` holds,
- * which getFile names by its path and `<base>/file/bot<token>/<path>` serves.
+ * message, as Telegram's forums send it. A voice message from the human (`deliverVoice`), a photo (`deliverPhoto`) and a
+ * document (`deliverDocument`) carry files `addFile` holds, which getFile names by their path and
+ * `<base>/file/bot<token>/<path>` serves.
  */
 export class FakeBotApi {
 	readonly sent: SentMessage[] = [];
@@ -286,7 +320,7 @@ export class FakeBotApi {
 	/** The path of each file download it answered, served or not, in the order they came. */
 	readonly downloads: string[] = [];
 	/** By file id, each file `addFile` holds and the path getFile names it by. */
-	readonly #files = new Map<string, { readonly path: string; readonly data: Uint8Array }>();
+	readonly #files = new Map<string, { readonly path: string; readonly type: string; readonly data: Uint8Array }>();
 	#nextFile = 1;
 	readonly #deleted = new Set<number>();
 	/** The topic of each message in one, by message id. */
@@ -377,10 +411,18 @@ export class FakeBotApi {
 		this.#threads.set(thread, thread);
 	}
 
-	/** Holds `data` as a file of the bot's, a voice's as Telegram keeps it; resolves to its file id. */
-	addFile(data: Uint8Array): string {
+	/**
+	 * Holds `data` as a file of the bot's, a voice's as Telegram keeps it unless `kind` says it is a photo's or a
+	 * document's; resolves to its file id.
+	 */
+	addFile(data: Uint8Array, kind: "voice" | "photo" | "document" = "voice"): string {
 		const id = `file-${this.#nextFile++}`;
-		this.#files.set(id, { path: `voice/${id}.oga`, data });
+		const kept = {
+			voice: { path: `voice/${id}.oga`, type: "audio/ogg" },
+			photo: { path: `photos/${id}.jpg`, type: "image/jpeg" },
+			document: { path: `documents/${id}`, type: "application/octet-stream" },
+		}[kind];
+		this.#files.set(id, { ...kept, data });
 		return id;
 	}
 
@@ -404,7 +446,7 @@ export class FakeBotApi {
 					return void response
 						.writeHead(404, { "content-type": "application/json" })
 						.end(JSON.stringify({ ok: false, error_code: 404, description: "Not Found" }));
-				return void response.writeHead(200, { "content-type": "audio/ogg" }).end(file.data);
+				return void response.writeHead(200, { "content-type": file.type }).end(file.data);
 			}
 			let cut = false;
 			const reply = (status: number, value: object) => {
@@ -733,6 +775,68 @@ export class FakeBotApi {
 					file_unique_id: `u${fileId}`,
 					duration: 3,
 					mime_type: "audio/ogg",
+					...(fileSize !== undefined && { file_size: fileSize }),
+				},
+				...(caption !== undefined && { caption }),
+			},
+		};
+		this.redeliver(update);
+		return update;
+	}
+
+	/**
+	 * Queue a photo from `chatId`, placed as `deliver` places a text, in the sizes `sizes` lists, each a file `addFile`
+	 * holds, in the order given (Telegram's is smallest first); each size's `file_size` is its file's unless it says
+	 * otherwise, and `caption` goes with it when given.
+	 */
+	deliverPhoto(
+		sizes: readonly {
+			readonly fileId: string;
+			readonly width: number;
+			readonly height: number;
+			readonly size?: number;
+		}[],
+		chatId: number,
+		{ replyTo, thread, caption }: { replyTo?: number; thread?: number; caption?: string } = {},
+	): PhotoUpdate {
+		const photo = sizes.map(({ fileId, width, height, size }) => {
+			const fileSize = size ?? this.#files.get(fileId)?.data.byteLength;
+			return {
+				file_id: fileId,
+				file_unique_id: `u${fileId}`,
+				width,
+				height,
+				...(fileSize !== undefined && { file_size: fileSize }),
+			};
+		});
+		const update = {
+			update_id: this.#nextUpdate++,
+			message: { ...this.#written(chatId, replyTo, thread), photo, ...(caption !== undefined && { caption }) },
+		};
+		this.redeliver(update);
+		return update;
+	}
+
+	/**
+	 * Queue a document from `chatId` carrying file `fileId` of type `mimeType`, placed as `deliver` places a text; its
+	 * `file_size` is the file's unless `size` says otherwise, and `caption` goes with it when given.
+	 */
+	deliverDocument(
+		fileId: string,
+		mimeType: string,
+		chatId: number,
+		{ replyTo, thread, size, caption }: { replyTo?: number; thread?: number; size?: number; caption?: string } = {},
+	): DocumentUpdate {
+		const fileSize = size ?? this.#files.get(fileId)?.data.byteLength;
+		const update = {
+			update_id: this.#nextUpdate++,
+			message: {
+				...this.#written(chatId, replyTo, thread),
+				document: {
+					file_id: fileId,
+					file_unique_id: `u${fileId}`,
+					file_name: "picture",
+					mime_type: mimeType,
 					...(fileSize !== undefined && { file_size: fileSize }),
 				},
 				...(caption !== undefined && { caption }),

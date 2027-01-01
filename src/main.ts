@@ -68,6 +68,7 @@ import {
 import { SUMMARY_TOKENS } from "./core/hold.ts";
 import { openHumanPort } from "./core/human-port.ts";
 import { openBoardMessage, openItemMessages, openJobTopics, openOutbox } from "./core/outbox.ts";
+import { pictureFitter } from "./core/pictures.ts";
 import { startCore } from "./core/startup.ts";
 import { triggerer } from "./core/trigger.ts";
 import { dreamWiring } from "./dream.ts";
@@ -238,6 +239,7 @@ const human = await startCore(
 			answerPrompts: config.answerPrompts,
 			liveSession: live,
 			tools: mcpTools(mcpClients),
+			fitPicture: pictureFitter(rootModel),
 		}),
 	[
 		...(config.reflection ? [() => reflections.startReflection(root, REFLECTION_PERIOD_MS, context)] : []),

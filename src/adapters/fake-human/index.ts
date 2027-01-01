@@ -5,6 +5,7 @@ import type {
 	HumanPort,
 	MessageClass,
 	NoticeKind,
+	Picture,
 	PromptOutcome,
 	ReopenedOutcome,
 	ReplyOutcome,
@@ -38,6 +39,15 @@ export class FakeHumanPort implements HumanPort {
 	async submit(input: HumanInput): Promise<void> {
 		if (this.inputs.some((seen) => seen.requestId === input.requestId)) return;
 		this.inputs.push(input);
+	}
+
+	/** Each picture given to `fitPicture`, in the order they came. */
+	readonly fitted: { readonly bytes: Uint8Array; readonly mimeType: string }[] = [];
+
+	/** The picture as it came, in base64, unless a test replaces it. */
+	async fitPicture(bytes: Uint8Array, mimeType: string): Promise<Picture | undefined> {
+		this.fitted.push({ bytes, mimeType });
+		return { data: Buffer.from(bytes).toString("base64"), mimeType };
 	}
 
 	subscribe(listener: (event: SomaEvent) => void): () => void {

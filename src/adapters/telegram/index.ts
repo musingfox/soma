@@ -28,7 +28,7 @@ import type { ItemMessage, ItemMessages } from "../../ports/item-messages.ts";
 import type { JobTopic, JobTopics } from "../../ports/job-topics.ts";
 import type { BoardMessage, JobsView } from "../../ports/jobs.ts";
 import type { Outbox } from "../../ports/outbox.ts";
-import { jobsBoard } from "./board.ts";
+import { jobsBoard, topicLinks } from "./board.ts";
 import { errorForLog } from "./error-line.ts";
 import { escapeHtml, htmlToPlain, markdownToHtml, splitHtml } from "./html.ts";
 import { renderWithSay, type SpeechWriter, type Spoken, speechText, type VoiceRenderer } from "./voice.ts";
@@ -90,7 +90,7 @@ export interface TelegramOptions extends TelegramConfig {
 	readonly jobTopics?: JobTopics;
 	/**
 	 * The jobs `/jobs` shows, and where its newest message is recorded so a restart goes on updating it; without one,
-	 * `/jobs` is a text as any other.
+	 * `/jobs` is a text as any other. With `topics`, a job with a topic in `jobTopics` is named by a link to it.
 	 */
 	readonly board?: { readonly jobs: JobsView; readonly message: BoardMessage };
 	/**
@@ -838,12 +838,13 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	const { jobTopics } = options;
 	const topics = options.topics === true;
 	/**
-	 * With `topics`, whether the bot has topics in its private chats, by getMe's `has_topics_enabled`: asked once, at the
-	 * first message about a job, and again until Telegram answers. soma never turns them on: when they are off, that is
-	 * reported once and every message goes to the main chat.
+	 * With `topics`, whether the bot has topics in its private chats, by getMe's `has_topics_enabled`, and its username,
+	 * which the board's links name: asked once, at the first message about a job or the board's first look, and again
+	 * until Telegram answers. soma never turns them on: when they are off, that is reported once and every message goes
+	 * to the main chat.
 	 */
-	let topicMode: Promise<boolean> | undefined;
-	const topicsOn = () => {
+	let topicMode: Promise<{ readonly on: boolean; readonly username?: string }> | undefined;
+	const topicBot = () => {
 		topicMode ??= persistently("getMe", {}).then(
 			(me) => {
 				const on =
@@ -854,18 +855,20 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 							"topics: getMe says the bot has no topics (has_topics_enabled); every message goes to the main chat",
 						),
 					);
-				return on;
+				const username = on && "username" in me && typeof me.username === "string" ? me.username : undefined;
+				return { on, ...(username !== undefined && { username }) };
 			},
 			(error: unknown) => {
 				if (!signal.aborted)
 					onError(
 						new Error(`topics: getMe: ${messageOf(error)}; every message goes to the main chat`, { cause: error }),
 					);
-				return false;
+				return { on: false };
 			},
 		);
 		return topicMode;
 	};
+	const topicsOn = async () => (await topicBot()).on;
 	// By job key, the thread of its topic as this process knows it, read from `jobTopics` at the job's first message; none
 	// when it has none yet.
 	const threads = new Map<string, number | undefined>();
@@ -904,6 +907,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		await jobTopics?.record(job.key, thread).catch((error: unknown) => {
 			if (!signal.aborted) onError(error);
 		});
+		board?.refresh();
 		return thread;
 	};
 	/**
@@ -932,6 +936,7 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			await jobTopics?.forget(job.key, stale).catch((error: unknown) => {
 				if (!signal.aborted) onError(error);
 			});
+			board?.refresh();
 			return makeTopic(job);
 		});
 	/** Where one message goes: the topic of the job it is about, or of the message it replies to, or the main chat. */
@@ -1911,6 +1916,10 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 			onError: (error) => {
 				if (!signal.aborted) onError(error);
 			},
+			...(topics &&
+				jobTopics !== undefined && {
+					links: topicLinks(async () => (await topicBot()).username, jobTopics),
+				}),
 		});
 	if (board !== undefined)
 		void patiently("setMyCommands", {

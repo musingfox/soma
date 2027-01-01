@@ -2,7 +2,6 @@ import type { Context } from "@earendil-works/chord/context";
 import {
 	AssistantEntry,
 	type ConversationId,
-	type Cursor,
 	defineExtension,
 	defineTool,
 	type EntryRecord,
@@ -14,6 +13,7 @@ import {
 	UserEntry,
 } from "@earendil-works/pi-durable";
 import { int, obj, oneOf, opt, str } from "@earendil-works/pi-schema";
+import { ownConversations, scanAll } from "../../agents.ts";
 import { windowLine } from "../../domain/dream.ts";
 import {
 	clip,
@@ -33,17 +33,6 @@ import { JOB_DONE } from "../dispatch/bridge.ts";
 import { Dispatches } from "../dispatch/index.ts";
 import { Stops } from "../stop/index.ts";
 
-async function scanAll<T>(scan: (cursor?: Cursor) => Promise<{ items: readonly T[]; next?: Cursor }>): Promise<T[]> {
-	const all: T[] = [];
-	let cursor: Cursor | undefined;
-	do {
-		const page = await scan(cursor);
-		all.push(...page.items);
-		cursor = page.next;
-	} while (cursor !== undefined);
-	return all;
-}
-
 const iso = (at: number) => new Date(at).toISOString();
 const json = (value: unknown) => ({ output: [{ type: "text" as const, text: JSON.stringify(value) }] });
 
@@ -56,10 +45,11 @@ export function inspectExtension(storage: Pick<Storage, "scanSubmissions">, time
 	const scanSubmissions = (query: SubmissionQuery, context: Context) =>
 		scanAll<SubmissionRecord>((cursor) => storage.scanSubmissions(query, 100, cursor, context));
 
-	async function failures(tx: Tx, range: Range, context: Context) {
+	async function failures(tx: Tx, conversationId: ConversationId, range: Range, context: Context) {
+		const own = new Set(await ownConversations(tx, conversationId));
 		const rows = [];
 		for (const record of await scanSubmissions({ status: "unanswered", order: "descending" }, context)) {
-			if (record.type !== "input" || record.status !== "unanswered") continue;
+			if (record.type !== "input" || record.status !== "unanswered" || !own.has(record.conversationId)) continue;
 			const at = record.entry && (await tx.entry(record.entry))?.model?.[0]?.timestamp;
 			if (!inRange(at, range)) continue;
 			const { detail } = record;
@@ -76,18 +66,16 @@ export function inspectExtension(storage: Pick<Storage, "scanSubmissions">, time
 		return rows;
 	}
 
-	async function usage(tx: Tx, range: Range, context: Context) {
+	async function usage(tx: Tx, caller: ConversationId, range: Range, context: Context) {
 		const found = [];
-		for (const conversation of await scanAll((cursor) => tx.scanConversations({}, 100, cursor))) {
+		for (const conversationId of await ownConversations(tx, caller)) {
 			const inputs = new Map<number, number>();
-			for (const record of await scanSubmissions({ conversationId: conversation.id }, context))
+			for (const record of await scanSubmissions({ conversationId }, context))
 				if (record.type === "input" && record.entry !== undefined) inputs.set(record.entry, record.id);
-			const entries = await scanAll((cursor) =>
-				tx.scanEntries({ conversationId: conversation.id, order: "ascending" }, 200, cursor),
-			);
+			const entries = await scanAll((cursor) => tx.scanEntries({ conversationId, order: "ascending" }, 200, cursor));
 			// A fork shows its parent's entries too; they are counted once, in the conversation that wrote them.
-			const steps = entries.filter((entry) => entry.conversationId === conversation.id).flatMap(step(inputs));
-			found.push(...rounds(steps, range).map((round) => ({ ...round, conversationId: conversation.id })));
+			const steps = entries.filter((entry) => entry.conversationId === conversationId).flatMap(step(inputs));
+			found.push(...rounds(steps, range).map((round) => ({ ...round, conversationId })));
 		}
 		return found
 			.sort((a, b) => b.at - a.at)
@@ -172,7 +160,7 @@ export function inspectExtension(storage: Pick<Storage, "scanSubmissions">, time
 				return json(window(rows, limit));
 			}
 			if (args.what === "failures") {
-				const found = await api.commit((tx) => failures(tx, range, context), context);
+				const found = await api.commit((tx) => failures(tx, api.conversationId, range, context), context);
 				// A round the human stopped is not a failure, and its aborted inputs are left out: reflection reads these rows as
 				// problems. One that ended otherwise, a model error say, failed and is listed. Read after the commit, as a
 				// Harness read inside it would wait for it; only stops kept (`KEPT_STOPS`) are known.
@@ -192,7 +180,7 @@ export function inspectExtension(storage: Pick<Storage, "scanSubmissions">, time
 					),
 				);
 			}
-			return json(window(await api.commit((tx) => usage(tx, range, context), context), limit));
+			return json(window(await api.commit((tx) => usage(tx, api.conversationId, range, context), context), limit));
 		},
 	});
 

@@ -198,6 +198,8 @@ export interface PushOptions {
 	 * call is told as the tool's error.
 	 */
 	readonly tools?: McpTools;
+	/** The agent whose conversation `root` is, as the config's `agents` names it, whose facts it records; unset, the main one. */
+	readonly agent?: string;
 	/** Fits the pictures the human sends; unset, to pi-durable's default image limits (`pictureFitter`). */
 	readonly fitPicture?: HumanPort["fitPicture"];
 }
@@ -702,7 +704,7 @@ export async function openHumanPort(
 				} else if (requestId !== undefined) emit({ type: "failure", requestId, reason });
 				const round = { submission: record.id, requestId, entry: record.entry, reason };
 				await root
-					.commit((tx) => recordFact(tx, turnSignal(round, Date.now())), context)
+					.commit((tx) => recordFact(tx, turnSignal(round, Date.now()), push?.agent), context)
 					.catch((error: unknown) => console.error("[soma] outcome signal:", error));
 			} else if (record.status === "done" && requestId !== undefined) {
 				const content = answers.get(record.answer) ?? "";

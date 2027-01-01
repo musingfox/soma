@@ -1,4 +1,5 @@
 import {
+	AgentDoc,
 	type ConversationId,
 	configure,
 	defineDoc,
@@ -124,10 +125,13 @@ export function recurring({ nextFire = cronNextFire, lateMs = 60_000 }: Recurrin
 						const created = await tx.createConversation({ ownership: { kind: "task", taskId: current.id } });
 						// It starts as a copy of the root's agent: its model, extensions, sections and tools, less these. They are
 						// stored by name, so the registry's own registrations name them.
+						const own = await tx.doc(AgentDoc, created.id);
 						const removed = runtime.registry
 							.tools()
 							.flatMap(({ tool }) => (FIRE_REMOVED.includes(tool.name) ? [tool] : []));
-						await configure(tx, created.id, { tools: { remove: removed } });
+						// An agent with a list of its own (`agents` in the config) keeps to it: `remove` would replace the list.
+						if (Array.isArray(own.tools)) own.tools = own.tools.filter((name) => !FIRE_REMOVED.includes(name));
+						else await configure(tx, created.id, { tools: { remove: removed } });
 						pinned = { ...checkpoint, slot: checkpoint.next, conversationId: created.id };
 						return { status: "running", checkpoint: pinned };
 					}, context);

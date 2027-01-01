@@ -219,7 +219,8 @@ const badButtonData = (markup: InlineKeyboard | undefined) =>
  * failure is a call cut before it is handled (`dropping`) or after (`cutting`), or the whole API `unreachable`. With
  * `hasTopics`, as getMe then says, createForumTopic makes a topic in the private chat, and a message or voice sent with
  * its `message_thread_id` goes there, its answer saying so; one sent into a topic deleted (`deleteTopic`, or
- * deleteForumTopic) or never made is refused as "message thread not found", and one with no thread id that replies to a
+ * deleteForumTopic) or never made is refused as "message thread not found", and deleteForumTopic of one as
+ * "TOPIC_ID_INVALID"; one with no thread id that replies to a
  * message in a topic lands in that topic, as the real bot did; a draft names its topic as a send does. A message from the
  * human, and a press, may be in a topic, and a message in one that replies to nothing replies to the topic's opening
  * message, as Telegram's forums send it.
@@ -261,6 +262,8 @@ export class FakeBotApi {
 	username = "soma_bot";
 	/** Each topic createForumTopic made, in the order they came, deleted ones included. */
 	readonly topics: FakeTopic[] = [];
+	/** The thread of each topic deleteForumTopic deleted, in the order they came. */
+	readonly deletions: number[] = [];
 	readonly #deleted = new Set<number>();
 	/** The topic of each message in one, by message id. */
 	readonly #threads = new Map<number, number>();
@@ -531,10 +534,13 @@ export class FakeBotApi {
 				this.#threads.set(topic.message_thread_id, topic.message_thread_id);
 				return reply(200, { ok: true, result: { message_thread_id: topic.message_thread_id, name, icon_color: 0 } });
 			}
+			// A topic deleted or never made is refused as the test server refused it on 2027-01-02, not as a send into it is.
 			if (method === "deleteForumTopic") {
 				const thread = params.message_thread_id as number;
-				if (!this.#open(params.chat_id as number, thread)) return reply(400, THREAD_NOT_FOUND);
+				if (!this.#open(params.chat_id as number, thread))
+					return reply(400, { ok: false, error_code: 400, description: "Bad Request: TOPIC_ID_INVALID" });
 				this.deleteTopic(thread);
+				this.deletions.push(thread);
 				return reply(200, { ok: true, result: true });
 			}
 			// Only the rich form. An edit that changes nothing is refused, as Telegram refuses it.

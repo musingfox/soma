@@ -9,6 +9,7 @@ import { macNotifier } from "./adapters/macos-notification/index.ts";
 import { createCard, readCard } from "./adapters/obsidian/card.ts";
 import { repoUnder } from "./adapters/repos/folder.ts";
 import { repoRootOf } from "./adapters/repos/root.ts";
+import { errorForLog } from "./adapters/telegram/error-line.ts";
 import {
 	recordsClient,
 	runTelegram,
@@ -26,6 +27,7 @@ import { liveSession } from "./agent-cli/process-session.ts";
 import { dispatchOver, openAgentPort } from "./agent-side.ts";
 import { checkinWiring } from "./checkin.ts";
 import { anthropicAuthContext, type Config, ConfigError, configPath, loadConfig } from "./config.ts";
+import { agentTools, openAgent } from "./core/agents.ts";
 import { directModel } from "./core/direct-model.ts";
 import { askExtension } from "./core/extensions/ask/index.ts";
 import { clock } from "./core/extensions/clock/index.ts";
@@ -48,7 +50,7 @@ import {
 	runsWithoutApproval,
 	withoutSentence,
 } from "./core/extensions/mcp/index.ts";
-import { memory } from "./core/extensions/memory/index.ts";
+import { memory, memoryOf } from "./core/extensions/memory/index.ts";
 import { REFLECTION_PERIOD_MS, reflection } from "./core/extensions/reflection/index.ts";
 import { schedule } from "./core/extensions/schedule/index.ts";
 import { recurring } from "./core/extensions/schedule/recurring.ts";
@@ -167,29 +169,38 @@ const checkins = checkinWiring(
 	config,
 	mcpExtensions.flatMap((extension) => (extension.tools ?? []).map((tool) => tool.name)),
 );
+const clockSection = clock();
+const languageSection = language(config.language);
+const reminders = schedule((id, c) => harness.abortTask(id, c));
+const rules = recurring();
+const inspector = inspectExtension(storage);
+const webTools = web({ exaApiKey: config.exaApiKey });
+const vaultTools = vaultExtensions(config.vault);
+const skills = await skillsExtensions(config.skillsDir);
+const asking = askExtension({ storage, interfaces: Object.keys(texts) });
 const extensions = [
-	clock(),
-	language(config.language),
+	clockSection,
+	languageSection,
 	sleeper,
 	// A hook only, no tool or section: blocks the model's tool calls in a round the human stopped.
 	stopGuard,
 	memory,
-	schedule((id, c) => harness.abortTask(id, c)),
+	reminders,
 	dispatchOver(side, readCard, config.answerPrompts),
 	defers.extension,
 	...(config.reflection ? [reflections.extension] : []),
 	...dreams.extensions,
 	...checkins.extensions,
-	inspectExtension(storage),
-	web({ exaApiKey: config.exaApiKey }),
-	...vaultExtensions(config.vault),
-	...(await skillsExtensions(config.skillsDir)),
+	inspector,
+	webTools,
+	...vaultTools,
+	...skills,
 	...mcpExtensions,
 	// After the other tools: when it was added, pi-durable 1.5.0's planner re-added every tool for one new in the middle
 	// (1.9.0 appends a new tool alone wherever it sits).
-	askExtension({ storage, interfaces: Object.keys(texts) }),
+	asking,
 	// After it for the same reason: added on 2026-11-23, when `ask` was already in the root's transcript.
-	recurring(),
+	rules,
 	// Last: when it was added, pi-durable 1.5.0's planner removed and re-added every section shown before a section new
 	// in the middle, on the first request after the release that added it (1.9.0 appends it alone).
 	interfaces(storage, { texts, on: () => on }),
@@ -198,17 +209,53 @@ const extensions = [
 	// A task only, no tool or section.
 	items.extension,
 ];
+// An agent beside the main one is offered only the tools its config lists, out of these: none that reads or acts on the
+// dispatch list, which is the main agent's. Its memory is its own, and Telegram the one interface it is on.
+const telegramOnly = {
+	...interfaces(storage, { texts: { [TELEGRAM_KIND]: TELEGRAM_ABILITIES }, on: () => [TELEGRAM_KIND] }),
+	name: "soma.interfaces.telegram",
+};
+const others = config.agents.map((agent) => {
+	const always = [clockSection, languageSection, stopGuard, telegramOnly, tools];
+	const offered = [
+		memoryOf(agent.name),
+		reminders,
+		rules,
+		inspector,
+		webTools,
+		...vaultTools,
+		...skills,
+		...mcpExtensions,
+		asking,
+	];
+	const { missing, ...runsWith } = agentTools(agent.tools, always, offered);
+	if (missing.length > 0) console.error(`[soma] agent ${agent.name}: not offered, no such tool: ${missing.join(", ")}`);
+	return { ...agent, runsWith };
+});
 // The root compacts past `compactAt`, with pi-durable's own summary prompt; after a summary the prompt planner states
 // every section and tool once more, so soma writes no line of its own about what the model can do.
 const compaction = rootCompaction(config.compactAt, models.getModel("anthropic", config.model));
-const harness: Harness = await openHarness(storage, extensions, context, {
+const installed = new Set([...extensions, ...others.flatMap(({ runsWith }) => runsWith.extensions)]);
+const harness: Harness = await openHarness(storage, [...installed], context, {
 	models,
-	...(compaction !== undefined && { settings: { compaction } }),
+	// The root names no extensions, so it runs with these: without them it would get the other agents' memory too.
+	settings: { extensions, ...(compaction !== undefined && { compaction }) },
 });
 const rootModelRef = { provider: "anthropic", modelId: config.model };
 const root = await harness.root(context, { agent: { model: rootModelRef } });
 // A root made before the config's `model` changed still names the old one; moved before any input reaches it.
 await followConfigModel(harness, root, rootModelRef, context);
+const conversations = await Promise.all(
+	others.map(async (agent) => ({
+		...agent,
+		conversation: await openAgent(
+			harness,
+			agent.name,
+			{ model: rootModelRef, instructions: agent.instructions, ...agent.runsWith },
+			context,
+		),
+	})),
+);
 // Opened before the tasks resume and before the reconcile, either of which may tell the human of an agent gone while
 // soma was down: the HumanPort passes on only the notices appended after it began to watch. Telegram polls after the
 // reconcile, so no message queued while soma was down dispatches a job the reconcile's listing has not seen.
@@ -225,28 +272,38 @@ const summarizer = {
 	complete: directModel(models, rootModel, config.model, SUMMARY_TOKENS),
 	model: { api: rootModel?.api ?? "anthropic-messages", provider: "anthropic", id: config.model },
 };
-const human = await startCore(
-	harness,
-	() =>
-		openHumanPort(harness, root, agents, context, {
-			policies,
-			...(config.telegram && { defaultTarget: TELEGRAM_KIND }),
-			summaryIdleMs: config.summaryIdleMs,
-			summarizer,
-			storage,
-			// A reply's text a restart left waiting after the no looks at its agent once the reconcile caught the jobs up.
-			ready,
-			answerPrompts: config.answerPrompts,
-			liveSession: live,
-			tools: mcpTools(mcpClients),
-			fitPicture: pictureFitter(rootModel),
-		}),
-	[
-		...(config.reflection ? [() => reflections.startReflection(root, REFLECTION_PERIOD_MS, context)] : []),
-		() => dreams.start(root, context),
-		() => checkins.start(root, context),
-	],
-);
+const shared = {
+	...(config.telegram && { defaultTarget: TELEGRAM_KIND }),
+	summaryIdleMs: config.summaryIdleMs,
+	summarizer,
+	storage,
+	// A reply's text a restart left waiting after the no looks at its agent once the reconcile caught the jobs up.
+	ready,
+	tools: mcpTools(mcpClients),
+	fitPicture: pictureFitter(rootModel),
+};
+const otherHumans: ((typeof conversations)[number] & { human: Awaited<ReturnType<typeof openHumanPort>> })[] = [];
+const human = await startCore(harness, async () => {
+	for (const agent of conversations)
+		otherHumans.push({
+			...agent,
+			human: await openHumanPort(harness, agent.conversation, agents, context, {
+				...shared,
+				policies: { [TELEGRAM_KIND]: config.push.telegram },
+				agent: agent.name,
+			}),
+		});
+	return openHumanPort(harness, root, agents, context, {
+		...shared,
+		policies,
+		answerPrompts: config.answerPrompts,
+		liveSession: live,
+	});
+}, [
+	...(config.reflection ? [() => reflections.startReflection(root, REFLECTION_PERIOD_MS, context)] : []),
+	() => dreams.start(root, context),
+	() => checkins.start(root, context),
+]);
 // Next to the db, as the other sidecars are: the dispatch list for programs on this machine, rewritten now from the
 // stored list and on each change. Before the reconcile, so what it changes shows too. A file that cannot be kept leaves
 // soma running without it.
@@ -307,21 +364,36 @@ const stopTelegram = new AbortController();
 // a restart too, and with topics the topic of each job, so its notices go on in the same one, with the newest notice sent
 // there, which a message the human types in that topic with `/soma` carries to the model, and the last activity there,
 // by which a finished job's topic is deleted.
+const alert = macNotifier();
+// A voice's script is written as a summary is, by a direct request to the root's model, with no tool.
+const writeSpeech = speechWriter(directModel(models, rootModel, config.model, SPEECH_TOKENS));
 const telegramDone =
 	telegram &&
 	runTelegram({
 		...telegram,
 		human,
 		signal: stopTelegram.signal,
-		alert: macNotifier(),
+		alert,
 		outbox: openOutbox(root, recordsClient(telegram.token), context),
 		items: openItemMessages(root, recordsClient(telegram.token), context),
 		jobTopics: openJobTopics(root, recordsClient(telegram.token), context),
 		board: { jobs: shownJobs.view, message: openBoardMessage(root, recordsClient(telegram.token), context) },
 		jobs: shownJobs.view,
-		// A voice's script is written as a summary is, by a direct request to the root's model, with no tool.
-		writeSpeech: speechWriter(directModel(models, rootModel, config.model, SPEECH_TOKENS)),
+		writeSpeech,
 	});
+// Each other agent's own bot, over its own conversation; the jobs, their topics and the board are the main agent's.
+const othersDone = otherHumans.map(({ name, conversation, telegram, human }) =>
+	runTelegram({
+		...telegram,
+		human,
+		signal: stopTelegram.signal,
+		alert: (text) => alert(`${name}：${text}`),
+		onError: (error) => console.error(`[soma] telegram ${name}:`, errorForLog(error)),
+		outbox: openOutbox(conversation, recordsClient(telegram.token), context),
+		items: openItemMessages(conversation, recordsClient(telegram.token), context),
+		writeSpeech,
+	}),
+);
 // Each open page subscribes on its own, so the web takes none of the notices held for the first subscriber. A page
 // that cannot listen (the tailnet address is down, the port taken) leaves soma running without it, as Telegram stays.
 const webPage =
@@ -348,8 +420,8 @@ const shutdown = () => {
 	unlistenSettled?.();
 	unlistenForeign();
 	stopTelegram.abort();
-	void Promise.all([telegramDone, webPage?.close(), deferServer?.close(), dropServer?.close()])
-		.then(() => human.close())
+	void Promise.all([telegramDone, ...othersDone, webPage?.close(), deferServer?.close(), dropServer?.close()])
+		.then(() => Promise.all([human, ...otherHumans.map((each) => each.human)].map((each) => each.close())))
 		.then(() => harness.close(context))
 		.then(() => Promise.all(mcpClients.map(({ client }) => client.close())))
 		.then(releaseDbLock)

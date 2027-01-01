@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -563,6 +564,88 @@ describe("triggers", () => {
 		const path = write(JSON.stringify({ triggers }));
 		expect(() => loadConfig(path, {}, HOME)).toThrow(ConfigError);
 		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: ${message}`);
+	});
+});
+
+describe("agents", () => {
+	const telegram = { botToken: "111:MAINSECRET", chatId: 7, voice: true };
+	const investing = { botToken: "222:OTHERSECRET", instructions: "你是投資助理。", tools: ["recall"] };
+
+	test("absent or empty, there are none; present, each has its own bot and the main bot's chat", () => {
+		expect(resolveConfig(undefined, {}, HOME).agents).toEqual([]);
+		expect(resolveConfig({ agents: {} }, {}, HOME).agents).toEqual([]);
+		const config = loadConfig(
+			write(JSON.stringify({ telegram: { ...telegram, topics: true }, agents: { investing } })),
+			{},
+			HOME,
+		);
+		expect(config.agents).toEqual([
+			{
+				name: "investing",
+				instructions: "你是投資助理。",
+				tools: ["recall"],
+				telegram: { token: "222:OTHERSECRET", chatId: 7, apiBase: config.telegram?.apiBase, voice: true },
+			},
+		]);
+	});
+	test.each([
+		[{ investing: { ...investing, model: "x" } }, 'agents.investing.model: Unrecognized key: "model"'],
+		[{ investing: { ...investing, botToken: undefined } }, "agents.investing.botToken: "],
+		[{ investing: { ...investing, botToken: "" } }, "agents.investing.botToken: "],
+		[{ investing: { ...investing, botToken: 222 } }, "agents.investing.botToken: "],
+		[{ investing: { ...investing, instructions: " " } }, "agents.investing.instructions: Expected instructions"],
+		[{ investing: { ...investing, tools: undefined } }, "agents.investing.tools: "],
+		[{ investing: { ...investing, tools: "recall" } }, "agents.investing.tools: "],
+		[
+			{ investing: { ...investing, botToken: "111:OTHERSECRET" } },
+			"agents.investing.botToken: The same bot as telegram.botToken",
+		],
+		[{ investing, second: investing }, "agents.second.botToken: The same bot as agents.investing.botToken"],
+		[{ "222:OTHERSECRET": investing }, "agents: Expected each agent's name to match"],
+		[{ "222:OTHERSECRET": {} }, "agents: Expected each agent's name to match"],
+		[["222:OTHERSECRET"], "agents: "],
+	])("agents of %j throw with the path and the field, and no token", (agents, message) => {
+		const path = write(JSON.stringify({ telegram, agents }));
+		let thrown: unknown;
+		try {
+			loadConfig(path, {}, HOME);
+		} catch (error) {
+			thrown = error;
+		}
+		expect(thrown).toBeInstanceOf(ConfigError);
+		expect((thrown as Error).message).toContain(`${path}: ${message}`);
+		expect((thrown as Error).message).not.toMatch(/SECRET/);
+	});
+	test("main.ts exits 1 on a wrong agent entry, naming the field and printing no token", () => {
+		const path = write(
+			JSON.stringify({ telegram, agents: { investing: { ...investing, botToken: "111:OTHERSECRET" } } }),
+		);
+		const main = spawnSync(process.execPath, [join(import.meta.dirname, "../src/main.ts")], {
+			env: { PATH: process.env.PATH, HOME: dir, SOMA_CONFIG: path },
+			encoding: "utf8",
+		});
+		expect(main.status).toBe(1);
+		expect(main.stderr).toContain("agents.investing.botToken: The same bot as telegram.botToken");
+		expect(main.stdout + main.stderr).not.toMatch(/SECRET/);
+	});
+	test("without the main agent's Telegram they are refused, naming what is missing", () => {
+		const path = write(JSON.stringify({ agents: { investing } }));
+		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: agents: Requires telegram.botToken and telegram.chatId`);
+	});
+	test("a file that is not JSON is refused without quoting the text around the fault", () => {
+		const path = write('{"agents": {"investing": {"botToken": 222:OTHERSECRET}}}');
+		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: not valid JSON`);
+		expect(() => loadConfig(path, {}, HOME)).not.toThrow(/SECRET/);
+	});
+	test("a file others can read is warned of for an agent's token alone", () => {
+		const warn = vi.fn();
+		loadConfig(
+			write(JSON.stringify({ agents: { investing } }), 0o644),
+			{ TELEGRAM_BOT_TOKEN: "111:x", TELEGRAM_CHAT_ID: "7" },
+			HOME,
+			warn,
+		);
+		expect(warn).toHaveBeenCalledOnce();
 	});
 });
 

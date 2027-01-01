@@ -8,20 +8,22 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import type { Harness, JsonObject } from "@earendil-works/pi-durable";
 import { afterEach, expect, test, vi } from "vitest";
 import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";
-import { APPROVAL_CHARS, approvalText, shownArgs } from "../src/core/approval.ts";
+import { APPROVAL_CHARS, approvalText, SENTENCE_CHARS, shownDetails } from "../src/core/approval.ts";
 import { Questions } from "../src/core/extensions/ask/index.ts";
 import {
 	connectStdio,
 	mcpExtension,
 	mcpTools,
 	runsWithoutApproval,
+	SENTENCE,
 	type ToolClient,
+	withoutSentence,
 } from "../src/core/extensions/mcp/index.ts";
 import { openHarness, openStorage } from "../src/core/harness.ts";
 import { openHumanPort } from "../src/core/human-port.ts";
 import { NOTICE } from "../src/core/notice.ts";
 import type { SomaEvent } from "../src/ports/human.ts";
-import { CHECK_MODEL, openCore, slots } from "./checkin-core.ts";
+import { CHECK_MODEL, CHECK_SENTENCE, openCore, slots } from "./checkin-core.ts";
 
 const context = BACKGROUND_CONTEXT;
 const cleanup: (() => Promise<unknown>)[] = [];
@@ -125,11 +127,16 @@ async function restartable() {
 		const notices = async () => (await entries()).filter((entry) => entry.kind === NOTICE);
 		const questions = async () => (await harness.snapshot(Questions, root.id, context))?.questions ?? {};
 
-		/** One round on the web page in which the model calls `tool` with `args`; resolves to the result it read. */
-		async function call(tool: string, args: JsonObject, requestId = "web:1") {
+		/**
+		 * One round on the web page in which the model calls `tool` with `args`, and `sentence` if the tool's parameters
+		 * have soma's; resolves to the result it read.
+		 */
+		async function call(tool: string, args: JsonObject, requestId = "web:1", sentence = SAID) {
 			let result = "";
+			const parameters = extension.tools?.find((each) => each.name === tool)?.parameters as { properties: object };
+			const given = Object.hasOwn(parameters.properties, SENTENCE) ? { ...args, [SENTENCE]: sentence } : args;
 			faux.setResponses([
-				fauxAssistantMessage([fauxToolCall(tool, args)], { stopReason: "toolUse" }),
+				fauxAssistantMessage([fauxToolCall(tool, given)], { stopReason: "toolUse" }),
 				(request) => {
 					result = JSON.stringify(request.messages.at(-1));
 					return fauxAssistantMessage("好。");
@@ -185,6 +192,11 @@ async function one(client: ToolClient, connected = true) {
 }
 
 const ARGS = { line: 'buy "milk"\tand eggs' };
+/** The model's sentence to the human, which `call` gives every gated tool. */
+const SAID = "在筆記檔加一行：買牛奶和蛋。";
+/** A notice's content, as stored. */
+const contentOf = (entry: { data?: unknown } | undefined) =>
+	String((entry?.data as { content?: unknown } | undefined)?.content);
 const web = (requestId: string) => ({ entry: { kind: "chat.web" }, requestId });
 
 test("a tool not marked read-only does not run in the model's turn: the model reads that it waits, and the item carries the exact arguments", async () => {
@@ -208,7 +220,7 @@ test("a tool not marked read-only does not run in the model's turn: the model re
 	expect(notice?.data).toEqual({
 		kind: "question",
 		class: "action",
-		content: approvalText("files_append", ARGS),
+		content: approvalText("files_append", ARGS, SAID),
 		choices: {
 			question,
 			options: [
@@ -221,23 +233,25 @@ test("a tool not marked read-only does not run in the model's turn: the model re
 		replyTo: ["chat.web"],
 	});
 	const content = String((notice?.data as { content?: unknown } | undefined)?.content);
-	expect(content).toContain(JSON.stringify(ARGS, null, 2));
+	expect(content).toContain("\n\n> `在筆記檔加一行：買牛奶和蛋。`\n\n");
+	expect(content).toContain('\n\n- `line`：`buy "milk"⟦U+0009⟧and eggs`\n\n');
 	expect(content).toContain("files_append");
+	// The sentence is soma's: the arguments stored are the server's own.
+	expect((await soma.questions())[question]?.approval?.args).toEqual(ARGS);
 	// An open item: shown to a client that subscribes later, and settled everywhere once pressed.
 	await vi.waitFor(() =>
 		expect(soma.seen.findLast((event) => event.type === "items")).toMatchObject({ open: { questions: [question] } }),
 	);
 });
 
-test("a call whose shown arguments are longer than the limit is refused: nothing stored, nothing asked, nothing ran", async () => {
+test("a call whose details are longer than the limit is refused: nothing stored, nothing asked, nothing ran", async () => {
 	const fake = fakeClient();
 	const soma = await one(fake.client);
-	// `{\n  "line": ""\n}` is 16 characters: a line of LIMIT - 16 shows exactly at the limit, one more is past it.
-	const at = { line: "x".repeat(APPROVAL_CHARS - 16) };
-	expect([...shownArgs(at)]).toHaveLength(APPROVAL_CHARS);
-	expect(approvalText("files_append", at)).toBeDefined();
+	// `- \`line\`：\`\`` is 11 characters: a line of LIMIT - 11 shows exactly at the limit, one more is past it.
+	const at = { line: "x".repeat(APPROVAL_CHARS - 11) };
+	expect([...shownDetails(at)]).toHaveLength(APPROVAL_CHARS);
 
-	const result = JSON.parse(await soma.call("files_append", { line: "x".repeat(APPROVAL_CHARS - 15) }));
+	const result = JSON.parse(await soma.call("files_append", { line: "x".repeat(APPROVAL_CHARS - 10) }));
 
 	expect(result.isError).toBe(true);
 	const body = JSON.parse(result.content[0].text);
@@ -248,7 +262,105 @@ test("a call whose shown arguments are longer than the limit is refused: nothing
 	expect(await soma.notices()).toEqual([]);
 	expect(await soma.questions()).toEqual({});
 	const description = soma.extension.tools?.find((tool) => tool.name === "files_append")?.description ?? "";
-	expect(description).toContain(`Arguments longer than ${APPROVAL_CHARS} characters as JSON cannot be shown`);
+	expect(description).toContain(
+		`Arguments whose details, as soma lists them to the human, are longer than ${APPROVAL_CHARS} characters cannot be shown`,
+	);
+
+	// Exactly at the limit, the call is asked, and its details shown whole.
+	await soma.call("files_append", at, "web:2");
+	const question = await soma.asked();
+	expect((await soma.questions())[question]?.approval?.args).toEqual(at);
+	expect(contentOf((await soma.notices())[0])).toContain(shownDetails(at));
+});
+
+test("soma's sentence is asked of the model, shown as soma's words, and taken out before the call is stored and run", async () => {
+	const fake = fakeClient();
+	const soma = await one(fake.client);
+	const parameters = soma.extension.tools?.find((tool) => tool.name === "files_append")?.parameters as {
+		properties: object;
+		required?: string[];
+	};
+	expect(parameters.properties).toEqual({
+		line: { type: "string" },
+		[SENTENCE]: expect.objectContaining({ type: "string" }),
+	});
+	expect(parameters.required).toEqual([SENTENCE]);
+	const description = soma.extension.tools?.find((tool) => tool.name === "files_append")?.description ?? "";
+	expect(description).toContain(`The human is shown ${SENTENCE}, your sentence, above the arguments listed as details`);
+	// A tool that runs at once has none.
+	const count = soma.extension.tools?.find((tool) => tool.name === "files_count")?.parameters as { properties: object };
+	expect(count.properties).toEqual({});
+
+	await soma.call("files_append", ARGS);
+	const question = await soma.asked();
+	expect((await soma.questions())[question]?.approval?.args).toEqual(ARGS);
+	soma.hear();
+	await soma.human.say(question, "1", web("web:press"));
+	await vi.waitFor(() => expect(fake.calls).toHaveLength(1));
+	// The server is called with its own arguments only.
+	expect(fake.calls).toEqual([{ tool: "append", args: ARGS }]);
+});
+
+test("a sentence at the limit, counted in code points, is asked; one past it, or empty once trimmed, is refused and the model told what to fix", async () => {
+	const fake = fakeClient();
+	const soma = await one(fake.client);
+	const at = "𠀀".repeat(SENTENCE_CHARS);
+	for (const [sentence, wrong] of [
+		["", `${SENTENCE} is empty`],
+		[" \n\t\u3000", `${SENTENCE} is empty`],
+		[`${at}x`, `${SENTENCE} is ${SENTENCE_CHARS + 1} characters, more than ${SENTENCE_CHARS}`],
+	] as const) {
+		const result = JSON.parse(await soma.call("files_append", ARGS, `web:${sentence.length}`, sentence));
+		expect(result.isError).toBe(true);
+		const body = JSON.parse(result.content[0].text);
+		expect(body.ran).toBe(false);
+		expect(body.note).toBe(
+			`${wrong}, so no approval was asked and nothing ran. Call it again with ${SENTENCE} set to one plain sentence ` +
+				`in Traditional Chinese, at most ${SENTENCE_CHARS} characters, telling the human what the call will do.`,
+		);
+		expect(await soma.notices()).toEqual([]);
+		expect(await soma.questions()).toEqual({});
+	}
+	expect(fake.calls).toEqual([]);
+
+	await soma.call("files_append", ARGS, "web:at", at);
+	const question = await soma.asked();
+	expect((await soma.questions())[question]?.approval?.args).toEqual(ARGS);
+	expect(contentOf((await soma.notices())[0])).toBe(approvalText("files_append", ARGS, at));
+});
+
+test("a server tool whose schema has a property of the sentence's name is built without the sentence: details only, its own value kept, and the startup says so", async () => {
+	const calls: { tool: string; args: unknown }[] = [];
+	const own = { type: "object" as const, properties: { [SENTENCE]: { type: "string" } } };
+	const client: ToolClient = {
+		listTools: async () => [
+			{ name: "note", description: "Keep a note.", inputSchema: own },
+			{ name: "append", inputSchema: { type: "object" as const, properties: { line: { type: "string" } } } },
+		],
+		async callTool(tool, args) {
+			calls.push({ tool, args: JSON.parse(JSON.stringify(args)) });
+			return { content: [{ type: "text", text: "kept" }] };
+		},
+	};
+	const soma = await one(client);
+	const note = soma.extension.tools?.find((tool) => tool.name === "files_note");
+	expect(note?.parameters).toEqual(own);
+	expect(note?.description).not.toContain("your sentence");
+	expect(withoutSentence("files", soma.extension)).toBe(
+		`[soma] mcp files: approvals show the details only, the tool having its own ${SENTENCE}: files_note`,
+	);
+	expect(withoutSentence("files", (await one(fakeClient().client)).extension)).toBeUndefined();
+
+	// The server's own property, even one soma would refuse as a sentence, is an argument like any.
+	await soma.call("files_note", {}, "web:1", "");
+	const question = await soma.asked();
+	expect((await soma.questions())[question]?.approval?.args).toEqual({ [SENTENCE]: "" });
+	const content = contentOf((await soma.notices())[0]);
+	expect(content).toBe(approvalText("files_note", { [SENTENCE]: "" }));
+	expect(content).not.toContain("\n> ");
+	soma.hear();
+	await soma.human.say(question, "1", web("web:press"));
+	await vi.waitFor(() => expect(calls).toEqual([{ tool: "note", args: { [SENTENCE]: "" } }]));
 });
 
 test("allow runs the stored call once with those arguments; the result reaches the model as an input naming the tool and the item, and the human", async () => {
@@ -399,7 +511,7 @@ test("a restart between the call and the press keeps the item pressable, and sho
 	expect(waiting?.type === "waiting" && waiting.notices).toEqual([
 		expect.objectContaining({
 			kind: "question",
-			content: approvalText("files_append", ARGS),
+			content: approvalText("files_append", ARGS, SAID),
 			choices: expect.objectContaining({ question, approval: "files_append" }),
 		}),
 	]);
@@ -529,7 +641,7 @@ test("a gated tool under checkin.tools does not run in a check: its approval rea
 			type: "notice",
 			kind: "question",
 			class: "action",
-			content: approvalText("files_append", {}),
+			content: approvalText("files_append", {}, CHECK_SENTENCE),
 			choices: expect.objectContaining({ question, approval: "files_append" }),
 		}),
 	);
@@ -637,6 +749,7 @@ test("over the fake stdio server: count runs at once, the file is empty until th
 	expect(await soma.questions()).toEqual({});
 	await soma.call("files_append", { line: "from the test" });
 	const question = await soma.asked();
+	expect((await soma.questions())[question]?.approval?.args).toEqual({ line: "from the test" });
 	expect(existsSync(file)).toBe(false);
 	const heard = soma.hear();
 

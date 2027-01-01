@@ -8,7 +8,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import type { Harness } from "@earendil-works/pi-durable";
 import type { McpClient } from "@earendil-works/pi-mcp";
 import { afterAll, beforeAll, expect, test } from "vitest";
-import { connectStdio, loadMcpConfig, mcpExtension } from "../src/core/extensions/mcp/index.ts";
+import { connectStdio, loadMcpConfig, mcpExtension, SENTENCE } from "../src/core/extensions/mcp/index.ts";
 import { openHarness, openStorage } from "../src/core/harness.ts";
 
 const context = BACKGROUND_CONTEXT;
@@ -44,6 +44,35 @@ test("the server's tools are listed under its name; those it marks read-only run
 	expect(replay.everything_echo).toBe("unsafe");
 	// Marked `readOnlyHint: false`: gated, so it only stores the call.
 	expect(replay["everything_toggle-simulated-logging"]).toBe("safe");
+});
+
+test("a gated tool's parameters are the server's own plus soma's sentence, required after the server's own; a read-only tool's are the server's", async () => {
+	const extension = await mcpExtension("everything", client, {
+		storage: await openStorage(":memory:"),
+		interfaces: [],
+	});
+	type Schema = { properties: Record<string, { type?: string; description?: string }>; required?: string[] };
+	const schema = (name: string) => extension.tools?.find((tool) => tool.name === name)?.parameters as Schema;
+	const listed = Object.fromEntries((await client.listTools()).map((tool) => [tool.name, tool.inputSchema]));
+
+	const research = schema("everything_simulate-research-query");
+	expect(Object.keys(research.properties)).toEqual(["topic", "ambiguous", SENTENCE]);
+	expect(research.properties[SENTENCE]).toEqual({
+		type: "string",
+		description: expect.stringMatching(
+			/^One sentence in Traditional Chinese, at most 200 characters, telling the human in plain words what this call will do, with no field names\./,
+		),
+	});
+	expect(research.required).toEqual(["topic", SENTENCE]);
+	// A server's schema with no `required` gets one naming the sentence alone.
+	expect(schema("everything_toggle-simulated-logging").required).toEqual([SENTENCE]);
+	// The server's own schema is not changed.
+	expect(listed["simulate-research-query"]?.required).toEqual(["topic"]);
+	expect(Object.keys(listed["simulate-research-query"]?.properties ?? {})).toEqual(["topic", "ambiguous"]);
+
+	const echo = schema("everything_echo");
+	expect(echo).toEqual({ ...listed.echo, type: "object" });
+	expect(Object.hasOwn(echo.properties, SENTENCE)).toBe(false);
 });
 
 test("the model calls an MCP tool through the harness and reads its result", async () => {

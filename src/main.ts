@@ -45,6 +45,7 @@ import {
 	mcpExtension,
 	mcpTools,
 	runsWithoutApproval,
+	withoutSentence,
 } from "./core/extensions/mcp/index.ts";
 import { memory } from "./core/extensions/memory/index.ts";
 import { REFLECTION_PERIOD_MS, reflection } from "./core/extensions/reflection/index.ts";
@@ -155,6 +156,8 @@ const mcpExtensions = await Promise.all(
 	mcpClients.map(async ({ name, client }) => {
 		const extension = await mcpExtension(name, client, { storage, interfaces: Object.keys(texts) });
 		console.error(runsWithoutApproval(name, extension));
+		const detailsOnly = withoutSentence(name, extension);
+		if (detailsOnly !== undefined) console.error(detailsOnly);
 		return extension;
 	}),
 );

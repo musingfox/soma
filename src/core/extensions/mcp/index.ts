@@ -3,7 +3,14 @@ import { existsSync, readFileSync } from "node:fs";
 import { defineExtension, defineTool, type Extension, type JsonObject, type Storage } from "@earendil-works/pi-durable";
 import { type CallToolResult, McpClient, StdioTransport, toLlmContent } from "@earendil-works/pi-mcp";
 import { z } from "zod";
-import { APPROVAL_CHARS, APPROVAL_OPTIONS, approvalText, type McpTools, type ToolOutcome } from "../../approval.ts";
+import {
+	APPROVAL_CHARS,
+	APPROVAL_OPTIONS,
+	approvalText,
+	type McpTools,
+	SENTENCE_CHARS,
+	type ToolOutcome,
+} from "../../approval.ts";
 import { homeOf } from "../../home.ts";
 import { noticeEntry } from "../../notice.ts";
 import { Questions } from "../ask/index.ts";
@@ -77,6 +84,51 @@ const WAITS =
 	"it was. If they allow it, it runs once with the same arguments and its result comes back later as a message of " +
 	"its own; if they refuse, it does not run.";
 
+/**
+ * The property soma adds to each gated tool's parameters, required, for the model's one sentence to the human of what
+ * the call will do; named so no server's own would be. soma takes it out before the call is stored: the arguments
+ * stored and run are the server's own.
+ */
+export const SENTENCE = "soma_approval_sentence";
+
+const SENTENCE_PROPERTY = {
+	type: "string",
+	description:
+		`One sentence in Traditional Chinese, at most ${SENTENCE_CHARS} characters, telling the human in plain words what ` +
+		"this call will do, with no field names. soma shows it to the human above the call's details when it asks them " +
+		"to approve; it is not passed to the tool.",
+} as const;
+
+/**
+ * The startup's line naming the gated tools of `server`'s extension built without the sentence, since the server's
+ * own schema already has a property named `SENTENCE`: their approvals show the details only. None when there are none.
+ */
+export function withoutSentence(server: string, extension: Extension): string | undefined {
+	const names = (extension.tools ?? [])
+		.filter((tool) => tool.replay === "safe")
+		.filter(
+			(tool) =>
+				(tool.parameters as { properties?: Record<string, unknown> }).properties?.[SENTENCE] !== SENTENCE_PROPERTY,
+		)
+		.map((tool) => tool.name);
+	if (names.length === 0) return undefined;
+	return `[soma] mcp ${server}: approvals show the details only, the tool having its own ${SENTENCE}: ${names.join(", ")}`;
+}
+
+/** What is wrong with the model's sentence, for the refusal that tells it what to fix; none when nothing is. */
+function sentenceProblem(sentence: string): string | undefined {
+	if (sentence.trim() === "") return `${SENTENCE} is empty`;
+	const chars = [...sentence].length;
+	if (chars > SENTENCE_CHARS) return `${SENTENCE} is ${chars} characters, more than ${SENTENCE_CHARS}`;
+	return undefined;
+}
+
+/** A gated call refused before anything is stored: an error with `ran: false`, and a note telling the model why. */
+const refused = (note: string) => ({
+	output: [{ type: "text" as const, text: JSON.stringify({ ran: false, note }) }],
+	isError: true,
+});
+
 export interface ApproveOptions {
 	/** The Harness's own storage, where the entry kinds of the running round's inputs are looked up. */
 	readonly storage: Pick<Storage, "submission" | "entry">;
@@ -97,7 +149,8 @@ export async function mcpExtension(server: string, client: ToolClient, approval:
 		const name = toolName(server, tool.name);
 		const description = tool.description ?? tool.title ?? tool.name;
 		// Providers require an object schema, and some reject one without `properties`.
-		const parameters = { ...tool.inputSchema, type: "object" as const, properties: tool.inputSchema.properties ?? {} };
+		const properties = (tool.inputSchema.properties ?? {}) as Record<string, unknown>;
+		const parameters = { ...tool.inputSchema, type: "object" as const, properties };
 		if (tool.annotations?.readOnlyHint === true)
 			return defineTool({
 				name,
@@ -112,25 +165,47 @@ export async function mcpExtension(server: string, client: ToolClient, approval:
 					return { output: toLlmContent(result), isError: result.isError === true };
 				},
 			});
+		// A server's own property of that name is kept as its own: its approvals show the details only.
+		const described = !Object.hasOwn(properties, SENTENCE);
+		const required = Array.isArray(tool.inputSchema.required) ? (tool.inputSchema.required as string[]) : [];
 		return defineTool({
 			name,
 			description:
-				`${description}\n\n${WAITS} Arguments longer than ${APPROVAL_CHARS} characters as JSON cannot be shown to ` +
-				"the human whole, so such a call is refused and nothing runs.",
-			parameters,
+				`${description}\n\n${WAITS} ` +
+				(described
+					? `The human is shown ${SENTENCE}, your sentence, above the arguments listed as details, and the details are what runs. `
+					: "") +
+				`Arguments whose details, as soma lists them to the human, are longer than ${APPROVAL_CHARS} characters ` +
+				"cannot be shown to the human whole, so such a call is refused and nothing runs.",
+			parameters: described
+				? {
+						...parameters,
+						properties: { ...properties, [SENTENCE]: SENTENCE_PROPERTY },
+						required: [...required, SENTENCE],
+					}
+				: parameters,
 			// Only stores the call: a rerun finds the approval its first run stored by call id instead of storing another.
 			replay: "safe",
 			execute: async (args, api, context) => {
-				const stored = JSON.parse(JSON.stringify(args ?? {})) as JsonObject;
+				const given = JSON.parse(JSON.stringify(args ?? {})) as JsonObject;
+				// pi-durable has checked it is there and coerced it to a string; soma checks only what the human is shown.
+				const { [SENTENCE]: said, ...own } = given;
+				const stored = described ? own : given;
+				const sentence = described ? String(said ?? "") : undefined;
+				const wrong = sentence === undefined ? undefined : sentenceProblem(sentence);
+				if (wrong !== undefined)
+					return refused(
+						`${wrong}, so no approval was asked and nothing ran. Call it again with ${SENTENCE} set to one plain ` +
+							`sentence in Traditional Chinese, at most ${SENTENCE_CHARS} characters, telling the human what the call will do.`,
+					);
 				// Arguments too long to show whole are refused before anything is stored: no field goes unseen.
-				const content = approvalText(name, stored);
-				if (content === undefined) {
-					const note =
+				const content = approvalText(name, stored, sentence);
+				if (content === undefined)
+					return refused(
 						`The arguments are too long to be shown to the human for approval (more than ${APPROVAL_CHARS} ` +
-						"characters as JSON), so no approval was asked and nothing ran. Call it again with shorter arguments, or " +
-						"tell the human it cannot be done this way.";
-					return { output: [{ type: "text", text: JSON.stringify({ ran: false, note }) }], isError: true };
-				}
+							"characters as soma lists them), so no approval was asked and nothing ran. Call it again with shorter " +
+							"arguments, or tell the human it cannot be done this way.",
+					);
 				const question = createHash("sha256").update(`approval\n${api.callId}`).digest("hex").slice(0, 16);
 				const kinds = await inputKinds(storage, api, api.conversationId, context);
 				const replyTo = interfaces.filter((kind) => kinds.includes(kind));

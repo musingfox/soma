@@ -1,10 +1,18 @@
 import type { AgentState, Answer, AnswerOutcome, Choice } from "./agent.ts";
 
+/** A picture fitted to what soma's model takes (`HumanPort.fitPicture`): its bytes in base64, and their type. */
+export type Picture = { readonly data: string; readonly mimeType: string };
+
 export interface HumanInput {
 	readonly content: string;
 	readonly entry: { readonly kind: string; readonly data?: unknown };
 	readonly requestId: string;
+	/** A picture the human sent with `content`, as `HumanPort.fitPicture` gave it; `content` is then its caption. */
+	readonly picture?: Picture;
 }
+
+/** What a human's input names besides its words: where it came from, and its requestId. */
+type InputOf = Omit<HumanInput, "content" | "picture">;
 
 // ARCHITECTURE.md: the core notifies when it needs the human (a question) or has a report ready.
 export type NoticeKind = "question" | "report";
@@ -265,6 +273,11 @@ export type SomaEvent =
 
 export interface HumanPort {
 	submit(input: HumanInput): Promise<void>;
+	/**
+	 * The picture in `bytes`, declared as `mimeType`, decoded and fitted to what soma's model takes, for an input's
+	 * `picture`; none when it does not decode or cannot be made to fit. Stores nothing.
+	 */
+	fitPicture(bytes: Uint8Array, mimeType: string): Promise<Picture | undefined>;
 	subscribe(listener: (event: SomaEvent) => void): () => void;
 	notify(content: string, kind: NoticeKind, messageClass: MessageClass): Promise<void>;
 	// The human's own choice on a blocked prompt: sent to the card's agent without a model round. When the human answers
@@ -281,7 +294,7 @@ export interface HumanPort {
 	 * stored MCP call once by host code and deny runs nothing; either way the model is told under `requestId`, so the
 	 * round answers on the interface pressed on.
 	 */
-	say(question: string, option: string, input: Omit<HumanInput, "content">): Promise<SaidOutcome>;
+	say(question: string, option: string, input: InputOf): Promise<SaidOutcome>;
 	/**
 	 * The human's reply to an item's message, sent by code to the item's agent with no model round and no root input. On
 	 * a blocked prompt, a text that names a button (its position, 1 at the top, or its label) presses it; any other text
@@ -292,7 +305,7 @@ export interface HumanPort {
 	 * listed, idle or done, and its transcript still ending on it. An approval takes no reply (`press_only`). Once per
 	 * `requestId`: a reply delivered again gets the first one's outcome, or `pending`, and sends nothing.
 	 */
-	reply(target: ReplyTarget, text: string, input: Omit<HumanInput, "content">): Promise<ReplyOutcome>;
+	reply(target: ReplyTarget, text: string, input: InputOf): Promise<ReplyOutcome>;
 	/**
 	 * The human's text typed for the job `job` names (`NoticeJob.key`), with no item to answer, as in the job's Telegram
 	 * topic: sent by code to its agent as its next prompt, with no model round and no root input, as the `reply` tool
@@ -300,7 +313,7 @@ export interface HumanPort {
 	 * agent between turns: one working or on a prompt gets nothing, and nothing is kept to send later. Once per
 	 * `requestId`, as `reply`.
 	 */
-	prompt(job: string, text: string, input: Omit<HumanInput, "content">): Promise<PromptOutcome>;
+	prompt(job: string, text: string, input: InputOf): Promise<PromptOutcome>;
 	/**
 	 * The human's press on the offer of `ReopenChoices`, named by its `turn`: the job's session, which soma gave back once
 	 * that turn was over, is opened again in a window of the rex hangar, with no model round, and the job goes on there. Once per report:

@@ -30,6 +30,7 @@ import type { BoardMessage, JobsView } from "../../ports/jobs.ts";
 import type { Outbox } from "../../ports/outbox.ts";
 import { jobsBoard, topicLinks } from "./board.ts";
 import { errorForLog } from "./error-line.ts";
+import { hear, heardText, NOT_TAKEN, NOTHING_HEARD, type SpeechToText } from "./hearing.ts";
 import { escapeHtml, htmlToPlain, markdownToHtml, splitHtml } from "./html.ts";
 import { queuedTopics, sweepTopics } from "./topic-sweep.ts";
 import { renderWithSay, type SpeechWriter, type Spoken, speechText, type VoiceRenderer } from "./voice.ts";
@@ -48,6 +49,11 @@ export interface TelegramConfig {
 	 * never changes the bot's settings: while getMe says the bot has no topics, everything goes to the main chat.
 	 */
 	readonly topics?: boolean;
+	/**
+	 * A voice message from the chat is transcribed by this service and handled as if its transcript had been typed there;
+	 * in the config file only. Without it, a voice is answered as any message with no text.
+	 */
+	readonly stt?: SpeechToText;
 }
 
 export interface TelegramOptions extends TelegramConfig {
@@ -121,6 +127,8 @@ export interface TelegramOptions extends TelegramConfig {
 	readonly resendMs?: number;
 	/** How long a call that brings no signal of its own may stay unanswered before it is aborted; `CALL_MS` by default. */
 	readonly callMs?: number;
+	/** How long fetching and transcribing a voice may take together; `HEARING_MS` by default. Used only with `stt`. */
+	readonly hearingMs?: number;
 }
 
 /**
@@ -719,9 +727,11 @@ export const outageEndText = (since: number, until: number, timeZone: string) =>
  * answered there. Any other text written in a job's topic, found by its thread in `jobTopics`, goes to that job's agent
  * through the core, how it went told there; one that starts with `/soma` is an input about the job instead, carrying the
  * newest notice sent there, and the round's answer, draft, question and failure go to that topic. Given `jobs`, the
- * topic of a job that finished at 完成 is deleted once it and the job were quiet for three days (`sweepTopics`). A message from the
- * chat with no text has its keys reported, and is answered where it was written unless it is a service message.
- * Everything else stays in the main chat. Resolves when `signal` aborts.
+ * topic of a job that finished at 完成 is deleted once it and the job were quiet for three days (`sweepTopics`). A
+ * message from the chat with no text has its keys reported, and is answered where it was written unless it is a service
+ * message; with `stt`, a voice message from the chat is transcribed first, what soma heard told as a reply to it, and
+ * then handled as if its transcript had been typed there. Everything else stays in the main chat. Resolves when
+ * `signal` aborts.
  */
 export async function runTelegram(options: TelegramOptions): Promise<void> {
 	const { human, chatId, signal } = options;
@@ -1858,8 +1868,8 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 	 * A message from the chat, `message`, which carries no text. Its top-level keys, never their values, are reported,
 	 * sorted, so the log shows what it held: on 2026-12-21 two messages typed in topics from the macOS client came with no
 	 * text and were dropped unsaid. A service message, which no one wrote (`SERVICE_FIELDS`), is reported as one and
-	 * answered nothing. Any other the human wrote, such as a photo, a voice or a sticker, or one whose words came in a
-	 * field soma does not read: soma takes nothing from it, and says so as a reply to it where it was written.
+	 * answered nothing. Any other the human wrote, such as a photo, a sticker or a voice without `stt`, or one whose words
+	 * came in a field soma does not read: soma takes nothing from it, and says so as a reply to it where it was written.
 	 */
 	const untexted = (message: Message) => {
 		const keys = Object.keys(message).sort();
@@ -1879,6 +1889,43 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		);
 		const thread = message.is_topic_message === true ? message.message_thread_id : undefined;
 		send(NO_TEXT, undefined, { replyTo: message.message_id, thread });
+	};
+	/**
+	 * With `stt`, a voice message from the chat as the message it would be had its transcript been typed there, the chat
+	 * first told what soma heard, as a reply to it, queued before the message is handled; none when the voice was not
+	 * taken, which the chat is told there, and `message` as it is otherwise. Inside the update loop, so the order of
+	 * messages holds; it throws only once `signal` aborts, leaving the update unconfirmed.
+	 */
+	const heard = async (message: Message | undefined): Promise<Message | undefined> => {
+		const { stt } = options;
+		if (stt === undefined || message?.chat.id !== chatId || message.text !== undefined || message.voice === undefined)
+			return message;
+		const tell = (text: string) =>
+			send(text, undefined, {
+				replyTo: message.message_id,
+				thread: message.is_topic_message === true ? message.message_thread_id : undefined,
+			});
+		let text: string;
+		try {
+			text = await hear(
+				message.voice,
+				{
+					stt,
+					apiBase: options.apiBase,
+					token: options.token,
+					getFile: (file_id, bound) => call("getFile", { file_id }, bound),
+					...(options.hearingMs !== undefined && { ms: options.hearingMs }),
+				},
+				signal,
+			);
+		} catch (error) {
+			if (signal.aborted) throw error;
+			onError(new Error(`telegram: voice message ${message.message_id} was not taken: ${messageOf(error)}`));
+			tell(NOT_TAKEN);
+			return undefined;
+		}
+		tell(text === "" ? NOTHING_HEARD : heardText(text));
+		return text === "" ? undefined : { ...message, text };
 	};
 
 	// Telegram failed every poll of this bot for hours on 2026-11-19 and 2026-11-23 while soma ran, and a silent chat
@@ -2035,7 +2082,8 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 						offset = update_id + 1;
 						continue;
 					}
-					const { message, callback_query, stopped_message_generation: stopped } = update.data;
+					const { callback_query, stopped_message_generation: stopped } = update.data;
+					const message = await heard(update.data.message);
 					// What Telegram says of a message's topic, logged while topics are on: on 2026-12-21 a message the human typed in a
 					// job's topic from the macOS client reached soma as a main-chat input, and only the raw fields can tell why.
 					if (topics && message?.chat.id === chatId)

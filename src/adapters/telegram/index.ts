@@ -26,7 +26,9 @@ import {
 } from "../../ports/human.ts";
 import type { ItemMessage, ItemMessages } from "../../ports/item-messages.ts";
 import type { JobTopic, JobTopics } from "../../ports/job-topics.ts";
+import type { BoardMessage, JobsView } from "../../ports/jobs.ts";
 import type { Outbox } from "../../ports/outbox.ts";
+import { jobsBoard } from "./board.ts";
 import { errorForLog } from "./error-line.ts";
 import { escapeHtml, htmlToPlain, markdownToHtml, splitHtml } from "./html.ts";
 import { renderWithSay, type SpeechWriter, type Spoken, speechText, type VoiceRenderer } from "./voice.ts";
@@ -86,6 +88,11 @@ export interface TelegramOptions extends TelegramConfig {
 	 * only with `topics`.
 	 */
 	readonly jobTopics?: JobTopics;
+	/**
+	 * The jobs `/jobs` shows, and where its newest message is recorded so a restart goes on updating it; without one,
+	 * `/jobs` is a text as any other.
+	 */
+	readonly board?: { readonly jobs: JobsView; readonly message: BoardMessage };
 	/**
 	 * Test-only: called right after Telegram accepted part `index` of a message sent in parts, before its receipt is
 	 * recorded, so a restart smoke can kill the process there. None in prod.
@@ -175,6 +182,9 @@ function toolsName(key: string): string | undefined {
  * command, which a client may send with the bot's name (`/soma@<bot>`), and nothing that would make it a longer one.
  */
 const SOMA_COMMAND = /^\/soma(?:@\w+)?(?!\w)/i;
+
+/** The jobs board's command, alone in its message: with anything after it, the text is the human's own. */
+const JOBS_COMMAND = /^\s*\/jobs(?:@\w+)?\s*$/i;
 
 /**
  * What the model is given of a message the human wrote in a job's topic to ask soma about it (`/soma`), which it sees
@@ -1875,6 +1885,43 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		outage = undefined;
 	};
 
+	const board =
+		options.board &&
+		jobsBoard({
+			...options.board,
+			timeZone,
+			post: async (markdown, thread) =>
+				messageIdOf(
+					await persistently("sendRichMessage", {
+						chat_id: chatId,
+						rich_message: { markdown },
+						...inThread(topics ? thread : undefined),
+					}),
+				),
+			// A board that already shows this, or that the human deleted, needs no edit.
+			edit: (messageId, markdown) =>
+				persistently("editMessageText", {
+					chat_id: chatId,
+					message_id: messageId,
+					rich_message: { markdown },
+				}).catch((error: unknown) => {
+					if (!/message is not modified|message to edit not found/.test(messageOf(error))) throw error;
+				}),
+			onError: (error) => {
+				if (!signal.aborted) onError(error);
+			},
+		});
+	if (board !== undefined)
+		void patiently("setMyCommands", {
+			commands: [
+				{ command: "jobs", description: "看工作看板" },
+				...(topics ? [{ command: "soma", description: "在工作的討論串裡問 soma" }] : []),
+			],
+			scope: { type: "chat", chat_id: chatId },
+		}).catch((error: unknown) => {
+			if (!signal.aborted) onError(error);
+		});
+
 	const timeout = options.pollTimeoutSeconds ?? 30;
 	let offset: number | undefined;
 	try {
@@ -1924,7 +1971,9 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 					const repliedTo = message?.text?.trim() ? message.reply_to_message?.message_id : undefined;
 					const item =
 						message?.chat.id === chatId && repliedTo !== undefined ? await items?.find(repliedTo) : undefined;
-					if (message?.text !== undefined && item !== undefined)
+					if (board !== undefined && message?.chat.id === chatId && JOBS_COMMAND.test(message.text ?? ""))
+						board.show(message.is_topic_message === true ? message.message_thread_id : undefined);
+					else if (message?.text !== undefined && item !== undefined)
 						await itemReply(
 							message.message_id,
 							message.text,
@@ -1950,6 +1999,6 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		outage?.cancel();
 		unsubscribe();
 		for (const round of drafts.values()) close(round);
-		await Promise.all([sending, reacting, voicing]);
+		await Promise.all([sending, reacting, voicing, board?.close()]);
 	}
 }

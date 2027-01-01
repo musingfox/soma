@@ -228,6 +228,10 @@ export class FakeBotApi {
 	readonly sent: SentMessage[] = [];
 	/** The message id it answered each accepted sendMessage and sendRichMessage with, beside its text, in the same order as `sent`. */
 	readonly receipts: { readonly message_id: number; readonly text: string }[] = [];
+	/** Each editMessageText it accepted, in the order they came. */
+	readonly edits: { readonly message_id: number; readonly text: string }[] = [];
+	/** Each setMyCommands, in the order they came. */
+	readonly commands: Record<string, unknown>[] = [];
 	/** The method of every call but getUpdates, refused ones included, in the order they came. */
 	readonly methods: string[] = [];
 	/** answerCallbackQuery and editMessageReplyMarkup, in the order they came. */
@@ -523,6 +527,26 @@ export class FakeBotApi {
 				const thread = params.message_thread_id as number;
 				if (!this.#open(params.chat_id as number, thread)) return reply(400, THREAD_NOT_FOUND);
 				this.deleteTopic(thread);
+				return reply(200, { ok: true, result: true });
+			}
+			// Only the rich form. An edit that changes nothing is refused, as Telegram refuses it.
+			if (method === "editMessageText") {
+				const messageId = params.message_id as number;
+				const markdown = (params.rich_message as { markdown?: unknown } | undefined)?.markdown;
+				if (typeof markdown !== "string" || markdown === "")
+					return reply(400, { ok: false, error_code: 400, description: "Bad Request: rich message is invalid" });
+				const shown =
+					this.edits.findLast((each) => each.message_id === messageId)?.text ??
+					this.receipts.find((each) => each.message_id === messageId)?.text;
+				if (shown === undefined)
+					return reply(400, { ok: false, error_code: 400, description: "Bad Request: message to edit not found" });
+				if (shown === markdown)
+					return reply(400, { ok: false, error_code: 400, description: "Bad Request: message is not modified" });
+				this.edits.push({ message_id: messageId, text: markdown });
+				return reply(200, { ok: true, result: { message_id: messageId, chat: { id: params.chat_id }, date: 0 } });
+			}
+			if (method === "setMyCommands") {
+				this.commands.push(params);
 				return reply(200, { ok: true, result: true });
 			}
 			if (method === "answerCallbackQuery" || method === "editMessageReplyMarkup") {

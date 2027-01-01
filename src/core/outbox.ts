@@ -3,6 +3,7 @@ import type { JsonValue } from "@earendil-works/chord/json";
 import { type Conversation, defineDoc } from "@earendil-works/pi-durable";
 import type { ItemMessage, ItemMessages } from "../ports/item-messages.ts";
 import type { JobTopics } from "../ports/job-topics.ts";
+import type { BoardMessage } from "../ports/jobs.ts";
 import type { DeliveryRecord, Outbox } from "../ports/outbox.ts";
 
 type Stored = {
@@ -270,6 +271,35 @@ export function openJobTopics(root: Conversation, client: string, context: Conte
 							...(found.name !== undefined && { name: found.name }),
 							...(found.notice !== undefined && { notice: found.notice }),
 						};
+			}, context),
+	};
+}
+
+/** The newest jobs board of every client. */
+export const BoardsDoc = defineDoc<{ boards: { client: string; messageId: number }[] }>({
+	kind: "soma.boards",
+	version: 1,
+	scope: "conversation",
+	history: "latest",
+	fork: "initial",
+	initial: () => ({ boards: [] }),
+	checkpointWhen: (_value, _ops, { deltasSinceBase }) => deltasSinceBase >= CHECKPOINT_DELTAS,
+});
+
+/** `client`'s newest jobs board, in the root conversation's `soma.boards` doc. */
+export function openBoardMessage(root: Conversation, client: string, context: Context): BoardMessage {
+	return {
+		find: () =>
+			root.commit(async (tx) => {
+				const { boards } = await tx.doc(BoardsDoc, root.id);
+				return boards.find((each) => each.client === client)?.messageId;
+			}, context),
+		record: (messageId) =>
+			root.commit(async (tx) => {
+				const { boards } = await tx.doc(BoardsDoc, root.id);
+				const found = boards.find((each) => each.client === client);
+				if (found === undefined) boards.push({ client, messageId });
+				else found.messageId = messageId;
 			}, context),
 	};
 }

@@ -36,7 +36,7 @@ import { hostDispatcher } from "./core/extensions/dispatch/host.ts";
 import { promptItems } from "./core/extensions/dispatch/item.ts";
 import { modelJudge, modelTurnJudge } from "./core/extensions/dispatch/judge.ts";
 import { reclaimer, releaser } from "./core/extensions/dispatch/reclaim.ts";
-import { keepJobsFile } from "./core/extensions/dispatch/sidecar.ts";
+import { jobsView, keepJobsFile } from "./core/extensions/dispatch/sidecar.ts";
 import { inspectExtension } from "./core/extensions/inspect/index.ts";
 import { interfaces } from "./core/extensions/interfaces/index.ts";
 import { language } from "./core/extensions/language/index.ts";
@@ -67,7 +67,7 @@ import {
 } from "./core/harness.ts";
 import { SUMMARY_TOKENS } from "./core/hold.ts";
 import { openHumanPort } from "./core/human-port.ts";
-import { openItemMessages, openJobTopics, openOutbox } from "./core/outbox.ts";
+import { openBoardMessage, openItemMessages, openJobTopics, openOutbox } from "./core/outbox.ts";
 import { startCore } from "./core/startup.ts";
 import { triggerer } from "./core/trigger.ts";
 import { dreamWiring } from "./dream.ts";
@@ -248,8 +248,10 @@ const human = await startCore(
 // Next to the db, as the other sidecars are: the dispatch list for programs on this machine, rewritten now from the
 // stored list and on each change. Before the reconcile, so what it changes shows too. A file that cannot be kept leaves
 // soma running without it.
+const shownJobs = jobsView();
 const stopJobsFile = await keepJobsFile(harness, root, jobsFile(resolve(`${config.db}.jobs.json`)), context, {
 	onError: (error) => console.error("[soma]", error.message),
+	show: shownJobs.show,
 }).catch((error: unknown) => {
 	console.error("[soma] jobs file not kept:", error);
 	return async () => {};
@@ -312,6 +314,7 @@ const telegramDone =
 		outbox: openOutbox(root, recordsClient(telegram.token), context),
 		items: openItemMessages(root, recordsClient(telegram.token), context),
 		jobTopics: openJobTopics(root, recordsClient(telegram.token), context),
+		board: { jobs: shownJobs.view, message: openBoardMessage(root, recordsClient(telegram.token), context) },
 		// A voice's script is written as a summary is, by a direct request to the root's model, with no tool.
 		writeSpeech: speechWriter(directModel(models, rootModel, config.model, SPEECH_TOKENS)),
 	});

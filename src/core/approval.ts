@@ -8,8 +8,8 @@ import { noticeEntry } from "./notice.ts";
 
 /**
  * A call of an MCP tool its server does not mark read-only, kept with its question until the human presses: the server
- * and the tool's own name it runs as, the name the model called it by, and the arguments as the model gave them.
- * `pressed` is the press that allowed or refused it, whose interface the outcome goes to; `ran` is `started` once an
+ * and the tool's own name it runs as, the name the model called it by, and the arguments as the model gave them, less
+ * soma's sentence (`SENTENCE` in src/core/extensions/mcp/index.ts). `pressed` is the press that allowed or refused it, whose interface the outcome goes to; `ran` is `started` once an
  * allowed call was handed to its server and `done` once its outcome was told, so a restart in between tells the outcome
  * unknown instead of running it again.
  */

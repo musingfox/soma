@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { type AuthContext, defaultProviderAuthContext } from "@earendil-works/pi-ai";
 import { z } from "zod";
 import { defaultRexSocket } from "./adapters/rex/client.ts";
-import type { TelegramConfig } from "./adapters/telegram/index.ts";
+import { recordsClient, type TelegramConfig } from "./adapters/telegram/index.ts";
 import { SERVE_HOST, type WebConfig } from "./adapters/web/index.ts";
 import { CHECKIN_TIME } from "./core/domain/checkin.ts";
 import { POLICIES, type PolicyTable, PRESETS } from "./core/domain/push.ts";
@@ -139,6 +139,29 @@ const TriggersFileConfig = z
 		}
 	});
 
+/** An agent's name keys its conversation and its memory in the db. */
+const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
+
+const AgentsFileConfig = z
+	.unknown()
+	.superRefine((agents, ctx) => {
+		if (Object.keys(Object(agents)).every((name) => AGENT_NAME.test(name))) return;
+		// The name is not repeated: a token put in its place would be printed.
+		ctx.addIssue({ code: "custom", message: `Expected each agent's name to match ${AGENT_NAME.source}` });
+	})
+	.pipe(
+		z.record(
+			z.string(),
+			z
+				.object({
+					botToken: z.string().min(1),
+					instructions: z.string().refine((text) => text.trim() !== "", "Expected instructions"),
+					tools: z.array(z.string().min(1)),
+				})
+				.strict(),
+		),
+	);
+
 const FileConfig = z
 	.object({
 		mcpConfig: z.string().min(1),
@@ -199,6 +222,7 @@ const FileConfig = z
 			.strict(),
 		skillsDir: z.string().min(1),
 		triggers: TriggersFileConfig,
+		agents: AgentsFileConfig,
 	})
 	.partial()
 	.strict();
@@ -256,6 +280,17 @@ export interface Config {
 	readonly summaryIdleMs: number;
 	/** What `soma trigger <name>` has soma do, by name; file only. Unset, every `soma trigger` is refused. */
 	readonly triggers?: Readonly<Record<string, { readonly instruction: string }>>;
+	/** The agents beside the main one, each with a bot of its own; file only, and empty unless the file sets `agents`. */
+	readonly agents: readonly AgentConfig[];
+}
+
+/** An agent beside the main one (ARCHITECTURE.md "Several agents"). */
+export interface AgentConfig {
+	readonly name: string;
+	readonly instructions: string;
+	/** The names of the tools it is offered, and no other. */
+	readonly tools: readonly string[];
+	readonly telegram: TelegramConfig;
 }
 
 export interface VaultConfig {
@@ -316,10 +351,13 @@ export function readConfigFile(path: string, warn: (message: string) => void = c
 	try {
 		json = JSON.parse(readFileSync(path, "utf8"));
 	} catch (error) {
-		throw new ConfigError(`${path}: not valid JSON: ${(error as Error).message}`);
+		// Not the parser's message: it quotes the text around the fault, which may hold a token.
+		const at = /position \d+(?: \(line \d+ column \d+\))?/.exec((error as Error).message)?.[0];
+		throw new ConfigError(`${path}: not valid JSON${at === undefined ? "" : ` at ${at}`}`);
 	}
 	const file = parseOrThrow(FileConfig, json, path);
-	if ((file.anthropic?.apiKey || file.exa?.apiKey || file.telegram?.botToken) && statSync(path).mode & 0o044) {
+	const secret = file.anthropic?.apiKey || file.exa?.apiKey || file.telegram?.botToken || file.agents !== undefined;
+	if (secret && statSync(path).mode & 0o044) {
 		warn(`[soma] ${path} holds a key or token and is readable by group or others; run chmod 600 ${path}`);
 	}
 	return file;
@@ -396,6 +434,17 @@ export function resolveConfig(file: FileConfig | undefined, env: Env, home: stri
 	const dream = resolveDream(file?.dream, path);
 	const model = fromEnv("SOMA_MODEL") ?? file?.model ?? "claude-opus-5-5";
 	const checkin = file?.checkin === undefined ? undefined : resolveCheckin(file.checkin, model, path);
+	const telegram: TelegramConfig | undefined =
+		token === undefined || chatId === undefined
+			? undefined
+			: {
+					token,
+					chatId,
+					apiBase,
+					...(file?.telegram?.voice !== undefined && { voice: file.telegram.voice }),
+					...(file?.telegram?.topics !== undefined && { topics: file.telegram.topics }),
+					...(file?.telegram?.stt !== undefined && { stt: file.telegram.stt }),
+				};
 	return {
 		agentAdapter,
 		// Outside the repo: each server's entry names where its own OAuth credentials live.
@@ -425,17 +474,8 @@ export function resolveConfig(file: FileConfig | undefined, env: Env, home: stri
 		...(programStatus !== undefined && { programStatus }),
 		...(anthropicApiKey !== undefined && { anthropicApiKey }),
 		...(exaApiKey !== undefined && { exaApiKey }),
-		...(token !== undefined &&
-			chatId !== undefined && {
-				telegram: {
-					token,
-					chatId,
-					apiBase,
-					...(file?.telegram?.voice !== undefined && { voice: file.telegram.voice }),
-					...(file?.telegram?.topics !== undefined && { topics: file.telegram.topics }),
-					...(file?.telegram?.stt !== undefined && { stt: file.telegram.stt }),
-				},
-			}),
+		...(telegram !== undefined && { telegram }),
+		agents: resolveAgents(file?.agents, telegram, path),
 		...(web !== undefined && { web }),
 		...(file?.vault?.name !== undefined && { vault: { name: file.vault.name, deny: file.vault.deny ?? [] } }),
 		skillsDir: resolve(fromEnv("SOMA_SKILLS_DIR") ?? file?.skillsDir ?? join(home, ".config/soma/skills")),
@@ -443,6 +483,30 @@ export function resolveConfig(file: FileConfig | undefined, env: Env, home: stri
 		summaryIdleMs: resolveSummaryIdle(file?.push, path) * 60_000,
 		...(file?.triggers !== undefined && { triggers: file.triggers }),
 	};
+}
+
+/**
+ * The file only. Each agent's bot talks to the same human the same way as the main one, so all but the token is the
+ * main bot's; topics are for jobs, which no agent but the main one has.
+ */
+function resolveAgents(
+	agents: FileConfig["agents"],
+	main: TelegramConfig | undefined,
+	path: string,
+): readonly AgentConfig[] {
+	const named = Object.entries(agents ?? {});
+	if (named.length === 0) return [];
+	if (main === undefined) throw new ConfigError(`${path}: agents: Requires telegram.botToken and telegram.chatId`);
+	const { topics: _topics, ...shared } = main;
+	// Two clients polling one bot take each other's updates. A token's id names its bot, whatever the secret after it.
+	const bots = new Map([[recordsClient(main.token), "telegram.botToken"]]);
+	return named.map(([name, { botToken, instructions, tools }]) => {
+		const field = `agents.${name}.botToken`;
+		const taken = bots.get(recordsClient(botToken));
+		if (taken !== undefined) throw new ConfigError(`${path}: ${field}: The same bot as ${taken}`);
+		bots.set(recordsClient(botToken), field);
+		return { name, instructions, tools, telegram: { ...shared, token: botToken } };
+	});
 }
 
 /** The file only: a policy is set once per interface, with no environment variable and no switching by time. */

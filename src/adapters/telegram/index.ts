@@ -1965,7 +1965,13 @@ export async function runTelegram(options: TelegramOptions): Promise<void> {
 		topics && jobTopics !== undefined && options.jobs !== undefined
 			? sweepTopics({
 					jobs: options.jobs,
-					topics: jobTopics,
+					topics: {
+						...jobTopics,
+						forget: async (job, thread) => {
+							await jobTopics.forget(job, thread);
+							board?.refresh();
+						},
+					},
 					now,
 					setTimer,
 					signal,

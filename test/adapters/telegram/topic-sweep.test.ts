@@ -8,7 +8,7 @@ import { FakeBotApi } from "../../../src/adapters/fake-telegram/index.ts";
 import { runTelegram, type TelegramOptions } from "../../../src/adapters/telegram/index.ts";
 import { SWEEP_EVERY_MS, SWEEP_FIRST_MS } from "../../../src/adapters/telegram/topic-sweep.ts";
 import { jobsView } from "../../../src/core/extensions/dispatch/sidecar.ts";
-import { openJobTopics, openOutbox } from "../../../src/core/outbox.ts";
+import { openBoardMessage, openJobTopics, openOutbox } from "../../../src/core/outbox.ts";
 import type { Choices, NoticeEvent, NoticeJob } from "../../../src/ports/human.ts";
 import type { JobView } from "../../../src/ports/jobs.ts";
 
@@ -371,4 +371,18 @@ test("a delete that fails otherwise is reported and tried again at the next look
 	await look();
 	expect(api.deletions).toEqual([601, 600]);
 	expect(await topics.recorded()).toEqual([]);
+});
+
+test("the board drops a job's link once its topic is deleted", async () => {
+	const { api, root, jobs, start, look, recorded } = await setup();
+	jobs.show([job("pick")]);
+	await recorded("pick", 500, NOW - 4 * DAY);
+	start({ board: { jobs: jobs.view, message: openBoardMessage(root, TELEGRAM, context) } });
+	api.deliver("/jobs", CHAT);
+	await vi.waitFor(() => expect(api.sent.at(-1)?.text).toContain("(https://t.me/soma_bot/500)"));
+
+	await look();
+
+	expect(api.deletions).toEqual([500]);
+	await vi.waitFor(() => expect(api.edits.at(-1)?.text).toContain("`pick`"));
 });

@@ -8,7 +8,7 @@ import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-work
 import type { Harness, JsonObject } from "@earendil-works/pi-durable";
 import { afterEach, expect, test, vi } from "vitest";
 import { FakeAgentPort } from "../src/adapters/fake-agent/index.ts";
-import { APPROVAL_CHARS, approvalText, shownArgs } from "../src/core/approval.ts";
+import { APPROVAL_CHARS, approvalText, shownDetails } from "../src/core/approval.ts";
 import { Questions } from "../src/core/extensions/ask/index.ts";
 import {
 	connectStdio,
@@ -185,6 +185,9 @@ async function one(client: ToolClient, connected = true) {
 }
 
 const ARGS = { line: 'buy "milk"\tand eggs' };
+/** A notice's content, as stored. */
+const contentOf = (entry: { data?: unknown } | undefined) =>
+	String((entry?.data as { content?: unknown } | undefined)?.content);
 const web = (requestId: string) => ({ entry: { kind: "chat.web" }, requestId });
 
 test("a tool not marked read-only does not run in the model's turn: the model reads that it waits, and the item carries the exact arguments", async () => {
@@ -221,7 +224,7 @@ test("a tool not marked read-only does not run in the model's turn: the model re
 		replyTo: ["chat.web"],
 	});
 	const content = String((notice?.data as { content?: unknown } | undefined)?.content);
-	expect(content).toContain(JSON.stringify(ARGS, null, 2));
+	expect(content).toContain('\n\n- `line`：`buy "milk"⟦U+0009⟧and eggs`\n\n');
 	expect(content).toContain("files_append");
 	// An open item: shown to a client that subscribes later, and settled everywhere once pressed.
 	await vi.waitFor(() =>
@@ -229,15 +232,14 @@ test("a tool not marked read-only does not run in the model's turn: the model re
 	);
 });
 
-test("a call whose shown arguments are longer than the limit is refused: nothing stored, nothing asked, nothing ran", async () => {
+test("a call whose details are longer than the limit is refused: nothing stored, nothing asked, nothing ran", async () => {
 	const fake = fakeClient();
 	const soma = await one(fake.client);
-	// `{\n  "line": ""\n}` is 16 characters: a line of LIMIT - 16 shows exactly at the limit, one more is past it.
-	const at = { line: "x".repeat(APPROVAL_CHARS - 16) };
-	expect([...shownArgs(at)]).toHaveLength(APPROVAL_CHARS);
-	expect(approvalText("files_append", at)).toBeDefined();
+	// `- \`line\`：\`\`` is 11 characters: a line of LIMIT - 11 shows exactly at the limit, one more is past it.
+	const at = { line: "x".repeat(APPROVAL_CHARS - 11) };
+	expect([...shownDetails(at)]).toHaveLength(APPROVAL_CHARS);
 
-	const result = JSON.parse(await soma.call("files_append", { line: "x".repeat(APPROVAL_CHARS - 15) }));
+	const result = JSON.parse(await soma.call("files_append", { line: "x".repeat(APPROVAL_CHARS - 10) }));
 
 	expect(result.isError).toBe(true);
 	const body = JSON.parse(result.content[0].text);
@@ -248,7 +250,15 @@ test("a call whose shown arguments are longer than the limit is refused: nothing
 	expect(await soma.notices()).toEqual([]);
 	expect(await soma.questions()).toEqual({});
 	const description = soma.extension.tools?.find((tool) => tool.name === "files_append")?.description ?? "";
-	expect(description).toContain(`Arguments longer than ${APPROVAL_CHARS} characters as JSON cannot be shown`);
+	expect(description).toContain(
+		`Arguments whose details, as soma lists them to the human, are longer than ${APPROVAL_CHARS} characters cannot be shown`,
+	);
+
+	// Exactly at the limit, the call is asked, and its details shown whole.
+	await soma.call("files_append", at, "web:2");
+	const question = await soma.asked();
+	expect((await soma.questions())[question]?.approval?.args).toEqual(at);
+	expect(contentOf((await soma.notices())[0])).toContain(shownDetails(at));
 });
 
 test("allow runs the stored call once with those arguments; the result reaches the model as an input naming the tool and the item, and the human", async () => {

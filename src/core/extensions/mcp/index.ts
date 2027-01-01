@@ -115,8 +115,8 @@ export async function mcpExtension(server: string, client: ToolClient, approval:
 		return defineTool({
 			name,
 			description:
-				`${description}\n\n${WAITS} Arguments longer than ${APPROVAL_CHARS} characters as JSON cannot be shown to ` +
-				"the human whole, so such a call is refused and nothing runs.",
+				`${description}\n\n${WAITS} Arguments whose details, as soma lists them to the human, are longer than ` +
+				`${APPROVAL_CHARS} characters cannot be shown to the human whole, so such a call is refused and nothing runs.`,
 			parameters,
 			// Only stores the call: a rerun finds the approval its first run stored by call id instead of storing another.
 			replay: "safe",
@@ -127,8 +127,8 @@ export async function mcpExtension(server: string, client: ToolClient, approval:
 				if (content === undefined) {
 					const note =
 						`The arguments are too long to be shown to the human for approval (more than ${APPROVAL_CHARS} ` +
-						"characters as JSON), so no approval was asked and nothing ran. Call it again with shorter arguments, or " +
-						"tell the human it cannot be done this way.";
+						"characters as soma lists them), so no approval was asked and nothing ran. Call it again with shorter " +
+						"arguments, or tell the human it cannot be done this way.";
 					return { output: [{ type: "text", text: JSON.stringify({ ran: false, note }) }], isError: true };
 				}
 				const question = createHash("sha256").update(`approval\n${api.callId}`).digest("hex").slice(0, 16);

@@ -55,7 +55,22 @@ export interface StopUpdate {
 	};
 }
 
-export type FakeUpdate = MessageUpdate | CallbackUpdate | StopUpdate;
+/** A voice message from the human: https://core.telegram.org/bots/api#voice */
+export interface VoiceUpdate {
+	readonly update_id: number;
+	readonly message: Omit<MessageUpdate["message"], "text"> & {
+		readonly voice: {
+			readonly file_id: string;
+			readonly file_unique_id: string;
+			readonly duration: number;
+			readonly mime_type: string;
+			readonly file_size?: number;
+		};
+		readonly caption?: string;
+	};
+}
+
+export type FakeUpdate = MessageUpdate | VoiceUpdate | CallbackUpdate | StopUpdate;
 
 /** An update as it is, whatever its fields hold. */
 export interface RawUpdate {
@@ -103,7 +118,7 @@ export interface FakeTopic {
 }
 
 /** A multipart/form-data body as its text fields and its file parts, each file with its content type and bytes. */
-function parseMultipart(body: Buffer, boundary: string) {
+export function parseMultipart(body: Buffer, boundary: string) {
 	const fields: Record<string, string> = {};
 	const files: Record<string, { contentType: string; data: Buffer }> = {};
 	const delimiter = Buffer.from(`--${boundary}`);
@@ -202,6 +217,9 @@ const THREAD_NOT_FOUND = { ok: false, error_code: 400, description: "Bad Request
 // createForumTopic takes a name of 1-128 characters: https://core.telegram.org/bots/api#createforumtopic
 const TOPIC_NAME_LIMIT = 128;
 
+// getFile takes files of up to 20 MB: https://core.telegram.org/bots/api#getfile
+const FILE_LIMIT = 20 * 1024 * 1024;
+
 const badButtonData = (markup: InlineKeyboard | undefined) =>
 	markup?.inline_keyboard.flat().some((button) => {
 		const bytes = Buffer.byteLength(button.callback_data ?? "");
@@ -223,7 +241,8 @@ const badButtonData = (markup: InlineKeyboard | undefined) =>
  * "TOPIC_ID_INVALID"; one with no thread id that replies to a
  * message in a topic lands in that topic, as the real bot did; a draft names its topic as a send does. A message from the
  * human, and a press, may be in a topic, and a message in one that replies to nothing replies to the topic's opening
- * message, as Telegram's forums send it.
+ * message, as Telegram's forums send it. A voice message from the human (`deliverVoice`) carries a file `addFile` holds,
+ * which getFile names by its path and `<base>/file/bot<token>/<path>` serves.
  */
 export class FakeBotApi {
 	readonly sent: SentMessage[] = [];
@@ -264,6 +283,11 @@ export class FakeBotApi {
 	readonly topics: FakeTopic[] = [];
 	/** The thread of each topic deleteForumTopic deleted, in the order they came. */
 	readonly deletions: number[] = [];
+	/** The path of each file download it answered, served or not, in the order they came. */
+	readonly downloads: string[] = [];
+	/** By file id, each file `addFile` holds and the path getFile names it by. */
+	readonly #files = new Map<string, { readonly path: string; readonly data: Uint8Array }>();
+	#nextFile = 1;
 	readonly #deleted = new Set<number>();
 	/** The topic of each message in one, by message id. */
 	readonly #threads = new Map<number, number>();
@@ -353,6 +377,13 @@ export class FakeBotApi {
 		this.#threads.set(thread, thread);
 	}
 
+	/** Holds `data` as a file of the bot's, a voice's as Telegram keeps it; resolves to its file id. */
+	addFile(data: Uint8Array): string {
+		const id = `file-${this.#nextFile++}`;
+		this.#files.set(id, { path: `voice/${id}.oga`, data });
+		return id;
+	}
+
 	/** The topic is deleted, as the human deletes it in the chat: a send into it is refused from then on. */
 	deleteTopic(thread: number): void {
 		this.#deleted.add(thread);
@@ -364,6 +395,17 @@ export class FakeBotApi {
 			const chunks: Buffer[] = [];
 			for await (const chunk of request) chunks.push(chunk as Buffer);
 			const raw = Buffer.concat(chunks);
+			// A file's download is not a method: a wrong token or an unknown path is answered 404, as the real API does.
+			const [, fileToken, path] = /^\/file\/bot([^/]+)\/(.+)$/.exec(request.url ?? "") ?? [];
+			if (path !== undefined) {
+				this.downloads.push(path);
+				const file = [...this.#files.values()].find((each) => each.path === path);
+				if (fileToken !== this.#token || file === undefined)
+					return void response
+						.writeHead(404, { "content-type": "application/json" })
+						.end(JSON.stringify({ ok: false, error_code: 404, description: "Not Found" }));
+				return void response.writeHead(200, { "content-type": "audio/ogg" }).end(file.data);
+			}
 			let cut = false;
 			const reply = (status: number, value: object) => {
 				if (cut) return void response.destroy();
@@ -508,6 +550,24 @@ export class FakeBotApi {
 				});
 				return reply(200, { ok: true, result: this.#placed(this.#nextMessage++, chatId, thread) });
 			}
+			// https://core.telegram.org/bots/api#getfile: a file over 20 MB is refused, as the reference says it cannot be
+			// downloaded; the wording is not probed.
+			if (method === "getFile") {
+				const file = this.#files.get(String(params.file_id));
+				if (file === undefined)
+					return reply(400, { ok: false, error_code: 400, description: "Bad Request: invalid file_id" });
+				if (file.data.byteLength > FILE_LIMIT)
+					return reply(400, { ok: false, error_code: 400, description: "Bad Request: file is too big" });
+				return reply(200, {
+					ok: true,
+					result: {
+						file_id: params.file_id,
+						file_unique_id: `u${params.file_id}`,
+						file_size: file.data.byteLength,
+						file_path: file.path,
+					},
+				});
+			}
 			// https://core.telegram.org/bots/api#getme; `has_topics_enabled` since Bot API 9.3.
 			if (method === "getMe")
 				return reply(200, {
@@ -649,6 +709,41 @@ export class FakeBotApi {
 	 * to the topic's opening message all the same, as Telegram's forums send it.
 	 */
 	deliver(text: string, chatId: number, replyTo?: number, thread?: number): MessageUpdate {
+		const update = { update_id: this.#nextUpdate++, message: { ...this.#written(chatId, replyTo, thread), text } };
+		this.redeliver(update);
+		return update;
+	}
+
+	/**
+	 * Queue a voice message from `chatId` carrying file `fileId`, placed as `deliver` places a text; its `file_size` is
+	 * the file's unless `size` says otherwise, and `caption` goes with it when given.
+	 */
+	deliverVoice(
+		fileId: string,
+		chatId: number,
+		{ replyTo, thread, size, caption }: { replyTo?: number; thread?: number; size?: number; caption?: string } = {},
+	): VoiceUpdate {
+		const fileSize = size ?? this.#files.get(fileId)?.data.byteLength;
+		const update = {
+			update_id: this.#nextUpdate++,
+			message: {
+				...this.#written(chatId, replyTo, thread),
+				voice: {
+					file_id: fileId,
+					file_unique_id: `u${fileId}`,
+					duration: 3,
+					mime_type: "audio/ogg",
+					...(fileSize !== undefined && { file_size: fileSize }),
+				},
+				...(caption !== undefined && { caption }),
+			},
+		};
+		this.redeliver(update);
+		return update;
+	}
+
+	/** A new message from `chatId` as `deliver` places it, all but what it carries. */
+	#written(chatId: number, replyTo: number | undefined, thread: number | undefined) {
 		const messageId = this.#nextMessage++;
 		const topic = thread ?? (replyTo === undefined ? undefined : this.#threads.get(replyTo));
 		if (topic !== undefined) this.#threads.set(messageId, topic);
@@ -665,18 +760,12 @@ export class FakeBotApi {
 							forum_topic_created: { name: name ?? "", icon_color: 0 },
 						}
 					: undefined;
-		const update = {
-			update_id: this.#nextUpdate++,
-			message: {
-				message_id: messageId,
-				chat: { id: chatId },
-				text,
-				...(repliedTo !== undefined && { reply_to_message: repliedTo }),
-				...(topic !== undefined && { message_thread_id: topic, is_topic_message: true as const }),
-			},
+		return {
+			message_id: messageId,
+			chat: { id: chatId },
+			...(repliedTo !== undefined && { reply_to_message: repliedTo }),
+			...(topic !== undefined && { message_thread_id: topic, is_topic_message: true as const }),
 		};
-		this.redeliver(update);
-		return update;
 	}
 
 	/**

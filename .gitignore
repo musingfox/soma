@@ -1,3 +1,4 @@
 .obsidian.yaml
 node_modules/
 *.sqlite
+.scratch/

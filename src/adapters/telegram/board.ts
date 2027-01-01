@@ -38,7 +38,9 @@ export function boardText(jobs: readonly JobView[], timeZone: string): string {
 	const sorted = [...jobs].sort((a, b) => rank(a) - rank(b) || b.updated.localeCompare(a.updated));
 	const rows = sorted.slice(0, BOARD_ROWS).map((job) => {
 		const repo = job.repo?.split("/").filter(Boolean).at(-1);
-		const where = [...(repo === undefined ? [] : [code(repo)]), time.format(new Date(job.updated))].join("，");
+		// The space between date and time depends on the ICU data of the Node that runs.
+		const at = time.format(new Date(job.updated)).replace(/\s+/g, " ");
+		const where = [...(repo === undefined ? [] : [code(repo)]), at].join("，");
 		return `- ${label(job)} ${code(job.card)}（${where}）`;
 	});
 	const waiting = jobs.filter(needsHuman).length;

@@ -1278,6 +1278,7 @@ test("the first poll that succeeds after an outage that alerted tells the chat i
 	// The second started on the moved clock, so the poll that succeeds does too.
 	await failures(2);
 	await succeeds("壞了嗎");
+	await vi.waitFor(() => expect(api.sent).toHaveLength(1));
 	await succeeds("又一則");
 
 	expect(api.sent.map((message) => message.text)).toEqual([
@@ -1334,10 +1335,13 @@ test("a poll open at the 10-minute mark that then fails alerts at its failure, a
 	release();
 	await succeeds("好了");
 
-	// Telegram answered the held poll when it was sent, five minutes before it returned.
-	expect(api.sent.map((message) => message.text)).toEqual([
-		"[通知] Telegram 從 2026-11-19 08:59 到 2026-11-19 09:09（Asia/Taipei）連不上，共 10 分鐘。",
-	]);
+	// Telegram answered the held poll when it was sent, five minutes before it returned. The notice is queued before the
+	// input is handled but sent beside it, so it may arrive after.
+	await vi.waitFor(() =>
+		expect(api.sent.map((message) => message.text)).toEqual([
+			"[通知] Telegram 從 2026-11-19 08:59 到 2026-11-19 09:09（Asia/Taipei）連不上，共 10 分鐘。",
+		]),
+	);
 });
 
 test("a notification that fails is reported, and the polling goes on", async () => {

@@ -475,6 +475,29 @@ describe("the config file", () => {
 		const bad = write(JSON.stringify({ telegram: { ...base, topics: "yes" } }));
 		expect(() => loadConfig(bad, {}, HOME)).toThrow(`${bad}: telegram.topics: Invalid input: expected boolean`);
 	});
+	test("telegram.stt is a table of the file only, its url and model both required and no other key taken", () => {
+		const base = TELEGRAM_FILE.telegram;
+		const stt = { url: "https://stt.tail361ef.ts.net/v1/audio/transcriptions", model: "breeze" };
+		expect(resolveConfig({ telegram: base }, {}, HOME).telegram?.stt).toBeUndefined();
+		expect(loadConfig(write(JSON.stringify({ telegram: { ...base, stt } })), {}, HOME).telegram?.stt).toEqual(stt);
+		expect(
+			resolveConfig({ telegram: base }, { TELEGRAM_STT_URL: stt.url, SOMA_TELEGRAM_STT: stt.url }, HOME).telegram?.stt,
+		).toBeUndefined();
+		const noModel = write(JSON.stringify({ telegram: { ...base, stt: { url: stt.url } } }));
+		expect(() => loadConfig(noModel, {}, HOME)).toThrow(
+			`${noModel}: telegram.stt.model: Invalid input: expected string, received undefined`,
+		);
+		const noUrl = write(JSON.stringify({ telegram: { ...base, stt: { model: "breeze" } } }));
+		expect(() => loadConfig(noUrl, {}, HOME)).toThrow(
+			`${noUrl}: telegram.stt.url: Invalid input: expected string, received undefined`,
+		);
+		const emptyModel = write(JSON.stringify({ telegram: { ...base, stt: { ...stt, model: "" } } }));
+		expect(() => loadConfig(emptyModel, {}, HOME)).toThrow(`${emptyModel}: telegram.stt.model: Too small`);
+		const badUrl = write(JSON.stringify({ telegram: { ...base, stt: { ...stt, url: "stt" } } }));
+		expect(() => loadConfig(badUrl, {}, HOME)).toThrow(`${badUrl}: telegram.stt.url: Invalid url`);
+		const extra = write(JSON.stringify({ telegram: { ...base, stt: { ...stt, apiKey: "k" } } }));
+		expect(() => loadConfig(extra, {}, HOME)).toThrow(`${extra}: telegram.stt.apiKey: Unrecognized key`);
+	});
 	test("a language that is not a BCP 47 tag throws with the field", () => {
 		const path = write(JSON.stringify({ language: "繁體中文" }));
 		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: language: Expected a BCP 47 language tag`);

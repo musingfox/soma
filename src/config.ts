@@ -175,6 +175,12 @@ const FileConfig = z
 				apiBase: z.string().refine((value) => URL.canParse(value), "Invalid url"),
 				voice: z.boolean(),
 				topics: z.boolean(),
+				stt: z
+					.object({
+						url: z.string().refine((value) => URL.canParse(value), "Invalid url"),
+						model: z.string().min(1),
+					})
+					.strict(),
 			})
 			.partial()
 			.strict(),
@@ -427,6 +433,7 @@ export function resolveConfig(file: FileConfig | undefined, env: Env, home: stri
 					apiBase,
 					...(file?.telegram?.voice !== undefined && { voice: file.telegram.voice }),
 					...(file?.telegram?.topics !== undefined && { topics: file.telegram.topics }),
+					...(file?.telegram?.stt !== undefined && { stt: file.telegram.stt }),
 				},
 			}),
 		...(web !== undefined && { web }),

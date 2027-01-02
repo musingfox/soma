@@ -69,11 +69,15 @@ export function mcpTools(clients: readonly { readonly name: string; readonly cli
 }
 
 /**
- * The startup's line naming the tools of `server`'s extension that run without approval, so a wrong hint shows. Only a
- * gated tool is `replay: "safe"`, since it only stores the call; a tool that runs directly never is.
+ * The tools of an MCP server's extension that run without approval. Only a gated tool is `replay: "safe"`, since it
+ * only stores the call; a tool that runs directly never is.
  */
+export const ungated = (extension: Extension): string[] =>
+	(extension.tools ?? []).filter((tool) => tool.replay === "unsafe").map((tool) => tool.name);
+
+/** The startup's line naming the tools of `server`'s extension that run without approval, so a wrong hint shows. */
 export function runsWithoutApproval(server: string, extension: Extension): string {
-	const names = (extension.tools ?? []).filter((tool) => tool.replay === "unsafe").map((tool) => tool.name);
+	const names = ungated(extension);
 	return `[soma] mcp ${server}: runs without approval: ${names.length === 0 ? "none" : names.join(", ")}`;
 }
 

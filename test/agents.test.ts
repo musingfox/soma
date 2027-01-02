@@ -251,7 +251,8 @@ test("no memory tool, recall or inspect of either agent returns anything of the 
 		});
 	}
 
-	const check = async (process: Awaited<ReturnType<typeof soma>>) => {
+	// The word of the other looked for differs each time: the call that looks is itself what the human typed here.
+	const check = async (process: Awaited<ReturnType<typeof soma>>, foreign: (secret: string) => string) => {
 		for (const [who, foe] of [
 			["main", "other"],
 			["other", "main"],
@@ -259,7 +260,7 @@ test("no memory tool, recall or inspect of either agent returns anything of the 
 			const mine = process[who];
 			const theirs = process[foe].conversation.id;
 			const own = await mine.call("recall", { query: "暗號" });
-			expect(own).toContain(`${secrets[who]}甲`);
+			expect(own).toContain(`使用者：聊天裡的暗號是${secrets[who]}甲`);
 			const results = [
 				own,
 				await mine.call("recall", { query: "model_error" }),
@@ -279,7 +280,8 @@ test("no memory tool, recall or inspect of either agent returns anything of the 
 			}
 			expect(results.join("\n")).toContain(`壞掉 ${secrets[who]}丙`);
 			expect(results.join("\n")).not.toContain(secrets[foe]);
-			expect(await mine.call("recall", { query: secrets[foe] })).toBe(`沒有找到符合「${secrets[foe]}」的紀錄。`);
+			const query = foreign(secrets[foe]);
+			expect(await mine.call("recall", { query })).toBe(`沒有找到符合「${query}」的紀錄。`);
 			const prompt = system(process.requests.at(-1));
 			expect(prompt).toContain(`改過的暗號是${secrets[who]}丁`);
 			expect(prompt).not.toContain(secrets[foe]);
@@ -292,13 +294,13 @@ test("no memory tool, recall or inspect of either agent returns anything of the 
 		expect([facts.main.length, facts.other.length]).toEqual([1, 1]);
 		expect(facts.main[0]?.refs?.submission).not.toBe(facts.other[0]?.refs?.submission);
 	};
-	await check(first);
+	await check(first, (secret) => secret);
 	const conversation = first.other.conversation.id;
 	await first.close();
 
 	const second = await soma(db, TOOLS, bots);
 	expect(second.other.conversation.id).toBe(conversation);
-	await check(second);
+	await check(second, (secret) => `${secret}甲`);
 }, 60_000);
 
 test("the second agent is offered exactly the tools its config lists, a dispatch tool never", async () => {
@@ -336,6 +338,9 @@ test("a recurring rule of the second agent fires with its tools only, and recall
 	const told = other.api.sent.at(-1)?.text ?? "";
 	expect(told).toContain("長頸鹿");
 	expect(told).not.toContain("企鵝");
+	// The rule's own input holds the query too, and no human typed it.
+	expect(told).toContain("使用者：投資的暗號是長頸鹿");
+	expect(told).not.toContain("Scheduled run of");
 	const fire = requests
 		.slice(before)
 		.filter((request) => JSON.stringify(request.messages).includes("Scheduled run of"));
@@ -375,6 +380,10 @@ test("an approval and a question show in the asking agent's bot only, and only a
 		expect(calls.at(-1)).toEqual({ line: "買進" });
 		await vi.waitFor(() => expect(asking.api.sent.some((each) => each.text.includes("已執行一次"))).toBe(true));
 		await asking.conversation.waitForIdle(context);
+		// Its outcome went to the model under the interface's kind, and no human typed it.
+		const found = await asking.call("recall", { query: "files_append" });
+		expect(found).toContain("使用者：呼叫 files_append");
+		expect(found).not.toContain("使用者：[approval");
 
 		const asked = buttons(asking).length;
 		await asking.call("ask", { question: "要現在看嗎？", options: ["現在", "晚點"] });

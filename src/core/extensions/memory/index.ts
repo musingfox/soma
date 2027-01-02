@@ -7,12 +7,15 @@ import {
 	defineExtension,
 	defineTool,
 	type EntryRecord,
+	LiveDoc,
 	section,
 	type Tx,
-	UserEntry,
 } from "@earendil-works/pi-durable";
 import { arr, int, num, obj, opt, str } from "@earendil-works/pi-schema";
+import { INTERFACE_KINDS } from "../../../ports/human.ts";
+import { typedInTopic } from "../../../ports/job-topics.ts";
 import { ownConversations, scanAll } from "../../agents.ts";
+import { isApprovalEnding } from "../../approval.ts";
 import {
 	appendModelLine,
 	type Change,
@@ -103,15 +106,28 @@ const text = (message: { content: string | readonly { type: string; text?: strin
 		? message.content
 		: message.content.flatMap((block) => (block.type === "text" && block.text ? [block.text] : [])).join("\n");
 
+/**
+ * The human's words in an input `entry` holds as `content`: none unless an interface submitted it, and without what
+ * host code wrote under an interface's kind, the ending of an approval and the lines above a message about a topic's job.
+ */
+function typed({ kind, data }: EntryRecord, content: string): string {
+	if (!INTERFACE_KINDS.some((each) => each === kind) || isApprovalEnding(content)) return "";
+	return (data as { job?: unknown } | undefined)?.job === undefined ? content : typedInTopic(content);
+}
+
 // Only what was said: tool calls and results would echo the recall query back as matches.
-function said(entry: EntryRecord): Recalled[] {
-	const who = UserEntry.is(entry) ? "使用者" : AssistantEntry.is(entry) ? "soma" : undefined;
-	if (who === undefined) return [];
-	return (entry.model ?? []).flatMap((message) =>
-		message.role === "user" || message.role === "assistant"
-			? [{ at: message.timestamp, who, text: text(message) }]
-			: [],
-	);
+const said = (entry: EntryRecord): Recalled[] =>
+	(entry.model ?? []).flatMap((message) => {
+		if (message.role === "user") return [{ at: message.timestamp, who: "使用者", text: typed(entry, text(message)) }];
+		return message.role === "assistant" && AssistantEntry.is(entry)
+			? [{ at: message.timestamp, who: "soma", text: text(message) }]
+			: [];
+	});
+
+/** The entries of the inputs of the round running in `conversationId`. */
+async function roundInputs(tx: Tx, conversationId: ConversationId) {
+	const inputs = (await tx.doc(LiveDoc, conversationId)).run?.inputs ?? [];
+	return new Set((await Promise.all(inputs.map((id) => tx.submission(id)))).map((record) => record?.entry));
 }
 
 const line = num({ description: "條目編號，系統提示裡每一條前面的 [#編號]" });
@@ -266,9 +282,10 @@ export function memoryOf(agent?: string) {
 		execute: async (args, api, context) => {
 			const rows = await api.commit(async (tx) => {
 				const found: Recalled[] = [];
+				const asking = await roundInputs(tx, api.conversationId);
 				for (const conversationId of await ownConversations(tx, api.conversationId)) {
 					const entries = await scanAll((cursor) => tx.scanEntries({ conversationId }, 200, cursor));
-					found.push(...entries.flatMap(said));
+					found.push(...entries.filter((entry) => !asking.has(entry.id)).flatMap(said));
 				}
 				found.push(
 					...(await factsOf(tx, agent)).rows.map((fact) => ({ at: fact.at, who: fact.kind, text: fact.text })),

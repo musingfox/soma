@@ -7,6 +7,23 @@ export interface JobTopic {
 	readonly notice?: string;
 }
 
+/**
+ * What ends the lines soma writes above the human's words in an input about a topic's job: that there is no notice, or
+ * the end of the newest one.
+ */
+export const NO_TOPIC_NOTICE = "soma 沒有記下送到這個討論串的通知。";
+export const TOPIC_NOTICE_END = ">>>";
+
+/**
+ * The human's words in such an input, stored with soma's lines above them, a notice another agent may have written among
+ * them. Cut after the last end, so a notice holding one never passes as the human's; words holding one lose what is
+ * before it. Empty when there is no end.
+ */
+export function typedInTopic(content: string): string {
+	const [, ...typed] = content.split(new RegExp(`^(?:${NO_TOPIC_NOTICE}|${TOPIC_NOTICE_END})\n\n`, "m"));
+	return typed.at(-1) ?? "";
+}
+
 /** A recorded topic as a look for finished jobs' topics takes it: the last activity there, epoch ms, once one is kept. */
 export interface RecordedTopic {
 	readonly job: string;

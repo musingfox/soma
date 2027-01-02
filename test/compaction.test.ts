@@ -127,6 +127,6 @@ test("a root conversation past compactAt is compacted on its own, restated once 
 	expect(sections).toEqual(expect.arrayContaining(["clock", "language", "memory", "tools"]));
 	expect(JSON.stringify(system[0])).toContain("住在台北");
 	// recall reads storage, not the model's context, so the compacted first answer is still found. (Only soma's side:
-	// recall takes pi.user entries, and the HumanPort submits under the interface's own kind.)
+	// the human's message is over pi-durable's limit for a tool result, which cuts it.)
 	expect(results.at(-1)).toContain("soma：好，鳳梨暗號是七十七。");
 });

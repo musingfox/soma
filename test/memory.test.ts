@@ -79,7 +79,8 @@ describe("memory extension on the real harness", () => {
 	}
 
 	async function ask(root: Awaited<ReturnType<typeof open>>["root"], content: string) {
-		const settled = await (await root.submit({ type: "input", content }, context)).wait(context);
+		const input = { type: "input", content, entry: { kind: "chat.terminal" } } as const;
+		const settled = await (await root.submit(input, context)).wait(context);
 		expect(settled.status).toBe("done");
 	}
 

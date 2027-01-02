@@ -26,7 +26,7 @@ import {
 	type SaidOutcome,
 } from "../../ports/human.ts";
 import type { ItemMessage, ItemMessages } from "../../ports/item-messages.ts";
-import type { JobTopic, JobTopics } from "../../ports/job-topics.ts";
+import { type JobTopic, type JobTopics, NO_TOPIC_NOTICE, TOPIC_NOTICE_END } from "../../ports/job-topics.ts";
 import type { BoardMessage, JobsView } from "../../ports/jobs.ts";
 import type { Outbox } from "../../ports/outbox.ts";
 import { jobsBoard, topicLinks } from "./board.ts";
@@ -216,8 +216,8 @@ export function topicContent(text: string, { job, name, notice }: JobTopic): str
 		.join("\n");
 	const newest =
 		notice === undefined
-			? "soma 沒有記下送到這個討論串的通知。"
-			: ["soma 送到這個討論串的最新通知：", "<<<", notice, ">>>"].join("\n");
+			? NO_TOPIC_NOTICE
+			: ["soma 送到這個討論串的最新通知：", "<<<", notice, TOPIC_NOTICE_END].join("\n");
 	return [head, newest, text].join("\n\n");
 }
 

@@ -275,7 +275,9 @@ test.each([
 	expect(items).toHaveLength(1);
 	// What the asker says of the reply is its own; the answer itself is the asked agent's.
 	expect((await asker.say(call("recall", { query: "企鵝" }))).match(/收到：企鵝的問題/g)).toHaveLength(1);
-	expect(await asked.say(call("recall", { query: "企鵝" }))).toContain("soma：收到：企鵝的問題");
+	const found = await asked.say(call("recall", { query: "企鵝" }));
+	expect(found).toContain("soma：收到：企鵝的問題");
+	expect(found).not.toContain("使用者：");
 	const spent = (who: typeof asker) => who.say(call("inspect", { what: "usage", limit: 50 }));
 	expect(await spent(asker)).not.toContain(`"conversationId":${items[0]?.id}`);
 	expect(await spent(asked)).toContain(`"conversationId":${items[0]?.id}`);

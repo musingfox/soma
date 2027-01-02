@@ -539,7 +539,7 @@ describe("answering a foreign agent's turn end", () => {
 		const [item] = await soma.notices();
 		return { agents, soma, choices: item?.choices as SaidChoices };
 	}
-	const input = { entry: { kind: "chat.telegram" }, requestId: "chat.telegram:1" };
+	const input = { entry: { kind: "chat.telegram" as const }, requestId: "chat.telegram:1" };
 
 	test("a press sends the option's own text, unmarked, as the agent's next prompt, once, and starts no round", async () => {
 		const { agents, soma, choices } = await asked();

@@ -10,7 +10,7 @@ import { eventBridge } from "../src/core/extensions/dispatch/bridge.ts";
 import { Dispatches } from "../src/core/extensions/dispatch/index.ts";
 import { Holds } from "../src/core/hold.ts";
 import { openHumanPort } from "../src/core/human-port.ts";
-import type { NoticeEvent, ReopenChoices, SomaEvent } from "../src/ports/human.ts";
+import type { InterfaceKind, NoticeEvent, ReopenChoices, SomaEvent } from "../src/ports/human.ts";
 import type { LiveSession } from "../src/ports/live-session.ts";
 import { fauxSummarizer } from "./faux-summarizer.ts";
 
@@ -109,7 +109,7 @@ async function soma({
 			const report = notices().findLast((event) => event.content.includes("這一輪結束了"));
 			return report?.choices as ReopenChoices | undefined;
 		},
-		press: (offer: ReopenChoices, kind = TELEGRAM) => human.reopen(offer.turn, { entry: { kind } }),
+		press: (offer: ReopenChoices, kind: InterfaceKind = TELEGRAM) => human.reopen(offer.turn, { entry: { kind } }),
 		held: () =>
 			root.commit(async (tx) => JSON.parse(JSON.stringify((await tx.doc(Holds, root.id)).held)) as unknown[], context),
 		advance: (ms: number) => {

@@ -36,14 +36,14 @@ export const askDescription = (mayAsk: MayAsk) =>
 	"只有兩種情況要多說：談不攏時，把雙方的條件都列出來讓使用者選；對方沒有回答時，告訴使用者它沒有回答。";
 
 /**
- * What the asked agent's model gets, alone in a conversation of its own. It says what `recall` leaves out (the words the
- * human typed on Telegram, card `several-agents-in-one-soma`): without that, a model found no such words and answered
- * that what its memory holds was not confirmed.
+ * What the asked agent's model gets, alone in a conversation of its own. It says where the human's words are, as it sees
+ * none of its chat, and that `recall` matches words as written: without that, a model that found none answered that what
+ * its memory holds was not confirmed (card `several-agents-in-one-soma`).
  */
 export const questionInput = (from: string, question: string) =>
 	`這個問題來自另一個 agent（${from}），不是使用者問的。使用者不在這個對話裡，不會看到你的回答。\n` +
 	`你最後的回答會原樣交給 ${from}，它看不到你的記憶和對話。先說答案，再說理由或條件；不知道就說不知道。\n` +
-	"你的長期記憶是使用者告訴過你的事，直接拿來回答。recall 找不到使用者打的字，所以查不到原話不代表他沒說過。\n" +
+	"你的長期記憶是使用者告訴過你的事，直接拿來回答。記憶裡沒有的，用 recall 找使用者以前在聊天裡說過的話；它只比對字面，找不到不代表他沒說過。\n" +
 	`這裡只能查資料，不能改任何東西，也不能問使用者或其他 agent；需要動手的事，由 ${from} 去做。\n\n` +
 	question;
 

@@ -59,7 +59,7 @@ test("fake HumanPort delivers notices to subscribers", async () => {
 
 test("fake HumanPort processes a requestId once", async () => {
 	const human = new FakeHumanPort();
-	const input = { content: "hi", entry: { kind: "chat.telegram" }, requestId: "telegram:1" };
+	const input = { content: "hi", entry: { kind: "chat.telegram" as const }, requestId: "telegram:1" };
 
 	await human.submit(input);
 	await human.submit(input);

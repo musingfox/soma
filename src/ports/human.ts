@@ -3,9 +3,16 @@ import type { AgentState, Answer, AnswerOutcome, Choice } from "./agent.ts";
 /** A picture fitted to what soma's model takes (`HumanPort.fitPicture`): its bytes in base64, and their type. */
 export type Picture = { readonly data: string; readonly mimeType: string };
 
+/**
+ * The entry kinds the interfaces submit the human's inputs under. Closed, so what host code submits under a kind of its
+ * own, or under none, is never taken for the human's words.
+ */
+export const INTERFACE_KINDS = ["chat.telegram", "chat.terminal", "chat.web"] as const;
+export type InterfaceKind = (typeof INTERFACE_KINDS)[number];
+
 export interface HumanInput {
 	readonly content: string;
-	readonly entry: { readonly kind: string; readonly data?: unknown };
+	readonly entry: { readonly kind: InterfaceKind; readonly data?: unknown };
 	readonly requestId: string;
 	/** A picture the human sent with `content`, as `HumanPort.fitPicture` gave it; `content` is then its caption. */
 	readonly picture?: Picture;

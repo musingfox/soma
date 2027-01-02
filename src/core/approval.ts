@@ -194,6 +194,12 @@ type Told = { readonly model: string; readonly human?: string };
 const head = (question: string, { name }: ToolCall) => `[approval ${question}] The call of ${name} (item ${question})`;
 
 /**
+ * Whether an input's text is what the model was told of an ended approval: host text, stored under the kind of the
+ * interface pressed on.
+ */
+export const isApprovalEnding = (text: string) => /^\[approval \S+\] The call of /.test(text);
+
+/**
  * How an approval ended: refused, allowed with no client, allowed and cut short by a restart, allowed and the call threw
  * (`thrown`, its message), or its result.
  */

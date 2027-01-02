@@ -197,7 +197,7 @@ const SAID = "在筆記檔加一行：買牛奶和蛋。";
 /** A notice's content, as stored. */
 const contentOf = (entry: { data?: unknown } | undefined) =>
 	String((entry?.data as { content?: unknown } | undefined)?.content);
-const web = (requestId: string) => ({ entry: { kind: "chat.web" }, requestId });
+const web = (requestId: string) => ({ entry: { kind: "chat.web" as const }, requestId });
 
 test("a tool not marked read-only does not run in the model's turn: the model reads that it waits, and the item carries the exact arguments", async () => {
 	const fake = fakeClient();

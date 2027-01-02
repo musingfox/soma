@@ -29,6 +29,8 @@ import { checkinWiring } from "./checkin.ts";
 import { anthropicAuthContext, type Config, ConfigError, configPath, loadConfig } from "./config.ts";
 import { agentTools, openAgent } from "./core/agents.ts";
 import { directModel } from "./core/direct-model.ts";
+import { MAIN_AGENT, type MayAsk } from "./core/domain/agents.ts";
+import { askAgents, READING_TOOLS } from "./core/extensions/agents/index.ts";
 import { askExtension } from "./core/extensions/ask/index.ts";
 import { clock } from "./core/extensions/clock/index.ts";
 import { deferExtension } from "./core/extensions/defer/index.ts";
@@ -48,6 +50,7 @@ import {
 	mcpExtension,
 	mcpTools,
 	runsWithoutApproval,
+	ungated,
 	withoutSentence,
 } from "./core/extensions/mcp/index.ts";
 import { memory, memoryOf } from "./core/extensions/memory/index.ts";
@@ -178,6 +181,10 @@ const webTools = web({ exaApiKey: config.exaApiKey });
 const vaultTools = vaultExtensions(config.vault);
 const skills = await skillsExtensions(config.skillsDir);
 const asking = askExtension({ storage, interfaces: Object.keys(texts) });
+const agentQuestions = askAgents({ reading: [...READING_TOOLS, ...mcpExtensions.flatMap(ungated)] });
+// The tools by which an agent asks others; none for one that may ask none.
+const asksAgents = (name: string, mayAsk: MayAsk = {}) =>
+	Object.keys(mayAsk).length === 0 ? [] : [agentQuestions.asking(name, mayAsk)];
 const extensions = [
 	clockSection,
 	languageSection,
@@ -208,6 +215,7 @@ const extensions = [
 	tools,
 	// A task only, no tool or section.
 	items.extension,
+	...asksAgents(MAIN_AGENT, config.mayAsk),
 ];
 // An agent beside the main one is offered only the tools its config lists, out of these: none that reads or acts on the
 // dispatch list, which is the main agent's. Its memory is its own, and Telegram the one interface it is on.
@@ -217,6 +225,7 @@ const telegramOnly = {
 };
 const others = config.agents.map((agent) => {
 	const always = [clockSection, languageSection, stopGuard, telegramOnly, tools];
+	const askTools = asksAgents(agent.name, agent.mayAsk);
 	const offered = [
 		memoryOf(agent.name),
 		reminders,
@@ -227,15 +236,22 @@ const others = config.agents.map((agent) => {
 		...skills,
 		...mcpExtensions,
 		asking,
+		...askTools,
 	];
-	const { missing, ...runsWith } = agentTools(agent.tools, always, offered);
+	// `mayAsk` alone offers the tools it needs: `tools` need not list them.
+	const names = new Set([...agent.tools, ...askTools.flatMap(({ tools }) => (tools ?? []).map((tool) => tool.name))]);
+	const { missing, ...runsWith } = agentTools([...names], always, offered);
 	if (missing.length > 0) console.error(`[soma] agent ${agent.name}: not offered, no such tool: ${missing.join(", ")}`);
 	return { ...agent, runsWith };
 });
 // The root compacts past `compactAt`, with pi-durable's own summary prompt; after a summary the prompt planner states
 // every section and tool once more, so soma writes no line of its own about what the model can do.
 const compaction = rootCompaction(config.compactAt, models.getModel("anthropic", config.model));
-const installed = new Set([...extensions, ...others.flatMap(({ runsWith }) => runsWith.extensions)]);
+const installed = new Set([
+	...extensions,
+	...others.flatMap(({ runsWith }) => runsWith.extensions),
+	agentQuestions.answering,
+]);
 const harness: Harness = await openHarness(storage, [...installed], context, {
 	models,
 	// The root names no extensions, so it runs with these: without them it would get the other agents' memory too.

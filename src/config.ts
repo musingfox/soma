@@ -7,6 +7,7 @@ import { z } from "zod";
 import { defaultRexSocket } from "./adapters/rex/client.ts";
 import { recordsClient, type TelegramConfig } from "./adapters/telegram/index.ts";
 import { SERVE_HOST, type WebConfig } from "./adapters/web/index.ts";
+import { MAIN_AGENT, type MayAsk } from "./core/domain/agents.ts";
 import { CHECKIN_TIME } from "./core/domain/checkin.ts";
 import { POLICIES, type PolicyTable, PRESETS } from "./core/domain/push.ts";
 import { MESSAGE_CLASSES } from "./ports/human.ts";
@@ -142,25 +143,30 @@ const TriggersFileConfig = z
 /** An agent's name keys its conversation and its memory in the db. */
 const AGENT_NAME = /^[a-z0-9][a-z0-9-]{0,39}$/;
 
-const AgentsFileConfig = z
-	.unknown()
-	.superRefine((agents, ctx) => {
-		if (Object.keys(Object(agents)).every((name) => AGENT_NAME.test(name))) return;
-		// The name is not repeated: a token put in its place would be printed.
-		ctx.addIssue({ code: "custom", message: `Expected each agent's name to match ${AGENT_NAME.source}` });
-	})
-	.pipe(
-		z.record(
-			z.string(),
-			z
-				.object({
-					botToken: z.string().min(1),
-					instructions: z.string().refine((text) => text.trim() !== "", "Expected instructions"),
-					tools: z.array(z.string().min(1)),
-				})
-				.strict(),
-		),
-	);
+const byAgentName = <T>(value: z.ZodType<T>) =>
+	z
+		.unknown()
+		.superRefine((agents, ctx) => {
+			if (Object.keys(Object(agents)).every((name) => AGENT_NAME.test(name))) return;
+			// The name is not repeated: a token put in its place would be printed.
+			ctx.addIssue({ code: "custom", message: `Expected each agent's name to match ${AGENT_NAME.source}` });
+		})
+		.pipe(z.record(z.string(), value));
+
+const MayAskFileConfig = byAgentName(
+	z.string().refine((text) => text.trim() !== "", "Expected what the agent can be asked about"),
+);
+
+const AgentsFileConfig = byAgentName(
+	z
+		.object({
+			botToken: z.string().min(1),
+			instructions: z.string().refine((text) => text.trim() !== "", "Expected instructions"),
+			tools: z.array(z.string().min(1)),
+			mayAsk: MayAskFileConfig.optional(),
+		})
+		.strict(),
+);
 
 const FileConfig = z
 	.object({
@@ -223,6 +229,7 @@ const FileConfig = z
 		skillsDir: z.string().min(1),
 		triggers: TriggersFileConfig,
 		agents: AgentsFileConfig,
+		mayAsk: MayAskFileConfig,
 	})
 	.partial()
 	.strict();
@@ -282,6 +289,8 @@ export interface Config {
 	readonly triggers?: Readonly<Record<string, { readonly instruction: string }>>;
 	/** The agents beside the main one, each with a bot of its own; file only, and empty unless the file sets `agents`. */
 	readonly agents: readonly AgentConfig[];
+	/** The agents the main one may ask; file only. Unset, none. */
+	readonly mayAsk?: MayAsk;
 }
 
 /** An agent beside the main one (ARCHITECTURE.md "Several agents"). */
@@ -290,6 +299,8 @@ export interface AgentConfig {
 	readonly instructions: string;
 	/** The names of the tools it is offered, and no other. */
 	readonly tools: readonly string[];
+	/** The agents it may ask; unset, none. */
+	readonly mayAsk?: MayAsk;
 	readonly telegram: TelegramConfig;
 }
 
@@ -476,6 +487,9 @@ export function resolveConfig(file: FileConfig | undefined, env: Env, home: stri
 		...(exaApiKey !== undefined && { exaApiKey }),
 		...(telegram !== undefined && { telegram }),
 		agents: resolveAgents(file?.agents, telegram, path),
+		...(file?.mayAsk !== undefined && {
+			mayAsk: checkedMayAsk(MAIN_AGENT, file.mayAsk, file.agents, `${path}: mayAsk`),
+		}),
 		...(web !== undefined && { web }),
 		...(file?.vault?.name !== undefined && { vault: { name: file.vault.name, deny: file.vault.deny ?? [] } }),
 		skillsDir: resolve(fromEnv("SOMA_SKILLS_DIR") ?? file?.skillsDir ?? join(home, ".config/soma/skills")),
@@ -497,16 +511,34 @@ function resolveAgents(
 	const named = Object.entries(agents ?? {});
 	if (named.length === 0) return [];
 	if (main === undefined) throw new ConfigError(`${path}: agents: Requires telegram.botToken and telegram.chatId`);
+	if (agents?.[MAIN_AGENT] !== undefined)
+		throw new ConfigError(`${path}: agents.${MAIN_AGENT}: The main agent's name; expected another`);
 	const { topics: _topics, ...shared } = main;
 	// Two clients polling one bot take each other's updates. A token's id names its bot, whatever the secret after it.
 	const bots = new Map([[recordsClient(main.token), "telegram.botToken"]]);
-	return named.map(([name, { botToken, instructions, tools }]) => {
+	return named.map(([name, { botToken, instructions, tools, mayAsk }]) => {
 		const field = `agents.${name}.botToken`;
 		const taken = bots.get(recordsClient(botToken));
 		if (taken !== undefined) throw new ConfigError(`${path}: ${field}: The same bot as ${taken}`);
 		bots.set(recordsClient(botToken), field);
-		return { name, instructions, tools, telegram: { ...shared, token: botToken } };
+		return {
+			name,
+			instructions,
+			tools,
+			...(mayAsk !== undefined && { mayAsk: checkedMayAsk(name, mayAsk, agents, `${path}: agents.${name}.mayAsk`) }),
+			telegram: { ...shared, token: botToken },
+		};
 	});
+}
+
+function checkedMayAsk(asker: string, mayAsk: MayAsk, agents: FileConfig["agents"], field: string): MayAsk {
+	const others = [MAIN_AGENT, ...Object.keys(agents ?? {})].filter((name) => name !== asker);
+	// The name is not repeated, as above.
+	if (Object.keys(mayAsk).some((name) => !others.includes(name)))
+		throw new ConfigError(
+			`${field}: Expected only the names of other agents: ${others.join(", ") || "there are none"}`,
+		);
+	return mayAsk;
 }
 
 /** The file only: a policy is set once per interface, with no environment variable and no switching by time. */

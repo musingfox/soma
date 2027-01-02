@@ -109,7 +109,7 @@ test("a press whose prompt fails after it may have typed stays settled, so the l
 
 test("a reply to a job's question settles it as answered: a later press is refused with the text, and it is offered no more", async () => {
 	const { root, agents, human, seen, question, press } = await setup();
-	const input = { entry: { kind: "chat.telegram" }, requestId: "telegram:7" };
+	const input = { entry: { kind: "chat.telegram" as const }, requestId: "telegram:7" };
 
 	expect(await human.reply({ question }, " 都不要，改用 C ", input)).toEqual({ sent: true });
 	expect(agents.prompts).toEqual([{ agent: "pick-agent", text: "都不要，改用 C" }]);

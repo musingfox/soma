@@ -176,7 +176,7 @@ test("a press on an option or a question that does not exist admits nothing", as
 	await ask(["好", "不用"]);
 	const choices = choicesOf(seen.find((event) => event.type === "notice"));
 	if (choices === undefined || !("question" in choices)) throw new Error("no question with options");
-	const input = { entry: { kind: "chat.telegram" }, requestId: "telegram:ask/x" };
+	const input = { entry: { kind: "chat.telegram" as const }, requestId: "telegram:ask/x" };
 
 	expect(await human.say(choices.question, "3", input)).toEqual({ said: false, refusal: "unknown_option" });
 	expect(await human.say("0000000000000000", "1", input)).toEqual({ said: false, refusal: "no_question" });
@@ -190,7 +190,7 @@ test("a press on an option or a question that does not exist admits nothing", as
 test("a question id that names a key of every object's prototype is refused as no question, not thrown on", async () => {
 	const { faux, root, human, ask } = await setup();
 	await ask(["好", "不用"]);
-	const input = { entry: { kind: "chat.telegram" }, requestId: "telegram:ask/proto" };
+	const input = { entry: { kind: "chat.telegram" as const }, requestId: "telegram:ask/proto" };
 
 	for (const question of ["__proto__", "constructor", "toString", "hasOwnProperty", "valueOf"])
 		expect([question, await human.say(question, "1", input)]).toEqual([

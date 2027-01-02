@@ -59,13 +59,13 @@ type Checkpoint = {
 	conversationId?: number;
 };
 
-const textOf = (entry: EntryRecord | undefined) =>
+export const textOf = (entry: EntryRecord | undefined) =>
 	(entry?.model ?? [])
 		.flatMap((message) => (message.role === "assistant" ? message.content : []))
 		.flatMap((block) => (block.type === "text" ? [block.text] : []))
 		.join("");
 
-const reasonOf = (record: Extract<SubmissionRecord, { status: "unanswered" }>) => {
+export const reasonOf = (record: Extract<SubmissionRecord, { status: "unanswered" }>) => {
 	const { reason, detail } = record;
 	const text = typeof detail === "string" ? detail : detail === undefined ? "" : JSON.stringify(detail);
 	return text === "" ? reason : `${reason}: ${text}`;

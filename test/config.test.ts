@@ -616,6 +616,36 @@ describe("agents", () => {
 		expect((thrown as Error).message).toContain(`${path}: ${message}`);
 		expect((thrown as Error).message).not.toMatch(/SECRET/);
 	});
+	test("mayAsk says which agents each may ask, the main one included; unset, none", () => {
+		const second = { ...investing, botToken: "333:THIRDSECRET" };
+		const agents = { investing: { ...investing, mayAsk: { main: "行事曆", second: "家務" } }, second };
+		const config = loadConfig(write(JSON.stringify({ telegram, agents, mayAsk: { investing: "持股" } })), {}, HOME);
+		expect(config.mayAsk).toEqual({ investing: "持股" });
+		expect(config.agents.map((agent) => agent.mayAsk)).toEqual([{ main: "行事曆", second: "家務" }, undefined]);
+	});
+	test.each([
+		[{ mayAsk: { nobody: "x" } }, "mayAsk: Expected only the names of other agents: investing"],
+		[{ mayAsk: { main: "x" } }, "mayAsk: Expected only the names of other agents: investing"],
+		[{ mayAsk: { investing: " " } }, "mayAsk.investing: Expected what the agent can be asked about"],
+		[{ mayAsk: ["investing"] }, "mayAsk: "],
+		[{ mayAsk: { "222:OTHERSECRET": "x" } }, "mayAsk: Expected each agent's name to match"],
+		[
+			{ agents: { investing: { ...investing, mayAsk: { nobody: "x" } } } },
+			"agents.investing.mayAsk: Expected only the names of other agents: main",
+		],
+		[
+			{ agents: { investing: { ...investing, mayAsk: { investing: "x" } } } },
+			"agents.investing.mayAsk: Expected only the names of other agents: main",
+		],
+		[{ agents: { investing: { ...investing, mayAsk: { main: 7 } } } }, "agents.investing.mayAsk.main: "],
+		[{ agents: { main: investing } }, "agents.main: The main agent's name"],
+		[{ agents: {}, mayAsk: { investing: "x" } }, "mayAsk: Expected only the names of other agents: there are none"],
+	])("%j throws with the path and the field, and no token", (file, message) => {
+		const path = write(JSON.stringify({ telegram, agents: { investing }, ...file }));
+		expect(() => loadConfig(path, {}, HOME)).toThrow(ConfigError);
+		expect(() => loadConfig(path, {}, HOME)).toThrow(`${path}: ${message}`);
+		expect(() => loadConfig(path, {}, HOME)).not.toThrow(/SECRET/);
+	});
 	test("main.ts exits 1 on a wrong agent entry, naming the field and printing no token", () => {
 		const path = write(
 			JSON.stringify({ telegram, agents: { investing: { ...investing, botToken: "111:OTHERSECRET" } } }),
